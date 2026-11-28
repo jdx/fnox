@@ -1181,9 +1181,9 @@ pub fn stop_remaining() -> io::Result<usize> {
     // SAFETY: getpid takes no arguments.
     let me = unsafe { libc::getpid() };
     let own = seccomp_filters(me)?;
-    let scan = || -> io::Result<Vec<libc::pid_t>> {
+    let sandboxed = |pids: Vec<libc::pid_t>| -> io::Result<Vec<libc::pid_t>> {
         let mut stragglers = Vec::new();
-        for pid in children(me)? {
+        for pid in pids {
             match seccomp_filters(pid) {
                 Ok(filters) if filters > own => stragglers.push(pid),
                 Ok(_) => {}
@@ -1193,6 +1193,27 @@ pub fn stop_remaining() -> io::Result<usize> {
             }
         }
         Ok(stragglers)
+    };
+    // `children` files can leave out a child while another one exits, so
+    // an empty answer from them is checked against two walks of `/proc`,
+    // which lists processes by PID whatever exits meanwhile. The second
+    // walk finds a process handed to fnox during the first.
+    let confirmed = || -> io::Result<Vec<libc::pid_t>> {
+        for _ in 0..2 {
+            let stragglers = sandboxed(children_by_parent(me)?)?;
+            if !stragglers.is_empty() {
+                return Ok(stragglers);
+            }
+        }
+        Ok(Vec::new())
+    };
+    let scan = || -> io::Result<Vec<libc::pid_t>> {
+        let stragglers = sandboxed(children(me)?)?;
+        if stragglers.is_empty() {
+            confirmed()
+        } else {
+            Ok(stragglers)
+        }
     };
     let deadline = std::time::Instant::now() + STOP_TIMEOUT;
     loop {
@@ -1270,15 +1291,13 @@ fn parse_parent(stat: &[u8]) -> Option<libc::pid_t> {
     std::str::from_utf8(field).ok()?.parse().ok()
 }
 
-/// fnox's children. Any error other than a process exiting while it is
-/// read is returned, so a child is never missed silently.
-///
-/// They are read from the `children` file of each of fnox's threads, which
-/// needs no access to other processes. A process handed to fnox when its
-/// parent exits can be the child of any of them. A kernel without those
-/// files has every process's parent checked instead; one fnox may not read,
-/// such as another user's under `hidepid=1`, can't be fnox's child, since the
-/// sandbox keeps fnox's user.
+/// fnox's children, from the `children` file of each of fnox's threads,
+/// which needs no access to other processes. A process handed to fnox when
+/// its parent exits can be the child of any of them. The kernel may leave
+/// out a child while another one exits, so [`stop_remaining`] does not take
+/// an empty list as final. Any error other than a thread exiting while it is
+/// read is returned. A kernel without those files has [`children_by_parent`]
+/// answer instead.
 fn children(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     if !Path::new(&format!("/proc/{parent}/task/{parent}/children")).exists() {
         return children_by_parent(parent);
@@ -1309,6 +1328,9 @@ fn parse_pids(list: &[u8]) -> io::Result<Vec<libc::pid_t>> {
         .collect()
 }
 
+/// fnox's children, found by checking the parent of every process in
+/// `/proc`. One fnox may not read, such as another user's under
+/// `hidepid=1`, can't be fnox's child, since the sandbox keeps fnox's user.
 fn children_by_parent(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     let mut children = Vec::new();
     for entry in std::fs::read_dir("/proc")? {

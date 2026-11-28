@@ -197,6 +197,21 @@ except PermissionError:
 	assert_failure
 }
 
+@test "landlock sandbox stops leftovers while others exit" {
+	# Short-lived processes exit while fnox looks for the long-lived ones,
+	# and each long-lived one is handed to fnox when its parent exits.
+	run "$FNOX_BIN" proxy run --sandbox-backend landlock -- sh -c '
+		for i in $(seq 1 40); do
+			sh -c "sleep 0.0$i & exec sleep 317" </dev/null >/dev/null 2>&1 &
+			sh -c "sleep 0.0$i" </dev/null >/dev/null 2>&1 &
+		done
+	'
+	assert_success
+	sleep 0.2
+	run pgrep -x -f "sleep 317"
+	assert_failure
+}
+
 @test "interrupting the landlock sandbox exits with the signal" {
 	"$FNOX_BIN" proxy run --sandbox-backend landlock -- sh -c 'touch out/ready; exec sleep 30' &
 	local pid=$!
