@@ -1182,11 +1182,17 @@ pub fn stop_remaining() -> io::Result<usize> {
     let me = unsafe { libc::getpid() };
     let own = seccomp_filters(me)?;
     let scan = || -> io::Result<Vec<libc::pid_t>> {
-        Ok(children(me)?
-            .into_iter()
-            // A process that is gone by now has nothing left to stop.
-            .filter(|pid| seccomp_filters(*pid).is_ok_and(|filters| filters > own))
-            .collect())
+        let mut stragglers = Vec::new();
+        for pid in children(me)? {
+            match seccomp_filters(pid) {
+                Ok(filters) if filters > own => stragglers.push(pid),
+                Ok(_) => {}
+                // A process that is gone by now has nothing left to stop.
+                Err(error) if is_gone(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(stragglers)
     };
     let deadline = std::time::Instant::now() + STOP_TIMEOUT;
     loop {
@@ -1236,10 +1242,20 @@ fn seccomp_filters(pid: libc::pid_t) -> io::Result<u32> {
         .ok_or_else(|| io::Error::other(format!("/proc/{pid}/status has no Seccomp_filters")))
 }
 
-/// The parent of `pid`, from `/proc/<pid>/stat`.
-fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
-    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    parse_parent(&stat)
+/// The parent of `pid`, from `/proc/<pid>/stat`, or `None` if it is gone.
+fn parent_of(pid: libc::pid_t) -> io::Result<Option<libc::pid_t>> {
+    match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => parse_parent(&stat)
+            .map(Some)
+            .ok_or_else(|| io::Error::other(format!("/proc/{pid}/stat has no parent"))),
+        Err(error) if is_gone(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether reading a process's `/proc` files failed because it exited.
+fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 /// The parent PID in a `/proc/<pid>/stat` record. The name in parentheses
@@ -1254,12 +1270,23 @@ fn parse_parent(stat: &[u8]) -> Option<libc::pid_t> {
     std::str::from_utf8(field).ok()?.parse().ok()
 }
 
+/// fnox's children. Any error other than a process exiting while it is
+/// read is returned, so a child is never missed silently.
 fn children(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
-    Ok(std::fs::read_dir("/proc")?
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
-        .filter(|pid| parent_of(*pid) == Some(parent))
-        .collect())
+    let mut children = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        if parent_of(pid)? == Some(parent) {
+            children.push(pid);
+        }
+    }
+    Ok(children)
 }
 
 #[cfg(test)]
