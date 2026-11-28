@@ -615,14 +615,18 @@ impl ProxyRunCommand {
         } else {
             run_forwarding_signals(command).await
         };
-        if let Some(sandbox) = &sandbox {
-            sandbox.stop_remaining();
-        }
+        let cleanup = match &sandbox {
+            Some(sandbox) => sandbox.stop_remaining(),
+            None => Ok(()),
+        };
         crate::sandbox::remove_mount_points(&mount_points);
         running.shutdown().await;
         // `process::exit` below skips destructors, so this removes the
         // sandbox's socket directory.
         drop(sandbox);
+        // Processes the sandbox could not stop are a failure, whatever the
+        // command's own status.
+        cleanup?;
         let status = match outcome {
             Ok(Outcome::Interrupted(signal)) => std::process::exit(128 + signal),
             Ok(Outcome::Exited(status)) => Ok(status),

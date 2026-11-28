@@ -719,15 +719,22 @@ impl Sandbox {
     }
 
     /// Stops the command's processes that outlived it. Under `bwrap` and
-    /// `sandbox-exec` they end with the sandbox.
-    pub fn stop_remaining(&self) {
+    /// `sandbox-exec` they end with the sandbox. An error if some could not
+    /// be stopped.
+    pub fn stop_remaining(&self) -> Result<()> {
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if let Backend::Landlock(_) = &self.backend {
-            landlock::stop_remaining();
+            let remaining = landlock::stop_remaining();
+            if remaining > 0 {
+                return Err(FnoxError::Config(format!(
+                    "the landlock sandbox could not stop {remaining} processes the command left behind; they are still running"
+                )));
+            }
         }
+        Ok(())
     }
 }
 

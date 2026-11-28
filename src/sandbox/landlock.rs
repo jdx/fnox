@@ -335,9 +335,10 @@ fn stdio_terminals() -> Vec<PathBuf> {
 /// The paths the command may read files beneath: everything except the
 /// hidden paths. A directory with a hidden path inside is not granted as a
 /// whole; its other entries are granted one by one, as they are now.
+/// Nothing at or beneath a hidden path is granted, even when `root` is.
 fn read_roots(root: &Path, hidden: &[PathBuf]) -> Vec<PathBuf> {
     fn walk(path: &Path, hidden: &[PathBuf], roots: &mut Vec<PathBuf>) {
-        if hidden.iter().any(|hidden| hidden == path) {
+        if hidden.iter().any(|hidden| path.starts_with(hidden)) {
             return;
         }
         if !hidden.iter().any(|hidden| hidden.starts_with(path)) {
@@ -918,8 +919,20 @@ fn supervise(channel: OwnedFd, proxy: SocketAddrV4) {
         return;
     };
     drop(channel);
+    let listener = std::sync::Arc::new(listener);
     while wait_readable(listener.as_raw_fd(), -1) {
         match answer(listener.as_raw_fd(), proxy) {
+            Ok(Answer::ToProxy(pending)) => {
+                // Connecting waits on the proxy, so it happens on a thread of
+                // its own while the other notifications are answered.
+                let shared = std::sync::Arc::clone(&listener);
+                let spawned = std::thread::Builder::new()
+                    .name("fnox-sandbox-connect".to_string())
+                    .spawn(move || pending.finish(shared.as_raw_fd(), proxy));
+                if spawned.is_err() {
+                    pending.finish(listener.as_raw_fd(), proxy);
+                }
+            }
             Ok(Answer::Unreadable(error)) => tracing::warn!(
                 "fnox proxy sandbox: refused a connection whose address fnox could not read: {error}"
             ),
@@ -934,7 +947,8 @@ fn supervise(channel: OwnedFd, proxy: SocketAddrV4) {
 
 #[derive(Debug)]
 enum Answer {
-    Connected,
+    /// The destination is the proxy; [`PendingConnect::finish`] connects it.
+    ToProxy(PendingConnect),
     Refused,
     /// Refused, because fnox could not read the address.
     Unreadable(io::Error),
@@ -971,7 +985,53 @@ fn destination(address: &[u8], proxy: SocketAddrV4) -> Option<Destination> {
     }
 }
 
-/// Receives one `connect()` notification and answers it.
+/// A `connect()` to the proxy that fnox has checked but not yet answered.
+#[derive(Debug, Clone, Copy)]
+struct PendingConnect {
+    id: u64,
+    tid: libc::pid_t,
+    fd: RawFd,
+    destination: Destination,
+}
+
+impl PendingConnect {
+    /// Connects the command's socket to the proxy and answers the call.
+    fn finish(self, listener: RawFd, proxy: SocketAddrV4) {
+        match connect_in_place(
+            listener,
+            self.id,
+            self.tid,
+            self.fd,
+            self.destination,
+            proxy,
+        ) {
+            Ok(()) => respond(listener, self.id, 0),
+            Err(error) => respond(
+                listener,
+                self.id,
+                error.raw_os_error().unwrap_or(libc::ECONNREFUSED),
+            ),
+        }
+    }
+}
+
+/// Lets the `connect()` call `id` return `error`, or succeed if it is 0.
+fn respond(listener: RawFd, id: u64, error: i32) {
+    let mut response = libc::seccomp_notif_resp {
+        id,
+        val: 0,
+        error: -error,
+        flags: 0,
+    };
+    // SAFETY: the kernel reads the response structure it defines. A call
+    // whose process has gone fails, which needs no handling.
+    unsafe {
+        libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw mut response);
+    }
+}
+
+/// Receives one `connect()` notification and answers it, unless it goes to
+/// the proxy.
 fn answer(listener: RawFd, proxy: SocketAddrV4) -> io::Result<Answer> {
     // SAFETY: the kernel fills a zeroed notification and reads back the
     // response and addfd structures it defines.
@@ -984,15 +1044,7 @@ fn answer(listener: RawFd, proxy: SocketAddrV4) -> io::Result<Answer> {
                 _ => Err(error),
             };
         }
-        let respond = |error: i32| {
-            let mut response = libc::seccomp_notif_resp {
-                id: request.id,
-                val: 0,
-                error: -error,
-                flags: 0,
-            };
-            libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw mut response);
-        };
+        let respond = |error: i32| respond(listener, request.id, error);
         let tid = request.pid as libc::pid_t;
         let fd = request.data.args[0] as RawFd;
         let length =
@@ -1026,16 +1078,12 @@ fn answer(listener: RawFd, proxy: SocketAddrV4) -> io::Result<Answer> {
             respond(libc::EACCES);
             return Ok(Answer::Refused);
         };
-        match connect_in_place(listener, request.id, tid, fd, destination, proxy) {
-            Ok(()) => {
-                respond(0);
-                Ok(Answer::Connected)
-            }
-            Err(error) => {
-                respond(error.raw_os_error().unwrap_or(libc::ECONNREFUSED));
-                Ok(Answer::Refused)
-            }
-        }
+        Ok(Answer::ToProxy(PendingConnect {
+            id: request.id,
+            tid,
+            fd,
+            destination,
+        }))
     }
 }
 
@@ -1063,7 +1111,7 @@ fn connect_in_place(
         )),
     };
     // The proxy is fnox's own and on loopback, so it accepts at once unless
-    // it is overwhelmed; a stalled connect would hold up every other one.
+    // it is overwhelmed; the command's connect() waits no longer than this.
     let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
     if flags & libc::O_NONBLOCK != 0 {
         stream.set_nonblocking(true)?;
@@ -1096,39 +1144,56 @@ fn file_flags(tid: libc::pid_t, fd: RawFd) -> io::Result<i32> {
 
 /// Kills what the command left behind. Its processes, which have one more
 /// seccomp filter than fnox, are handed to fnox when their parent exits, so
-/// each round kills the processes the last round's left fnox.
-pub fn stop_remaining() {
+/// each round kills the processes the last round's left fnox. Gives up after
+/// [`STOP_TIMEOUT`] and returns how many are still there.
+pub fn stop_remaining() -> usize {
     // SAFETY: getpid takes no arguments.
     let me = unsafe { libc::getpid() };
     let Some(own) = seccomp_filters(me) else {
-        return;
+        return 0;
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let stragglers: Vec<libc::pid_t> = children(me)
+    let scan = || -> Vec<libc::pid_t> {
+        children(me)
             .into_iter()
             .filter(|pid| seccomp_filters(*pid).is_some_and(|filters| filters > own))
-            .collect();
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + STOP_TIMEOUT;
+    loop {
+        let stragglers = scan();
         if stragglers.is_empty() {
-            return;
+            return 0;
+        }
+        let mut remaining = 0;
+        for &pid in &stragglers {
+            // SAFETY: both take integers; `pid` is fnox's own child, so it
+            // cannot be reused until it is waited for here. WNOHANG keeps a
+            // process stuck in the kernel from holding fnox past the deadline.
+            let reaped = unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG)
+            };
+            if reaped == 0 {
+                remaining += 1;
+            }
         }
         if std::time::Instant::now() > deadline {
-            tracing::warn!(
-                "fnox proxy sandbox: {} processes the command left behind are still running",
-                stragglers.len()
-            );
-            return;
+            // Every process found this round was killed; any found now are
+            // ones that were just handed to fnox.
+            return if remaining > 0 {
+                remaining
+            } else {
+                scan().len()
+            };
         }
-        for pid in stragglers {
-            // SAFETY: both take integers; `pid` is fnox's own child, so it
-            // cannot be reused until it is waited for here.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
-            }
+        if remaining > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }
+
+/// How long fnox keeps stopping processes the command left behind.
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn seccomp_filters(pid: libc::pid_t) -> Option<u32> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -1375,7 +1440,13 @@ mod tests {
                 root.join("home/src")
             ]
         );
-        assert_eq!(read_roots(&root, &[]), [root]);
+        assert_eq!(read_roots(&root, &[]), std::slice::from_ref(&root));
+        // A root inside a hidden path, such as a working directory in a
+        // denied directory, grants nothing.
+        assert_eq!(
+            read_roots(&root.join("home/.ssh"), &[root.join("home")]),
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[test]

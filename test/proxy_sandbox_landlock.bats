@@ -10,6 +10,26 @@ setup() {
 	if [[ "$(uname)" != "Linux" ]]; then
 		skip "the landlock backend is Linux-only"
 	fi
+	# Skip only for what the host lacks, found out here rather than from
+	# fnox's error, so a broken backend fails instead of skipping.
+	case "$(uname -m)" in
+	x86_64 | aarch64) ;;
+	*) skip "the landlock backend needs x86_64 or aarch64" ;;
+	esac
+	local scope
+	scope="$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 0)"
+	if [[ "$scope" -ge 2 ]]; then
+		skip "kernel.yama.ptrace_scope is $scope; the landlock backend needs 0 or 1"
+	fi
+	command -v python3 >/dev/null 2>&1 || skip "python3 is needed to check the Landlock ABI"
+	local abi
+	# landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) is
+	# syscall 444 on both architectures and returns the ABI version.
+	abi="$(python3 -c 'import ctypes
+print(ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1))')"
+	if [[ "$abi" -lt 6 ]]; then
+		skip "the kernel's Landlock ABI is $abi; the landlock backend needs 6"
+	fi
 	cat >fnox.toml <<'TOML'
 root = true
 
@@ -32,17 +52,8 @@ TOML
 	mkdir out
 	local output
 	if ! output="$("$FNOX_BIN" proxy run --sandbox-backend landlock -- true 2>&1)"; then
-		# Only a machine that cannot run the backend skips; any other failure
-		# is a bug in it.
-		case "$output" in
-		*"needs Landlock ABI"* | *"ptrace_scope"* | *"only supported on x86_64 and aarch64"*)
-			skip "landlock sandbox unavailable: ${output:0:200}"
-			;;
-		*)
-			echo "$output" >&2
-			return 1
-			;;
-		esac
+		echo "$output" >&2
+		return 1
 	fi
 }
 
