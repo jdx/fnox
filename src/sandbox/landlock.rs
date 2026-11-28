@@ -1272,7 +1272,44 @@ fn parse_parent(stat: &[u8]) -> Option<libc::pid_t> {
 
 /// fnox's children. Any error other than a process exiting while it is
 /// read is returned, so a child is never missed silently.
+///
+/// They are read from the `children` file of each of fnox's threads, which
+/// needs no access to other processes. A process handed to fnox when its
+/// parent exits can be the child of any of them. A kernel without those
+/// files has every process's parent checked instead; one fnox may not read,
+/// such as another user's under `hidepid=1`, can't be fnox's child, since the
+/// sandbox keeps fnox's user.
 fn children(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
+    if !Path::new(&format!("/proc/{parent}/task/{parent}/children")).exists() {
+        return children_by_parent(parent);
+    }
+    let mut children = Vec::new();
+    for entry in std::fs::read_dir(format!("/proc/{parent}/task"))? {
+        let list = match std::fs::read(entry?.path().join("children")) {
+            Ok(list) => list,
+            // The thread exited after it was listed.
+            Err(error) if is_gone(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        children.extend(parse_pids(&list)?);
+    }
+    Ok(children)
+}
+
+/// The PIDs in a `children` file, separated by spaces.
+fn parse_pids(list: &[u8]) -> io::Result<Vec<libc::pid_t>> {
+    list.split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty())
+        .map(|field| {
+            std::str::from_utf8(field)
+                .ok()
+                .and_then(|pid| pid.parse().ok())
+                .ok_or_else(|| io::Error::other("a children file holds something other than PIDs"))
+        })
+        .collect()
+}
+
+fn children_by_parent(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     let mut children = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let Some(pid) = entry?
@@ -1282,8 +1319,11 @@ fn children(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
         else {
             continue;
         };
-        if parent_of(pid)? == Some(parent) {
-            children.push(pid);
+        match parent_of(pid) {
+            Ok(Some(of)) if of == parent => children.push(pid),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(children)
@@ -1485,6 +1525,28 @@ mod tests {
         let mut unix = sockaddr_in([127, 0, 0, 1], 4242);
         unix[..2].copy_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
         assert_eq!(destination(&unix, proxy), None);
+    }
+
+    #[test]
+    fn children_files_hold_pids() {
+        assert_eq!(parse_pids(b"12 345 6 ").unwrap(), [12, 345, 6]);
+        assert_eq!(parse_pids(b"").unwrap(), Vec::<libc::pid_t>::new());
+        assert!(parse_pids(b"12 x").is_err());
+    }
+
+    #[test]
+    fn this_process_lists_its_children() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        // SAFETY: getpid takes no arguments.
+        let me = unsafe { libc::getpid() };
+        let pid = child.id() as libc::pid_t;
+        assert!(children(me).unwrap().contains(&pid));
+        assert!(children_by_parent(me).unwrap().contains(&pid));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
