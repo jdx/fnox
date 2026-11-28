@@ -727,7 +727,11 @@ impl Sandbox {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if let Backend::Landlock(_) = &self.backend {
-            let remaining = landlock::stop_remaining();
+            let remaining = landlock::stop_remaining().map_err(|error| {
+                FnoxError::Config(format!(
+                    "the landlock sandbox could not look for processes the command left behind: {error}"
+                ))
+            })?;
             if remaining > 0 {
                 return Err(FnoxError::Config(format!(
                     "the landlock sandbox could not stop {remaining} processes the command left behind; they are still running"

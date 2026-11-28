@@ -716,6 +716,9 @@ enum Outcome {
     Interrupted(i32),
 }
 
+/// How long fnox waits for a sandboxed command to exit after killing it.
+const INTERRUPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Runs `command`, and if fnox is interrupted first, stops it so the caller
 /// can remove the sandbox's placeholder files. The sandbox starts a session of
 /// its own, so Ctrl-C reaches fnox and not the command.
@@ -735,7 +738,11 @@ async fn run_until_interrupted(mut command: tokio::process::Command) -> std::io:
             _ = terminate.recv() => libc::SIGTERM,
             _ = hangup.recv() => libc::SIGHUP,
         };
-        let _ = child.kill().await;
+        // A command stuck in the kernel may not exit at once even when
+        // killed, so fnox stops waiting for it after a while. The sandbox's
+        // cleanup then reports it if it is still running.
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(INTERRUPT_TIMEOUT, child.wait()).await;
         Ok(Outcome::Interrupted(number))
     }
     #[cfg(not(unix))]

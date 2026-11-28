@@ -36,6 +36,7 @@ use std::io;
 use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The Landlock ABI that this sandbox is written against.
 const LANDLOCK_ABI: ABI = ABI::V6;
@@ -920,17 +921,30 @@ fn supervise(channel: OwnedFd, proxy: SocketAddrV4) {
     };
     drop(channel);
     let listener = std::sync::Arc::new(listener);
+    let connecting = std::sync::Arc::new(AtomicUsize::new(0));
     while wait_readable(listener.as_raw_fd(), -1) {
         match answer(listener.as_raw_fd(), proxy) {
             Ok(Answer::ToProxy(pending)) => {
                 // Connecting waits on the proxy, so it happens on a thread of
-                // its own while the other notifications are answered.
+                // its own while the other notifications are answered. When
+                // too many are under way, or no thread can be made, the call
+                // fails with EAGAIN rather than wait here.
+                if connecting.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTING {
+                    connecting.fetch_sub(1, Ordering::AcqRel);
+                    respond(listener.as_raw_fd(), pending.id, libc::EAGAIN);
+                    continue;
+                }
                 let shared = std::sync::Arc::clone(&listener);
+                let count = std::sync::Arc::clone(&connecting);
                 let spawned = std::thread::Builder::new()
                     .name("fnox-sandbox-connect".to_string())
-                    .spawn(move || pending.finish(shared.as_raw_fd(), proxy));
+                    .spawn(move || {
+                        pending.finish(shared.as_raw_fd(), proxy);
+                        count.fetch_sub(1, Ordering::AcqRel);
+                    });
                 if spawned.is_err() {
-                    pending.finish(listener.as_raw_fd(), proxy);
+                    connecting.fetch_sub(1, Ordering::AcqRel);
+                    respond(listener.as_raw_fd(), pending.id, libc::EAGAIN);
                 }
             }
             Ok(Answer::Unreadable(error)) => tracing::warn!(
@@ -1023,10 +1037,23 @@ fn respond(listener: RawFd, id: u64, error: i32) {
         error: -error,
         flags: 0,
     };
-    // SAFETY: the kernel reads the response structure it defines. A call
-    // whose process has gone fails, which needs no handling.
-    unsafe {
-        libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw mut response);
+    loop {
+        // SAFETY: the kernel reads the response structure it defines.
+        if unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw mut response) } >= 0
+        {
+            return;
+        }
+        match io::Error::last_os_error().raw_os_error() {
+            // A signal interrupted the reply before it was delivered.
+            Some(libc::EINTR) => continue,
+            // The process left, or a signal ended its call, first.
+            Some(libc::ENOENT) => return,
+            _ => {
+                let error = io::Error::last_os_error();
+                tracing::warn!("fnox proxy sandbox: could not answer a connection: {error}");
+                return;
+            }
+        }
     }
 }
 
@@ -1130,6 +1157,9 @@ fn connect_in_place(
     Ok(())
 }
 
+/// How many connections to the proxy fnox makes for the command at once.
+const MAX_CONNECTING: usize = 64;
+
 /// How long fnox waits for the proxy to accept a connection for the command.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -1145,24 +1175,24 @@ fn file_flags(tid: libc::pid_t, fd: RawFd) -> io::Result<i32> {
 /// Kills what the command left behind. Its processes, which have one more
 /// seccomp filter than fnox, are handed to fnox when their parent exits, so
 /// each round kills the processes the last round's left fnox. Gives up after
-/// [`STOP_TIMEOUT`] and returns how many are still there.
-pub fn stop_remaining() -> usize {
+/// [`STOP_TIMEOUT`] and returns how many are still there, or an error if
+/// fnox could not look for them.
+pub fn stop_remaining() -> io::Result<usize> {
     // SAFETY: getpid takes no arguments.
     let me = unsafe { libc::getpid() };
-    let Some(own) = seccomp_filters(me) else {
-        return 0;
-    };
-    let scan = || -> Vec<libc::pid_t> {
-        children(me)
+    let own = seccomp_filters(me)?;
+    let scan = || -> io::Result<Vec<libc::pid_t>> {
+        Ok(children(me)?
             .into_iter()
-            .filter(|pid| seccomp_filters(*pid).is_some_and(|filters| filters > own))
-            .collect()
+            // A process that is gone by now has nothing left to stop.
+            .filter(|pid| seccomp_filters(*pid).is_ok_and(|filters| filters > own))
+            .collect())
     };
     let deadline = std::time::Instant::now() + STOP_TIMEOUT;
     loop {
-        let stragglers = scan();
+        let stragglers = scan()?;
         if stragglers.is_empty() {
-            return 0;
+            return Ok(0);
         }
         let mut remaining = 0;
         for &pid in &stragglers {
@@ -1181,9 +1211,9 @@ pub fn stop_remaining() -> usize {
             // Every process found this round was killed; any found now are
             // ones that were just handed to fnox.
             return if remaining > 0 {
-                remaining
+                Ok(remaining)
             } else {
-                scan().len()
+                Ok(scan()?.len())
             };
         }
         if remaining > 0 {
@@ -1195,32 +1225,41 @@ pub fn stop_remaining() -> usize {
 /// How long fnox keeps stopping processes the command left behind.
 const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn seccomp_filters(pid: libc::pid_t) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+/// The number of seccomp filters on `pid`. `/proc` files are read as bytes,
+/// because the process name in them need not be UTF-8.
+fn seccomp_filters(pid: libc::pid_t) -> io::Result<u32> {
+    let status = std::fs::read(format!("/proc/{pid}/status"))?;
     status
-        .lines()
-        .find_map(|line| line.strip_prefix("Seccomp_filters:"))
-        .and_then(|count| count.trim().parse().ok())
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"))
+        .and_then(|count| std::str::from_utf8(count).ok()?.trim().parse().ok())
+        .ok_or_else(|| io::Error::other(format!("/proc/{pid}/status has no Seccomp_filters")))
 }
 
-fn children(parent: libc::pid_t) -> Vec<libc::pid_t> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
+/// The parent of `pid`, from `/proc/<pid>/stat`.
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    parse_parent(&stat)
+}
+
+/// The parent PID in a `/proc/<pid>/stat` record. The name in parentheses
+/// may hold spaces, parentheses or bytes that are not UTF-8, so the fields
+/// are read after its last `)`.
+fn parse_parent(stat: &[u8]) -> Option<libc::pid_t> {
+    let rest = &stat[stat.iter().rposition(|&byte| byte == b')')? + 1..];
+    let field = rest
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty())
+        .nth(1)?;
+    std::str::from_utf8(field).ok()?.parse().ok()
+}
+
+fn children(parent: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
+    Ok(std::fs::read_dir("/proc")?
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
-        .filter(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|stat| {
-                    // The name in parentheses may hold spaces.
-                    let rest = &stat[stat.rfind(')')? + 1..];
-                    rest.split_whitespace().nth(1)?.parse::<libc::pid_t>().ok()
-                })
-                == Some(parent)
-        })
-        .collect()
+        .filter(|pid| parent_of(*pid) == Some(parent))
+        .collect())
 }
 
 #[cfg(test)]
@@ -1419,6 +1458,14 @@ mod tests {
         let mut unix = sockaddr_in([127, 0, 0, 1], 4242);
         unix[..2].copy_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
         assert_eq!(destination(&unix, proxy), None);
+    }
+
+    #[test]
+    fn the_parent_is_read_past_any_process_name() {
+        assert_eq!(parse_parent(b"42 (sleep) S 7 42 42 0 -1"), Some(7));
+        assert_eq!(parse_parent(b"42 (a) b (c) R 9 42 42 0"), Some(9));
+        assert_eq!(parse_parent(b"42 (\xff\xfe) S 11 42 42 0"), Some(11));
+        assert_eq!(parse_parent(b"42 sleep S 7"), None);
     }
 
     #[test]
