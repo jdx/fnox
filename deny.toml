@@ -23,7 +23,7 @@ ignore = [
   { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101 wildcard name constraints - transitive via rustls 0.21 in aws-smithy-http-client; the fix is only in 0.103" },
   { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101 CRL parsing panic - transitive via rustls 0.21 in aws-smithy-http-client; the fix is only in 0.103" },
   { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101 distrusted intermediates - transitive via rustls 0.21 in aws-smithy-http-client; the fix is only in 0.103" },
-  { id = "RUSTSEC-2026-0502", reason = "sqlcipher-src bundled SQLite CVE - pinned to 419 by libsqlite3-sys via rusqlite 0.41; waits on a rusqlite release that uses sqlcipher-src 420" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug - transitive via age and x25519-dalek, which require ^4 and have no patched 4.x; 4.1.3 only selects AVX-512 when built on nightly, and fnox builds on stable" },
 ]
 
 [sources]
