@@ -25,10 +25,10 @@ arc-swap = "1"
 axum = "0.8"
 async-trait = "0.1"
 aws-config = { version = "1", features = ["sso", "credentials-process", "credentials-login"] }
-aws-sdk-kms = { version = "1" }
-aws-sdk-secretsmanager = { version = "1" }
-aws-sdk-ssm = { version = "1" }
-aws-sdk-sts = { version = "1" }
+aws-sdk-kms = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-secretsmanager = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-ssm = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-sts = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "sigv4a"] }
 azure_core = { version = "1" }
 azure_identity = { version = "1" }
 azure_security_keyvault_keys = { version = "1" }
