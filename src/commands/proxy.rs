@@ -688,6 +688,9 @@ async fn run_forwarding_signals(mut command: tokio::process::Command) -> std::io
     }
     #[cfg(not(unix))]
     {
+        // Ctrl-C reaches the command through the shared console. fnox waits
+        // for it to exit so it can still stop the proxy and revoke leases.
+        crate::console::ignore_interrupts_while_child_runs();
         command.status().await.map(Outcome::Exited)
     }
 }
@@ -747,6 +750,9 @@ async fn run_until_interrupted(mut command: tokio::process::Command) -> std::io:
     }
     #[cfg(not(unix))]
     {
+        // Ctrl-C reaches the command through the shared console. fnox waits
+        // for it to exit so it can still stop the proxy and revoke leases.
+        crate::console::ignore_interrupts_while_child_runs();
         command.status().await.map(Outcome::Exited)
     }
 }

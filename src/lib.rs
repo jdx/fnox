@@ -14,6 +14,7 @@ pub use fnox_core::{
 // CLI-only modules — depend on fnox-core for everything else.
 pub mod child_env;
 pub mod commands;
+pub mod console;
 pub mod daemon;
 pub mod generate;
 pub mod hook_env;
