@@ -259,6 +259,10 @@ impl ExecCommand {
             cmd.stderr(Stdio::piped());
         }
 
+        // On Windows, Ctrl-C reaches the command through the shared console;
+        // fnox must outlive it rather than hand the console back early.
+        crate::console::ignore_interrupts_while_child_runs();
+
         let mut child = cmd.spawn().map_err(|e| FnoxError::CommandExecutionFailed {
             command: self.command.join(" "),
             source: e,
