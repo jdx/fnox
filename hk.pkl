@@ -1,5 +1,5 @@
-amends "package://github.com/jdx/hk/releases/download/v2.0.1/hk@2.0.1#/Config.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.0.1/hk@2.0.1#/Builtins.pkl"
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
 
 local linters = new Mapping<String, Step> {
     ["oxfmt"] = Builtins.oxfmt
@@ -44,7 +44,7 @@ local linters = new Mapping<String, Step> {
     // define a custom linter
     ["pkl"] {
         glob = "*.pkl"
-        check = "pkl eval {{files}} >/dev/null"
+        check = "pkl eval --external-module-reader 'hk=hk read' {{files}} >/dev/null"
     }
 }
 
