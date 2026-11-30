@@ -55,12 +55,7 @@ jobs:
             target
       - name: Install system dependencies (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get update
-          sudo apt-get install -y libudev-dev
+        run: .github/scripts/apt-install.sh libudev-dev
       - name: Install Rust components
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
       - name: Build
@@ -116,11 +111,7 @@ jobs:
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
           # Install gnome-keyring for keychain tests
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get update
-          sudo apt-get install -y gnome-keyring libsecret-tools
+          .github/scripts/apt-install.sh gnome-keyring libsecret-tools
           # Start D-Bus session daemon
           mkdir -p ~/.dbus-session
           dbus-daemon --session --fork --print-address=1 > ~/.dbus-session/bus-address
@@ -275,12 +266,7 @@ jobs:
           cache: false
       - name: Install system dependencies (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
-        run: |
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get update
-          sudo apt-get install -y gnome-keyring libsecret-tools libudev-dev
+        run: .github/scripts/apt-install.sh gnome-keyring libsecret-tools libudev-dev
       - name: Setup gnome-keyring (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
@@ -370,12 +356,7 @@ jobs:
             ~/.cargo/.global-cache
             target-msrv
       - name: Install system dependencies
-        run: |
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get update
-          sudo apt-get install -y libudev-dev
+        run: .github/scripts/apt-install.sh libudev-dev
       # cargo-msrv doesn't accept --workspace; verifying the binary's MSRV
       # transitively covers fnox-core and fnox-client because the binary depends on them.
       - run: cargo msrv verify
