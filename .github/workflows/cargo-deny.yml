@@ -6,6 +6,12 @@ on:
 
 permissions: {}
 
+env:
+  MISE_LOCKED: "1"
+  # Like the other cargo workflows: cargo-deny runs `cargo metadata`, which
+  # goes through the [wrappers.cargo] mbx wrapper; pass straight to cargo.
+  MBX_DISABLE: "1"
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -41,12 +47,22 @@ jobs:
             fi
           fi
           echo "deps-changed=$deps_changed" >> "$GITHUB_OUTPUT"
+      # Run the cargo-deny in mise.lock, the version the daily deny-advisories
+      # workflow runs, so PRs and the daily check agree on what deny.toml means.
+      # cargo-deny-action bundles its own cargo-deny, which drifted behind:
+      # before 0.22, cargo-deny reports every transitive unmaintained crate,
+      # while 0.22 reports only those the workspace depends on directly.
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          install_args: cargo-deny
+          cache: false
       # Deterministic checks always run. deny.toml intentionally does not
-      # configure licenses or bans, so only sources applies.
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
-        with:
-          command: check sources
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+      # configure licenses or bans, so only sources applies. Naming the tool
+      # keeps `mise x` from installing the rest of mise.toml.
+      - name: Check sources
+        run: mise x cargo-deny -- cargo-deny check sources
+      - name: Check advisories
         if: steps.deps.outputs.deps-changed == 'true'
-        with:
-          command: check advisories
+        run: |
+          rm -rf ~/.cargo/advisory-dbs
+          mise x cargo-deny -- cargo-deny check advisories

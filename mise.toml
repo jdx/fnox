@@ -11,6 +11,7 @@ usage = { version = "latest", minimum_release_age = "0s" }
 tak = { version = "latest", minimum_release_age = "0s" }
 aube = { version = "latest", minimum_release_age = "0s" }
 age = "latest"
+cargo-deny = { version = "latest", lazy = true }
 cargo-msrv = "latest"
 communique = { version = "latest", minimum_release_age = "0s" }
 git-cliff = "latest"
