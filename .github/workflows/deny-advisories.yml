@@ -17,6 +17,9 @@ permissions: {}
 
 env:
   MISE_LOCKED: "1"
+  # Like the other cargo workflows: cargo-deny runs `cargo metadata`, which
+  # goes through the [wrappers.cargo] mbx wrapper; pass straight to cargo.
+  MBX_DISABLE: "1"
 
 jobs:
   advisories:
