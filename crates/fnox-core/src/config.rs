@@ -3251,9 +3251,20 @@ impl SecretConfig {
         }
     }
 
-    /// Check if this secret has any value (provider, value, or default)
+    /// Check if this secret has any value source (`value`, `default`, or `sync`).
+    ///
+    /// A `provider` alone is not a value source: resolution only asks the
+    /// provider for something when `value` names the key to look up.
     pub fn has_value(&self) -> bool {
-        self.provider().is_some() || self.value().is_some() || self.default.is_some()
+        self.value().is_some() || self.default.is_some() || self.sync.is_some()
+    }
+
+    /// Whether this secret names a provider but gives it no key to look up.
+    ///
+    /// Such a secret never reaches its provider; it falls through to the
+    /// environment and then to `if_missing`.
+    pub fn provider_without_value(&self) -> bool {
+        self.provider().is_some() && self.value().is_none() && self.sync.is_none()
     }
 
     /// Whether output redaction should hide this secret's value.

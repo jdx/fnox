@@ -95,3 +95,28 @@ EOF
 	assert_fnox_success doctor
 	assert_output --partial "Count: 16" # 1 from create_test_config + 15 new ones
 }
+
+@test "fnox doctor, list and get flag a provider secret without a value" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+NO_VALUE = { provider = "plain" }
+WITH_VALUE = { provider = "plain", value = "hello" }
+TOML
+
+	assert_fnox_success doctor
+	assert_output --partial "⚠ NO_VALUE (provider: plain)"
+	assert_output --partial "✓ WITH_VALUE (provider: plain)"
+	assert_output --partial "NO_VALUE uses provider 'plain' but has no \`value\`"
+	assert_output --partial "With value source: 1"
+
+	assert_fnox_success list
+	assert_output --partial "(missing value)"
+
+	run "$FNOX_BIN" get NO_VALUE
+	assert_output --partial "Secret 'NO_VALUE' not found: it uses provider 'plain' but has no \`value\`"
+}
