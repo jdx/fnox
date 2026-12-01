@@ -190,3 +190,22 @@ EOF2
 	assert_success
 	[[ $stderr == *"Falling back to default value for secret 'MISSING_DEFAULT'"* ]]
 }
+
+@test "get through the daemon prints the warning for a missing secret once" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.doppler]
+type = "doppler"
+
+[secrets]
+MISSING_WARN = { provider = "doppler", value = "MISSING_WARN" }
+EOF2
+
+	run --separate-stderr "$FNOX_BIN" --non-interactive get MISSING_WARN
+	[[ $stderr == *"MISSING_WARN"* ]]
+	[ "$(grep -c "Error resolving secret 'MISSING_WARN'" <<<"$stderr")" -le 1 ]
+}
