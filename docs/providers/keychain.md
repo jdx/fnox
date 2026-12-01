@@ -71,6 +71,16 @@ Access belongs to the current OS user and requires an unlocked credential store.
 
 The provider needs a desktop session or an unlocked Secret Service, which CI runners and containers usually lack. Prefer [age](/providers/age) or a cloud provider there. You can provision one yourself; fnox's own Linux CI runs `gnome-keyring-daemon --unlock --components=secrets --daemonize`, but that means keeping the unlock password in CI. For `touch_id = true`, `fnox provider test` creates a temporary protected item, asks you to approve a read in Fnox's approval window, and removes the item after validation. This verifies actual protected Keychain access, not just biometric availability.
 
+### Prompts after upgrading on macOS
+
+::: warning
+Homebrew and `cargo install` builds are ad-hoc signed, so macOS asks you to approve every keychain item again after each upgrade. Install with [mise](/guide/installation#mise-recommended) or a GitHub release binary to avoid this.
+:::
+
+macOS keeps a list of trusted applications on each keychain item and identifies each one by its code signature. "Always Allow" adds the app that is reading the item to that list. An ad-hoc signature is a hash of that exact build, so after an upgrade the new binary is not on the list and macOS prompts again, once per secret. With [shell integration](/guide/shell-integration) that can mean a dialog on every prompt until you approve them all.
+
+Release binaries are signed with a stable Developer ID, so approvals survive upgrades. After switching, choose **Always Allow** once for each item; plain **Allow** only covers that read. This only concerns the approvals above: with `touch_id = true`, every protected read still asks for Touch ID, whichever build you run.
+
 ## Configuration
 
 | Field      | Required | Default | Description                                                                                            |
