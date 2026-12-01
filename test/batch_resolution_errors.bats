@@ -154,3 +154,23 @@ EOF2
 	[[ $stderr == *"REQUIRED"* ]]
 	[[ $stderr == *"Warning: Error resolving secret 'MISSING_WARN'"* ]]
 }
+
+@test "check through the daemon reports a warning once" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.doppler]
+type = "doppler"
+
+[secrets]
+MISSING_WARN = { provider = "doppler", value = "MISSING_WARN" }
+EOF2
+
+	run --separate-stderr "$FNOX_BIN" --non-interactive check --all
+	assert_success
+	[[ $stderr == *"Secret 'MISSING_WARN' failed to resolve: Doppler: command failed"* ]]
+	[ "$(grep -c MISSING_WARN <<<"$stderr")" -eq 1 ]
+}

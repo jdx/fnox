@@ -272,34 +272,47 @@ impl CheckCommand {
 
                             together.push(name.clone());
 
-                            // Try to actually resolve the secret from the provider
-                            match crate::daemon::resolve_one(
-                                cli,
-                                &config,
-                                &profile,
-                                &name,
-                                &secret_config,
-                                crate::daemon::Purpose::Check,
+                            // Try to actually resolve the secret from the provider.
+                            // Warnings it would print, including those a daemon
+                            // sends back, are collected so they are reported
+                            // once, below.
+                            let (result, problems) = secret_resolver::collect_problems(
+                                false,
+                                crate::daemon::resolve_one(
+                                    cli,
+                                    &config,
+                                    &profile,
+                                    &name,
+                                    &secret_config,
+                                    crate::daemon::Purpose::Check,
+                                ),
                             )
-                            .await
-                            {
+                            .await;
+                            match result {
                                 Ok(Some(_)) => {
                                     resolved_alone.insert(name.clone());
                                 }
                                 Ok(None) => {
                                     // No value found, but that might be OK depending on if_missing
+                                    let message = match problems
+                                        .iter()
+                                        .find(|problem| problem.key == name)
+                                    {
+                                        Some(problem) => format!(
+                                            "Secret '{}' failed to resolve: {}",
+                                            name, problem.detail
+                                        ),
+                                        None => format!(
+                                            "Secret '{}' could not be resolved from provider '{}'",
+                                            name, provider
+                                        ),
+                                    };
                                     match if_missing {
                                         crate::config::IfMissing::Error => {
-                                            issues.push(format!(
-                                                "Secret '{}' could not be resolved from provider '{}'",
-                                                name, provider
-                                            ));
+                                            issues.push(message);
                                         }
                                         crate::config::IfMissing::Warn => {
-                                            warnings.push(format!(
-                                                "Secret '{}' could not be resolved from provider '{}'",
-                                                name, provider
-                                            ));
+                                            warnings.push(message);
                                         }
                                         crate::config::IfMissing::Ignore => {
                                             // Silently ignore
