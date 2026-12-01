@@ -192,11 +192,13 @@ jobs:
       #
       # The tools stay the pull request's: `mise bin-paths` is read before the
       # checkout, so a base that pins another version of tak still finds
-      # one. The note stays local to this job, like the one above.
+      # one, and auto-install is off so the task never tries to install the
+      # base's pins. The note stays local to this job, like the one above.
       - name: Measure the base commit
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
           HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
         run: |
           base_notes=
           if git fetch --quiet --depth 1 origin "+refs/notes/tak:refs/notes/perf-pr-base"; then
