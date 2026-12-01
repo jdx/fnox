@@ -26,7 +26,11 @@ cp "$root/test/perf/fnox.toml" "$root/test/perf/identity.txt" "$fixture/project/
 
 # Nothing of the person running this may reach fnox: FNOX_AGE_KEY or
 # FNOX_AGE_IDENTITY would replace the fixture's key, and any FNOX_* variable
-# changes the hash the session records. Cleared here, so tak inherits it too.
+# changes the hash the session records. The session of a shell that has fnox
+# activated would make the first hook clean up that shell's secret files, and
+# RUST_LOG turns off the exit hook-env takes before startup, so `hook-env`
+# would measure startup. Cleared here, so tak inherits it too.
+unset RUST_LOG __FNOX_SESSION
 while IFS= read -r name; do
   unset "$name"
 done < <(compgen -e | grep '^FNOX_' || true)
