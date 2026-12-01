@@ -137,14 +137,10 @@ impl crate::providers::Provider for DopplerProvider {
 
         // Doppler rejects the whole batch when any requested name is missing, so
         // record the names it reports as missing and retry with the rest. Each
-        // retry drops at least one name, so the loop ends.
+        // retry drops at least one name, so the loop ends. Retries stay on
+        // `--json` even for a single name: `--plain` output is trimmed, which
+        // would strip leading and trailing whitespace from the value.
         while !pending.is_empty() {
-            if pending.len() == 1 {
-                let (key, value) = &pending[0];
-                results.insert(key.clone(), self.get_secret(value).await);
-                break;
-            }
-
             let mut args = vec!["secrets", "get"];
             args.extend(pending.iter().map(|(_, v)| v.as_str()));
             args.push("--json");

@@ -28,6 +28,7 @@ value_of() {
 	case "$1" in
 	APP_TOKEN) echo token-value ;;
 	APP_PASSWORD) echo password-value ;;
+	SPACED) echo "  spaced value  " ;;
 	*) return 1 ;;
 	esac
 }
@@ -89,6 +90,23 @@ EOF
 	# One batch with all four names, then one retry without the two missing ones
 	run wc -l <"$DOPPLER_CALLS"
 	assert_output --regexp '^ *2$'
+}
+
+@test "doppler keeps whitespace when a retry leaves one secret" {
+	cat >fnox.toml <<'EOF'
+root = true
+
+[providers.doppler]
+type = "doppler"
+
+[secrets]
+SPACED = { provider = "doppler", value = "SPACED" }
+OPTIONAL_HOST = { provider = "doppler", value = "OPTIONAL_HOST", if_missing = "ignore" }
+EOF
+
+	run "$FNOX_BIN" --non-interactive --no-daemon exec -- sh -c 'printf "[%s]\n" "$SPACED"'
+	assert_success
+	assert_output "[  spaced value  ]"
 }
 
 @test "doppler fails only the missing required secret in a batch" {
