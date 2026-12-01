@@ -157,11 +157,26 @@ pub struct ResolveEnvRequest {
     pub env: Vec<(String, String)>,
 }
 
+/// A warning about one secret, such as a provider failure that left a secret
+/// whose `if_missing` is `warn` unset. Holds no secret value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveWarning {
+    pub key: String,
+    /// Why the secret has no value, without the secret's name.
+    pub detail: String,
+    /// The line to print.
+    pub message: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
     Resolved {
         values: IndexMap<String, Option<String>>,
+        /// Per-secret warnings the daemon hit while resolving, for the client
+        /// to print. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<ResolveWarning>,
     },
     ResolveInForeground {
         fingerprint: String,
@@ -306,9 +321,10 @@ impl fmt::Debug for Request {
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Resolved { values } => f
+            Self::Resolved { values, warnings } => f
                 .debug_struct("Resolved")
                 .field("values", &KeysOf(values))
+                .field("warnings", warnings)
                 .finish(),
             Self::ResolveInForeground {
                 fingerprint,
@@ -565,6 +581,16 @@ mod tests {
         assert!(decoded.include_all_modes);
     }
 
+    // `warnings` is left out when empty, so the shape matches older daemons,
+    // and a response from an older daemon reads as having none.
+    #[test]
+    fn resolved_warnings_are_optional_on_the_wire() {
+        round_trip_response(r#"{"status":"resolved","values":{"A":"1","B":null}}"#);
+        round_trip_response(
+            r#"{"status":"resolved","values":{"A":null},"warnings":[{"key":"A","detail":"gone","message":"Error resolving secret 'A': gone"}]}"#,
+        );
+    }
+
     // A full clear keeps the wire shape older daemons expect. A keyed clear uses
     // its own type so an older daemon rejects it instead of clearing everything.
     #[test]
@@ -731,7 +757,13 @@ mod tests {
                     env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
                 })
             ),
-            format!("{:?}", Response::Resolved { values: values() }),
+            format!(
+                "{:?}",
+                Response::Resolved {
+                    values: values(),
+                    warnings: Vec::new()
+                }
+            ),
             format!(
                 "{:?}",
                 Response::ResolveInForeground {

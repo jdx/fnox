@@ -23,7 +23,12 @@ use crate::commands::Cli;
 /// otherwise.
 ///
 /// `--all` also resolves secrets whose `if_missing` is `warn` or `ignore`; their
-/// failures are reported as warnings, or not at all for `ignore`. `--strict`
+/// failures are reported as warnings, or not at all for `ignore`.
+///
+/// The checked secrets are then resolved again together, the way `fnox exec`
+/// resolves them, because a provider can fail a request for several secrets
+/// that it serves one at a time. A secret that resolves on its own but not
+/// together is reported like any other failure. `--strict`
 /// reports every warning as an error. Problems go to stderr, and fnox exits 1
 /// when any error is found.
 #[derive(Debug, usage_rs::Args)]
@@ -86,6 +91,10 @@ impl CheckCommand {
                 let mut provider_config_errors: HashMap<String, Option<String>> = HashMap::new();
                 let mut reported_errors: HashSet<String> = HashSet::new();
                 let mut reported_warnings: HashSet<String> = HashSet::new();
+                // The secrets resolved below, and those of them that resolved on
+                // their own, to resolve again together the way `fnox exec` does
+                let mut together: Vec<String> = Vec::new();
+                let mut resolved_alone: HashSet<String> = HashSet::new();
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
@@ -253,12 +262,15 @@ impl CheckCommand {
                                     Some(ProviderConfig::AgeEncryption { .. })
                                 )
                             {
+                                together.push(name.clone());
                                 age_batches
                                     .entry(resolution_provider.to_string())
                                     .or_default()
                                     .insert(name, secret_config);
                                 continue;
                             }
+
+                            together.push(name.clone());
 
                             // Try to actually resolve the secret from the provider
                             match crate::daemon::resolve_one(
@@ -272,7 +284,7 @@ impl CheckCommand {
                             .await
                             {
                                 Ok(Some(_)) => {
-                                    // Secret resolved successfully
+                                    resolved_alone.insert(name.clone());
                                 }
                                 Ok(None) => {
                                     // No value found, but that might be OK depending on if_missing
@@ -348,7 +360,9 @@ impl CheckCommand {
                                 age_provider.get_secrets_batch(&provider_secrets).await;
                             for name in batch.keys() {
                                 match values.remove(name) {
-                                    Some(Ok(_)) => {}
+                                    Some(Ok(_)) => {
+                                        resolved_alone.insert(name.clone());
+                                    }
                                     Some(Err(err)) => issues.push(format!(
                                         "Secret '{}' failed to resolve: {}",
                                         name, err
@@ -368,6 +382,16 @@ impl CheckCommand {
                         }
                     }
                 }
+
+                self.check_together(
+                    &config,
+                    &profile,
+                    &together,
+                    &resolved_alone,
+                    &mut issues,
+                    &mut warnings,
+                )
+                .await?;
             }
         } else {
             issues.push(format!("Profile(s) '{}' not found", profile_display));
@@ -410,6 +434,68 @@ impl CheckCommand {
             std::process::exit(1);
         }
 
+        Ok(())
+    }
+
+    /// Resolves `keys` together, as `fnox exec` does, and reports the ones that
+    /// resolved on their own but not together. A provider can fail a request for
+    /// several secrets that it serves one at a time, such as a batch that names
+    /// a secret the provider does not have.
+    async fn check_together(
+        &self,
+        config: &Config,
+        profile: &[String],
+        keys: &[String],
+        resolved_alone: &HashSet<String>,
+        issues: &mut Vec<String>,
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        // Resolving one secret again tells nothing new
+        if resolved_alone.is_empty() || keys.len() < 2 {
+            return Ok(());
+        }
+        let all_secrets = config.get_secrets(profile)?;
+        let secrets = secret_resolver::dependency_closure(config, profile, &all_secrets, keys)?;
+        let (result, problems) = secret_resolver::collect_problems(
+            true,
+            secret_resolver::resolve_secrets_batch(config, profile, &secrets),
+        )
+        .await;
+        let values = match result {
+            Ok(values) => values,
+            Err(err) => {
+                // Reported already when a secret failed on its own
+                if issues.is_empty() {
+                    issues.push(format!(
+                        "Secrets failed to resolve together, as `fnox exec` resolves them: {}",
+                        err
+                    ));
+                }
+                return Ok(());
+            }
+        };
+        let mut reported = HashSet::new();
+        for problem in problems {
+            let resolved_together = values.get(&problem.key).is_some_and(Option::is_some);
+            if resolved_together
+                || !resolved_alone.contains(&problem.key)
+                || !reported.insert(problem.key.clone())
+            {
+                continue;
+            }
+            let Some(secret_config) = secrets.get(&problem.key) else {
+                continue;
+            };
+            let message = format!(
+                "Secret '{}' resolves on its own but not together with the other secrets, as `fnox exec` resolves them: {}",
+                problem.key, problem.detail
+            );
+            match secret_resolver::resolve_if_missing_behavior(secret_config, config) {
+                crate::config::IfMissing::Error => issues.push(message),
+                crate::config::IfMissing::Warn => warnings.push(message),
+                crate::config::IfMissing::Ignore => {}
+            }
+        }
         Ok(())
     }
 }

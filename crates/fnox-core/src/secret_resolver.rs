@@ -407,6 +407,84 @@ pub fn resolve_if_missing_behavior(secret_config: &SecretConfig, config: &Config
         .unwrap_or(IfMissing::Warn)
 }
 
+/// A per-secret problem that resolution reported instead of returning an error,
+/// such as a provider failure for a secret whose `if_missing` is `warn`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolutionProblem {
+    pub key: String,
+    /// Why the secret has no value, without the secret's name.
+    pub detail: String,
+    /// The line fnox prints for it.
+    pub message: String,
+}
+
+struct ProblemSink {
+    /// Also collect failures that `if_missing = "error"` would make fatal, and
+    /// keep resolving the other secrets.
+    lenient: bool,
+    problems: std::sync::Arc<std::sync::Mutex<Vec<ResolutionProblem>>>,
+}
+
+tokio::task_local! {
+    static PROBLEMS: ProblemSink;
+}
+
+/// Runs `future`, collecting the per-secret problems that resolution would
+/// otherwise print. They are returned instead of printed, so a caller in
+/// another process (the daemon) or one that reports them itself (`fnox check`)
+/// can pass them on.
+///
+/// With `lenient`, a secret whose `if_missing` is `error` is collected too and
+/// left unset, instead of failing the whole resolution.
+pub async fn collect_problems<F: std::future::Future>(
+    lenient: bool,
+    future: F,
+) -> (F::Output, Vec<ResolutionProblem>) {
+    let problems = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = ProblemSink {
+        lenient,
+        problems: problems.clone(),
+    };
+    let output = PROBLEMS.scope(sink, future).await;
+    let problems = std::mem::take(&mut *problems.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, problems)
+}
+
+/// Whether failures that `if_missing = "error"` makes fatal are collected instead.
+fn collecting_leniently() -> bool {
+    PROBLEMS.try_with(|sink| sink.lenient).unwrap_or(false)
+}
+
+/// Collects a problem when [`collect_problems`] is active. Returns false, and
+/// collects nothing, otherwise; the caller then prints it.
+fn collect_problem(key: &str, detail: String, message: String) -> bool {
+    PROBLEMS
+        .try_with(|sink| {
+            sink.problems
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(ResolutionProblem {
+                    key: key.to_string(),
+                    detail,
+                    message,
+                });
+        })
+        .is_ok()
+}
+
+/// Reports a warning another process collected (see [`collect_problems`]):
+/// collected again when collection is active here, printed otherwise.
+pub fn relay_problem(problem: ResolutionProblem) {
+    let ResolutionProblem {
+        key,
+        detail,
+        message,
+    } = problem;
+    if !collect_problem(&key, detail, message.clone()) {
+        tracing::warn!("{}", message);
+    }
+}
+
 /// The text of a warning for `error`. The warning is all the user sees, so a
 /// left-out provider's warning keeps its rebuild guidance.
 fn warning_detail(error: &FnoxError) -> String {
@@ -433,6 +511,12 @@ pub fn handle_provider_error(
     };
     match if_missing {
         IfMissing::Error => {
+            if collecting_leniently() {
+                let detail = warning_detail(&error);
+                let message = format!("Error resolving secret '{}': {}", key, detail);
+                collect_problem(key, detail, message);
+                return None;
+            }
             if use_tracing {
                 tracing::error!("Error resolving secret '{}': {}", key, error);
             } else {
@@ -442,6 +526,10 @@ pub fn handle_provider_error(
         }
         IfMissing::Warn => {
             let error = warning_detail(&error);
+            let message = format!("Error resolving secret '{}': {}", key, error);
+            if collect_problem(key, error.clone(), message) {
+                return None;
+            }
             if use_tracing {
                 tracing::warn!("Error resolving secret '{}': {}", key, error);
             } else {
@@ -470,11 +558,13 @@ fn log_provider_default_fallback(key: &str, error: &FnoxError, if_missing: IfMis
             error
         );
     } else {
-        tracing::warn!(
+        let message = format!(
             "Falling back to default value for secret '{}' after provider resolution failed: {}",
-            key,
-            error
+            key, error
         );
+        if !collect_problem(key, error.to_string(), message.clone()) {
+            tracing::warn!("{}", message);
+        }
     }
 }
 
@@ -886,16 +976,18 @@ fn handle_missing_secret(
 ) -> Result<Option<String>> {
     let if_missing = resolve_if_missing_behavior(secret_config, config);
 
+    let detail = "not found and no default provided";
+    let message = format!("Secret '{}' {}", key, detail);
     match if_missing {
-        IfMissing::Error => Err(FnoxError::Config(format!(
-            "Secret '{}' not found and no default provided",
-            key
-        ))),
+        IfMissing::Error if collecting_leniently() => {
+            collect_problem(key, detail.to_string(), message);
+            Ok(None)
+        }
+        IfMissing::Error => Err(FnoxError::Config(message)),
         IfMissing::Warn => {
-            eprintln!(
-                "Warning: Secret '{}' not found and no default provided",
-                key
-            );
+            if !collect_problem(key, detail.to_string(), message.clone()) {
+                eprintln!("Warning: {}", message);
+            }
             Ok(None)
         }
         IfMissing::Ignore => Ok(None),
