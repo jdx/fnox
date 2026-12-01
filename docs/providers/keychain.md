@@ -69,6 +69,12 @@ Use `--key-name` to choose a different entry name.
 
 Access belongs to the current OS user and requires an unlocked credential store. macOS may show an access prompt for each keychain item. fnox reads entries one at a time so those prompts never overlap.
 
+### Prompts after upgrading on macOS
+
+macOS ties an item's "Always Allow" approval to the code signature of the binary that created it. Homebrew and `cargo install` build fnox from source, and those binaries are ad-hoc signed: the signature is a hash of that exact build, so every upgrade counts as a different application. The next read of each existing item prompts again, once per secret, and with [shell integration](/guide/shell-integration) that can mean a dialog on every prompt until you approve them all.
+
+The prebuilt release binaries are signed with a stable Developer ID, so approvals survive upgrades. To avoid the repeated prompts, install fnox with [mise](/guide/installation#mise-recommended) or download the binary from GitHub Releases, then approve each item once.
+
 The provider needs a desktop session or an unlocked Secret Service, which CI runners and containers usually lack. Prefer [age](/providers/age) or a cloud provider there. You can provision one yourself; fnox's own Linux CI runs `gnome-keyring-daemon --unlock --components=secrets --daemonize`, but that means keeping the unlock password in CI. For `touch_id = true`, `fnox provider test` creates a temporary protected item, asks you to approve a read in Fnox's approval window, and removes the item after validation. This verifies actual protected Keychain access, not just biometric availability.
 
 ## Configuration

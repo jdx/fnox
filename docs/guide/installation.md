@@ -71,6 +71,8 @@ Plain `mise use fnox` and the other install methods keep installing the full bui
 
 ## Code signing
 
+On macOS, release binaries are signed with a Developer ID, so Keychain approvals carry over between upgrades. Builds from source, including `cargo install` and the Homebrew formula, are only ad-hoc signed. If you use the [keychain provider](/providers/keychain), macOS asks you to approve each item again after every upgrade of such a build; install with mise or a prebuilt binary to avoid that. See [Prompts after upgrading on macOS](/providers/keychain#prompts-after-upgrading-on-macos).
+
 Windows release binaries (`fnox.exe`) are Authenticode-signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 - **Signing policy:** only binaries built by the [release workflow](https://github.com/jdx/fnox/blob/main/.github/workflows/release.yml) from this repository's tagged releases are submitted for signing, and each signing request is approved by the project maintainer ([@jdx](https://github.com/jdx)).
