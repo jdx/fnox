@@ -40,6 +40,8 @@ jobs:
         run: .github/scripts/apt-install.sh libdbus-1-dev libudev-dev pkg-config
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
+          auto_update: true
           experimental: true
           cache: false
       - run: mise trust --all
