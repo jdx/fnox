@@ -89,6 +89,7 @@ impl CheckCommand {
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
+                    let mut reported_no_value = false;
                     if !secret_config.has_value() {
                         match secret_config.if_missing {
                             Some(crate::config::IfMissing::Error) => {
@@ -96,9 +97,11 @@ impl CheckCommand {
                                     "Secret '{}' is required but has no value source",
                                     name
                                 ));
+                                reported_no_value = true;
                             }
                             Some(crate::config::IfMissing::Warn) => {
                                 warnings.push(format!("Secret '{}' has no value source", name));
+                                reported_no_value = true;
                             }
                             _ => {
                                 // Ignore is fine
@@ -228,6 +231,12 @@ impl CheckCommand {
                                     }
                                     continue;
                                 }
+                            }
+
+                            // A secret already reported as having no value source
+                            // (a `provider` with no `value`) would only fail again here
+                            if reported_no_value {
+                                continue;
                             }
 
                             // Skip checking if not --all and if_missing is not Error

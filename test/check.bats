@@ -393,3 +393,20 @@ EOF2
 	assert_fnox_failure -c "$FNOX_CONFIG_FILE" check
 	assert_output --partial "Secret 'LOCAL' needs the default provider"
 }
+
+@test "fnox check reports a required provider secret without a value once" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+NO_VALUE = { provider = "plain", if_missing = "error" }
+TOML
+
+	assert_fnox_failure check
+	assert_output --partial "Secret 'NO_VALUE' is required but has no value source"
+	refute_output --partial "failed to resolve"
+	refute_output --partial "could not be resolved"
+}

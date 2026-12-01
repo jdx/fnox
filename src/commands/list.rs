@@ -178,14 +178,10 @@ impl ListCommand {
         secret_config: &crate::config::SecretConfig,
     ) -> (String, String) {
         let (base_type, provider_key) = if let Some(provider) = secret_config.provider() {
-            if secret_config.provider_without_value() {
-                return (
-                    format!("provider ({})", provider),
-                    "(missing value)".to_string(),
-                );
-            }
             let pk = secret_config.value().unwrap_or("");
-            let pk_display = if !self.full && pk.len() > 40 {
+            let pk_display = if secret_config.provider_without_value() {
+                "(missing value)".to_string()
+            } else if !self.full && pk.len() > 40 {
                 format!("{}...", &pk[..37])
             } else {
                 pk.to_string()
