@@ -26,6 +26,15 @@ esac
 case "$1" in
 APP_TOKEN) echo token-value ;;
 APP_PASSWORD) echo password-value ;;
+GATED)
+	# Only readable once `get` has exposed the access token
+	if [ -n "${DOPPLER_TOKEN:-}" ]; then
+		echo gated-value
+	else
+		echo "Doppler Error: Could not find requested secret: GATED" >&2
+		exit 1
+	fi
+	;;
 *)
 	echo "Doppler Error: Could not find requested secret: $1" >&2
 	exit 1
@@ -191,21 +200,26 @@ EOF2
 	[[ $stderr == *"Falling back to default value for secret 'MISSING_DEFAULT'"* ]]
 }
 
-@test "get through the daemon prints the warning for a missing secret once" {
+@test "get through the daemon stays quiet when the retry with the access token finds the value" {
 	cat >fnox.toml <<'EOF2'
 root = true
 
 [daemon]
 enabled = true
 
+[providers.plain]
+type = "plain"
+
 [providers.doppler]
 type = "doppler"
 
 [secrets]
-MISSING_WARN = { provider = "doppler", value = "MISSING_WARN" }
+DOPPLER_TOKEN = { provider = "plain", value = "service-token" }
+GATED = { provider = "doppler", value = "GATED" }
 EOF2
 
-	run --separate-stderr "$FNOX_BIN" --non-interactive get MISSING_WARN
-	[[ $stderr == *"MISSING_WARN"* ]]
-	[ "$(grep -c "Error resolving secret 'MISSING_WARN'" <<<"$stderr")" -le 1 ]
+	run --separate-stderr "$FNOX_BIN" --non-interactive get GATED
+	assert_success
+	[ "$output" = "gated-value" ]
+	[[ $stderr != *"GATED"* ]]
 }
