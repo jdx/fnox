@@ -147,7 +147,7 @@ impl GetCommand {
             ),
         )
         .await;
-        let mut retried_read = false;
+        let mut retry_replaced_first = false;
         if !matches!(resolved, Ok(Some(_))) && closure.len() > 1 {
             // Credentials the user already supplied are never replaced by the retry.
             // `FNOX_X` and `X` name the same credential, so either one counts.
@@ -228,7 +228,6 @@ impl GetCommand {
                 }
             }
             if exposed {
-                retried_read = true;
                 let retried = crate::daemon::resolve_one(
                     cli,
                     &config,
@@ -250,10 +249,11 @@ impl GetCommand {
                 );
                 if resolved.is_err() || !provider_unavailable {
                     resolved = retried;
+                    retry_replaced_first = true;
                 }
             }
         }
-        if !retried_read {
+        if !retry_replaced_first {
             for problem in first_attempt_warnings {
                 crate::secret_resolver::relay_problem(problem);
             }
