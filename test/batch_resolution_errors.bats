@@ -133,3 +133,24 @@ EOF
 	[[ $stderr == *"Error resolving secret 'APP_PASSWORD'"* ]]
 	[[ $stderr != *"OPTIONAL_HOST"* ]]
 }
+
+@test "exec through the daemon keeps the warnings when a required secret fails" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.doppler]
+type = "doppler"
+
+[secrets]
+MISSING_WARN = { provider = "doppler", value = "MISSING_WARN" }
+REQUIRED = { if_missing = "error" }
+EOF2
+
+	run --separate-stderr "$FNOX_BIN" --non-interactive exec -- true
+	assert_failure
+	[[ $stderr == *"REQUIRED"* ]]
+	[[ $stderr == *"Warning: Error resolving secret 'MISSING_WARN'"* ]]
+}

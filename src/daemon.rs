@@ -1914,7 +1914,23 @@ async fn resolve_with_cache_tracking(
             resolve_secrets_batch_with_pre_resolved(config, profile, &misses, &results),
         )
         .await;
-        let resolved = resolved?;
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            // The client gets only the error's text, so it carries the
+            // warnings for the other secrets too.
+            Err(error) if !problems.is_empty() => {
+                let mut message = match error {
+                    FnoxError::Config(message) => message,
+                    error => error.to_string(),
+                };
+                for problem in &problems {
+                    message.push_str("\nWarning: ");
+                    message.push_str(&problem.message);
+                }
+                return Err(FnoxError::Config(message));
+            }
+            Err(error) => return Err(error),
+        };
         warnings = problems
             .into_iter()
             .map(|problem| ResolveWarning {
