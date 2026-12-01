@@ -32,7 +32,7 @@ cp "$root/test/perf/fnox.toml" "$root/test/perf/identity.txt" "$fixture/project/
 # would measure startup. Cleared here, so tak inherits it too.
 unset RUST_LOG __FNOX_SESSION
 while IFS= read -r name; do
-  unset "$name"
+	unset "$name"
 done < <(compgen -e | grep '^FNOX_' || true)
 
 # Must match the `env` of the fixture benchmarks in tak.toml, or the session
@@ -44,23 +44,23 @@ bench_env=(HOME="$fixture/home" FNOX_CONFIG_DIR="$fixture/config")
 # Evaluated as the bash hook would, in a subshell, so the value is unquoted
 # exactly as the shell would unquote it.
 session="$(
-  cd "$fixture/project"
-  eval "$(env "${bench_env[@]}" "$fnox" hook-env -s bash 2>/dev/null)"
-  printf '%s' "${__FNOX_SESSION:-}"
+	cd "$fixture/project"
+	eval "$(env "${bench_env[@]}" "$fnox" hook-env -s bash 2>/dev/null)"
+	printf '%s' "${__FNOX_SESSION:-}"
 )"
 if [ -z "$session" ]; then
-  echo "perf: fnox hook-env printed no session in $fixture/project" >&2
-  exit 1
+	echo "perf: fnox hook-env printed no session in $fixture/project" >&2
+	exit 1
 fi
 
 # With the session in place nothing has changed, so the hook prints nothing.
 # Anything else means the benchmark would measure the wrong path.
 unchanged="$(cd "$fixture/project" &&
-  env "${bench_env[@]}" __FNOX_SESSION="$session" "$fnox" hook-env -s bash 2>&1)"
+	env "${bench_env[@]}" __FNOX_SESSION="$session" "$fnox" hook-env -s bash 2>&1)"
 if [ -n "$unchanged" ]; then
-  echo "perf: fnox hook-env reloaded with an unchanged session:" >&2
-  echo "$unchanged" >&2
-  exit 1
+	echo "perf: fnox hook-env reloaded with an unchanged session:" >&2
+	echo "$unchanged" >&2
+	exit 1
 fi
 
 export PERF_HOOK_SESSION="$session"
