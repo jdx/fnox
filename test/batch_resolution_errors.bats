@@ -218,6 +218,7 @@ DOPPLER_TOKEN = { provider = "plain", value = "service-token" }
 GATED = { provider = "doppler", value = "GATED" }
 EOF2
 
+	unset DOPPLER_TOKEN FNOX_DOPPLER_TOKEN
 	run --separate-stderr "$FNOX_BIN" --non-interactive get GATED
 	assert_success
 	[ "$output" = "gated-value" ]
