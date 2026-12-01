@@ -92,7 +92,18 @@ impl CheckCommand {
                     // The severity the missing value was reported at, if any
                     let mut reported_no_value = None;
                     if !secret_config.has_value() {
-                        match secret_config.if_missing {
+                        // A `provider` with no `value` would otherwise be resolved
+                        // under the effective policy, so report it under that one too:
+                        // `--if-missing` and `FNOX_IF_MISSING` can loosen or tighten it.
+                        let no_value_policy = if secret_config.provider_without_value() {
+                            Some(secret_resolver::resolve_if_missing_behavior(
+                                &secret_config,
+                                &config,
+                            ))
+                        } else {
+                            secret_config.if_missing
+                        };
+                        match no_value_policy {
                             Some(crate::config::IfMissing::Error) => {
                                 issues.push(format!(
                                     "Secret '{}' is required but has no value source",

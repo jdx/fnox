@@ -430,3 +430,25 @@ TOML
 
 	FNOX_IF_MISSING=error assert_fnox_failure check
 }
+
+@test "fnox check --if-missing loosens a required provider secret without a value" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+NO_VALUE = { provider = "plain", if_missing = "error" }
+TOML
+
+	assert_fnox_failure check
+
+	assert_fnox_success check --if-missing warn
+	assert_output --partial "Secret 'NO_VALUE' has no value source"
+
+	assert_fnox_success check --if-missing ignore
+	refute_output --partial "NO_VALUE"
+
+	FNOX_IF_MISSING=ignore assert_fnox_success check
+}
