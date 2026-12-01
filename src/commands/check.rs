@@ -288,16 +288,25 @@ impl CheckCommand {
                                 ),
                             )
                             .await;
+                            // The warning that explains a missing value is reported
+                            // below; the others, such as a provider that failed
+                            // while a `default` supplied the value, are printed.
+                            let explanation = match &result {
+                                Ok(None) => problems.iter().position(|problem| problem.key == name),
+                                _ => None,
+                            };
+                            for (index, problem) in problems.iter().enumerate() {
+                                if Some(index) != explanation {
+                                    secret_resolver::relay_problem(problem.clone());
+                                }
+                            }
                             match result {
                                 Ok(Some(_)) => {
                                     resolved_alone.insert(name.clone());
                                 }
                                 Ok(None) => {
                                     // No value found, but that might be OK depending on if_missing
-                                    let message = match problems
-                                        .iter()
-                                        .find(|problem| problem.key == name)
-                                    {
+                                    let message = match explanation.map(|index| &problems[index]) {
                                         Some(problem) => format!(
                                             "Secret '{}' failed to resolve: {}",
                                             name, problem.detail

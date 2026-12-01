@@ -174,3 +174,19 @@ EOF2
 	[[ $stderr == *"Secret 'MISSING_WARN' failed to resolve: Doppler: command failed"* ]]
 	[ "$(grep -c MISSING_WARN <<<"$stderr")" -eq 1 ]
 }
+
+@test "check still prints the warning for a provider that failed while a default supplied the value" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.doppler]
+type = "doppler"
+
+[secrets]
+MISSING_DEFAULT = { provider = "doppler", value = "MISSING_DEFAULT", default = "fallback", if_missing = "error" }
+EOF2
+
+	run --separate-stderr "$FNOX_BIN" --non-interactive --no-daemon check
+	assert_success
+	[[ $stderr == *"Falling back to default value for secret 'MISSING_DEFAULT'"* ]]
+}
