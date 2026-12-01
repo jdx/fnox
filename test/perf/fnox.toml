@@ -1,12 +1,13 @@
 # The project the hook-env, get and exec benchmarks in tak.toml run in. Every
-# value is made up and encrypted to age.txt, a key kept beside it, so decrypting
-# them touches no network, keychain or other provider.
+# value is made up and encrypted to identity.txt, an age key kept beside it, so
+# decrypting them touches no network, keychain or other provider. The key is
+# not named age.txt because .gitignore keeps files with that name out of git.
 root = true
 
 [providers.age]
 type = "age"
 recipients = ["age1vvqx5lm7a5depa9n897gy5hpkctdrlt4g7xx60v22dnjwls0tqsshscz0g"]
-key_file = "age.txt"
+key_file = "identity.txt"
 
 [secrets.DATABASE_URL]
 provider = "age"

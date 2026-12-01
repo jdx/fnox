@@ -22,7 +22,14 @@ tmp="${TMPDIR:-/tmp}"
 fixture="$(mktemp -d "${tmp%/}/fnox-perf.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/project" "$fixture/home" "$fixture/config"
-cp "$root/test/perf/fnox.toml" "$root/test/perf/age.txt" "$fixture/project/"
+cp "$root/test/perf/fnox.toml" "$root/test/perf/identity.txt" "$fixture/project/"
+
+# Nothing of the person running this may reach fnox: FNOX_AGE_KEY or
+# FNOX_AGE_IDENTITY would replace the fixture's key, and any FNOX_* variable
+# changes the hash the session records. Cleared here, so tak inherits it too.
+while IFS= read -r name; do
+  unset "$name"
+done < <(compgen -e | grep '^FNOX_' || true)
 
 # Must match the `env` of the fixture benchmarks in tak.toml, or the session
 # below records a different hash of the FNOX_* variables and `hook-env`

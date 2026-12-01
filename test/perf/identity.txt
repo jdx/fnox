@@ -1,0 +1,4 @@
+# An age identity for the perf fixture only. It encrypts nothing but the
+# made-up values in fnox.toml beside it, so it is safe to commit.
+# public key: age1vvqx5lm7a5depa9n897gy5hpkctdrlt4g7xx60v22dnjwls0tqsshscz0g
+AGE-SECRET-KEY-1E3N0GFXC59SZPZDG0XEV07H6SJGJT38J8CM4SDEKKGJ45J8PN42QJG4UF8
