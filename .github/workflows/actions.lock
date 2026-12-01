@@ -8,29 +8,29 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
     '.github/workflows/cargo-deny.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/ci-impl.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
         - 'jdx/workflows@7e4ea6cf326e2b3bb4335f733381af531aaa699d'
         - 'namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9'
         - 'swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0'
     '.github/workflows/ci.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/comment-release-fixes.yml': []
     '.github/workflows/deny-advisories.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/docs.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d'
         - 'actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346'
         - 'actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/link-discussions.yml': []
     '.github/workflows/mise-lock.yml': []
     '.github/workflows/notify-docs-failure.yml': []
@@ -39,17 +39,17 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/perf.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/pr-closer.yml':
         - 'jdx/pr-closer@cfa2025cb55ac202d3e329fc4cc412449de884e2'
     '.github/workflows/release-plz.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
         - 'rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9'
     '.github/workflows/release.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -57,7 +57,7 @@ workflows:
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
         - 'jdx/packslip@e0340e0c1d10c90a434de2b90f3a1ba345923564'
         - 'signpath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092'
         - 'taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6'
@@ -69,7 +69,7 @@ workflows:
     '.github/workflows/touch-id-preview.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
-        - 'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a'
+        - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
     '.github/workflows/windows-release-check.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6'
@@ -133,9 +133,9 @@ dependencies:
         commit: 'sha1-288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c'
         owner_id: 60242489
         repo_id: 235022350
-    'jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a':
-        ref: 'v5.2.10'
-        commit: 'sha1-90f833d396d0cc3674b631d2d225e306476c303a'
+    'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92':
+        ref: 'v5.5.0'
+        commit: 'sha1-7e2b3c3d1450331892809a84e22e30e3f52c1e92'
         owner_id: 216188
         repo_id: 738284564
     'jdx/packslip@e0340e0c1d10c90a434de2b90f3a1ba345923564':
