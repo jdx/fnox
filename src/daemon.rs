@@ -9,7 +9,7 @@ use fnox_client::wire::MAX_LINE_BYTES;
 pub use fnox_client::wire::Purpose;
 use fnox_client::wire::{
     CacheEntryInfo, CallError, Request, ResolveBatchRequest, ResolveEnvRequest, ResolveOneRequest,
-    Response, StoreResolvedRequest,
+    ResolveWarning, Response, StoreResolvedRequest,
 };
 use fnox_client::{MIN_PROTOCOL, WIRE_VERSION, daemon_env_override, platform_supported};
 use indexmap::IndexMap;
@@ -341,7 +341,10 @@ pub async fn resolve_batch_with_context(
     };
 
     match call_or_start(ctx, config, Request::ResolveBatch(batch_request.clone())).await? {
-        Response::Resolved { values } => Ok(values),
+        Response::Resolved { values, warnings } => {
+            relay_warnings(warnings);
+            Ok(values)
+        }
         Response::ResolveInForeground {
             fingerprint,
             mut cached_values,
@@ -501,7 +504,13 @@ pub async fn resolve_one_with_context(
     };
 
     match call_or_start(ctx, config, Request::ResolveOne(one_request.clone())).await? {
-        Response::Resolved { mut values } => Ok(values.swap_remove(key).flatten()),
+        Response::Resolved {
+            mut values,
+            warnings,
+        } => {
+            relay_warnings(warnings);
+            Ok(values.swap_remove(key).flatten())
+        }
         Response::ResolveInForeground {
             fingerprint, epoch, ..
         } => {
@@ -1476,7 +1485,7 @@ async fn process_request(
                     epoch: Some(foreground.epoch),
                 });
             }
-            let (values, cached) =
+            let (values, cached, warnings) =
                 resolve_with_cache_tracking(&config, &req.profile, secrets.clone(), &req, state)
                     .await?;
             audit_reads(
@@ -1488,7 +1497,7 @@ async fn process_request(
                 &values,
                 &cached,
             );
-            Ok(Response::Resolved { values })
+            Ok(Response::Resolved { values, warnings })
         }
         Request::ResolveOne(req) => {
             let _guard = request_lock.lock().await;
@@ -1506,6 +1515,7 @@ async fn process_request(
             else {
                 return Ok(Response::Resolved {
                     values: [(req.key, None)].into_iter().collect(),
+                    warnings: Vec::new(),
                 });
             };
             // StoreResolved keys the cache on `get_secrets()`, which applies the
@@ -1541,7 +1551,7 @@ async fn process_request(
                     epoch: Some(foreground.epoch),
                 });
             }
-            let (values, cached) = resolve_with_cache_tracking(
+            let (values, cached, warnings) = resolve_with_cache_tracking(
                 &config,
                 &batch_req.profile,
                 secrets.clone(),
@@ -1558,7 +1568,7 @@ async fn process_request(
                 &values,
                 &cached,
             );
-            Ok(Response::Resolved { values })
+            Ok(Response::Resolved { values, warnings })
         }
     }
 }
@@ -1853,7 +1863,11 @@ async fn resolve_with_cache_tracking(
     secrets: IndexMap<String, SecretConfig>,
     req: &ResolveBatchRequest,
     state: std::sync::Arc<Mutex<DaemonState>>,
-) -> Result<(IndexMap<String, Option<String>>, HashSet<String>)> {
+) -> Result<(
+    IndexMap<String, Option<String>>,
+    HashSet<String>,
+    Vec<ResolveWarning>,
+)> {
     let fingerprint = request_fingerprint(
         config,
         &req.env,
@@ -1891,9 +1905,40 @@ async fn resolve_with_cache_tracking(
         }
     }
 
+    let mut warnings = Vec::new();
     if !misses.is_empty() {
-        let resolved =
-            resolve_secrets_batch_with_pre_resolved(config, profile, &misses, &results).await?;
+        // The daemon's stderr is not the user's, so the warnings resolution
+        // would print go back to the client instead.
+        let (resolved, problems) = crate::secret_resolver::collect_problems(
+            false,
+            resolve_secrets_batch_with_pre_resolved(config, profile, &misses, &results),
+        )
+        .await;
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            // The client gets only the error's text, so it carries the
+            // warnings for the other secrets too.
+            Err(error) if !problems.is_empty() => {
+                let mut message = match error {
+                    FnoxError::Config(message) => message,
+                    error => error.to_string(),
+                };
+                for problem in &problems {
+                    message.push_str("\nWarning: ");
+                    message.push_str(&problem.message);
+                }
+                return Err(FnoxError::Config(message));
+            }
+            Err(error) => return Err(error),
+        };
+        warnings = problems
+            .into_iter()
+            .map(|problem| ResolveWarning {
+                key: problem.key,
+                detail: problem.detail,
+                message: problem.message,
+            })
+            .collect();
         let mut state = state.lock().await;
         for (key, value) in resolved {
             if let Some(cache_key) = miss_keys.remove(&key)
@@ -1913,7 +1958,18 @@ async fn resolve_with_cache_tracking(
             ordered.insert(key.clone(), value);
         }
     }
-    Ok((ordered, cached_keys))
+    Ok((ordered, cached_keys, warnings))
+}
+
+/// Prints, on the client, the warnings the daemon hit while resolving.
+fn relay_warnings(warnings: Vec<ResolveWarning>) {
+    for warning in warnings {
+        crate::secret_resolver::relay_problem(crate::secret_resolver::ResolutionProblem {
+            key: warning.key,
+            detail: warning.detail,
+            message: warning.message,
+        });
+    }
 }
 
 fn cache_policy_default_provider<'a>(

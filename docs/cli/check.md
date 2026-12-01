@@ -17,7 +17,9 @@ Secrets without a provider are not resolved. One with no default is reported onl
 
 A provider whose own settings do not resolve, such as an `endpoint` that takes its value from an unset secret, is reported whatever the secret's `if_missing`. It is an error when the secret's `if_missing` is `error` and a warning otherwise.
 
-`--all` also resolves secrets whose `if_missing` is `warn` or `ignore`; their failures are reported as warnings, or not at all for `ignore`. `--strict` reports every warning as an error. Problems go to stderr, and fnox exits 1 when any error is found.
+`--all` also resolves secrets whose `if_missing` is `warn` or `ignore`; their failures are reported as warnings, or not at all for `ignore`.
+
+The checked secrets are then resolved again together, the way `fnox exec` resolves them, because a provider can fail a request for several secrets that it serves one at a time. A secret that resolves on its own but not together is reported like any other failure. `--strict` reports every warning as an error. Problems go to stderr, and fnox exits 1 when any error is found.
 
 ## Flags
 

@@ -133,15 +133,21 @@ impl GetCommand {
         // its provider may need other secrets to authenticate (such as an access
         // token kept as another secret), resolve those, expose them as environment
         // variables for the provider, and try once more.
-        let mut resolved = crate::daemon::resolve_one(
-            cli,
-            &config,
-            &profile,
-            self.key(),
-            secret_config,
-            crate::daemon::Purpose::Get,
+        // Its warnings wait: when the retry runs, they describe an attempt that was
+        // expected to miss, and only the retry's warnings matter.
+        let (mut resolved, first_attempt_warnings) = crate::secret_resolver::collect_problems(
+            false,
+            crate::daemon::resolve_one(
+                cli,
+                &config,
+                &profile,
+                self.key(),
+                secret_config,
+                crate::daemon::Purpose::Get,
+            ),
         )
         .await;
+        let mut retry_replaced_first = false;
         if !matches!(resolved, Ok(Some(_))) && closure.len() > 1 {
             // Credentials the user already supplied are never replaced by the retry.
             // `FNOX_X` and `X` name the same credential, so either one counts.
@@ -243,7 +249,13 @@ impl GetCommand {
                 );
                 if resolved.is_err() || !provider_unavailable {
                     resolved = retried;
+                    retry_replaced_first = true;
                 }
+            }
+        }
+        if !retry_replaced_first {
+            for problem in first_attempt_warnings {
+                crate::secret_resolver::relay_problem(problem);
             }
         }
         match resolved {
