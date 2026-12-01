@@ -171,7 +171,7 @@ EOF2
 
 	run --separate-stderr "$FNOX_BIN" --non-interactive check --all
 	assert_success
-	[[ $stderr == *"Secret 'MISSING_WARN' failed to resolve: Doppler: command failed"* ]]
+	[[ $stderr == *"Secret 'MISSING_WARN' failed to resolve: Doppler"* ]]
 	[ "$(grep -c MISSING_WARN <<<"$stderr")" -eq 1 ]
 }
 

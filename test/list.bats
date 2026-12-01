@@ -483,3 +483,19 @@ EOF
 	assert_output --partial "URL"
 	assert_output --partial "https://github.com/settings/tokens"
 }
+
+@test "fnox list keeps the file marker for a provider secret without a value" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+NO_VALUE = { provider = "plain", as_file = true }
+TOML
+
+	assert_fnox_success list
+	assert_output --partial "provider (plain) [file]"
+	assert_output --partial "(missing value)"
+}

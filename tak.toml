@@ -27,3 +27,41 @@ cmd = ["./target/release/fnox", "usage"]
 [bench.schema]
 cmd = ["./target/release/fnox", "schema"]
 runs = 10
+
+# The benchmarks below run in a copy of test/perf that scripts/perf.sh makes
+# outside the repository, so run them with `mise run perf`, not a bare
+# `tak run`. Five secrets, encrypted with age to a key kept beside them: the
+# work is fnox's own config loading and decryption, with no network, keychain
+# or other provider. HOME and FNOX_CONFIG_DIR point into the copy so no config
+# of the person running it is read. scripts/perf.sh runs the hook with this same
+# environment, so change both together.
+
+# What the shell hook does at every prompt: nothing changed since the last one,
+# so fnox compares the session against the config files and exits. This is the
+# path every user pays for on every command, and it is meant to finish before
+# the CLI starts up at all.
+[bench.hook-env]
+cmd = ["./target/release/fnox", "hook-env", "-s", "bash"]
+dir = "{{ env.PERF_FIXTURE }}/project"
+env = { HOME = "{{ env.PERF_FIXTURE }}/home", FNOX_CONFIG_DIR = "{{ env.PERF_FIXTURE }}/config", __FNOX_SESSION = "{{ env.PERF_HOOK_SESSION }}" }
+
+# The hook's first prompt in the project, with no session yet: load the config,
+# decrypt every secret and print the exports and a new session.
+[bench.hook-env-load]
+cmd = ["./target/release/fnox", "hook-env", "-s", "bash"]
+dir = "{{ env.PERF_FIXTURE }}/project"
+env = { HOME = "{{ env.PERF_FIXTURE }}/home", FNOX_CONFIG_DIR = "{{ env.PERF_FIXTURE }}/config" }
+
+# One secret, as scripts and CI read them.
+[bench.get]
+cmd = ["./target/release/fnox", "get", "DATABASE_URL"]
+dir = "{{ env.PERF_FIXTURE }}/project"
+env = { HOME = "{{ env.PERF_FIXTURE }}/home", FNOX_CONFIG_DIR = "{{ env.PERF_FIXTURE }}/config" }
+
+# Every secret into a child's environment. `true` does nothing, so the count is
+# fnox resolving the secrets and starting the child; valgrind does not follow
+# the child itself.
+[bench.exec]
+cmd = ["./target/release/fnox", "exec", "--", "true"]
+dir = "{{ env.PERF_FIXTURE }}/project"
+env = { HOME = "{{ env.PERF_FIXTURE }}/home", FNOX_CONFIG_DIR = "{{ env.PERF_FIXTURE }}/config" }

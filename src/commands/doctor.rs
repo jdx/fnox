@@ -64,13 +64,36 @@ impl DoctorCommand {
                     println!("  Required: {}", required);
                     println!("  Using providers: {}", with_providers);
 
+                    let missing_values: Vec<(&String, &str)> = secrets
+                        .iter()
+                        .filter(|(_, secret)| secret.provider_without_value())
+                        .filter_map(|(name, secret)| secret.provider().map(|p| (name, p)))
+                        .collect();
+
                     if secrets.len() <= 10 {
                         println!("  Secrets:");
-                        for (name, secret) in secrets {
-                            let status = if secret.has_value() { "✓" } else { "?" };
+                        for (name, secret) in &secrets {
+                            let status = if secret.provider_without_value() {
+                                "⚠"
+                            } else if secret.has_value() {
+                                "✓"
+                            } else {
+                                "?"
+                            };
                             let provider = secret.provider().unwrap_or("plain");
                             println!("    {} {} (provider: {})", status, name, provider);
                         }
+                    }
+
+                    for (name, provider) in missing_values {
+                        println!(
+                            "  ⚠ {} uses provider '{}' but has no `value`, so the provider is never asked for it.",
+                            name, provider
+                        );
+                        println!(
+                            "    Set `value` to the key to look up, e.g. {} = {{ provider = \"{}\", value = \"{}\" }}",
+                            name, provider, name
+                        );
                     }
                 }
             }

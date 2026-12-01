@@ -969,23 +969,36 @@ async fn try_get_secret(
     provider.get_secret(provider_value).await
 }
 
+/// Explain why a secret resolved to nothing.
+///
+/// A secret that names a provider but has no `value` never reaches the
+/// provider, so say so instead of only reporting that it was not found.
+fn missing_secret_message(key: &str, secret_config: &SecretConfig) -> String {
+    match secret_config.provider() {
+        Some(provider) if secret_config.provider_without_value() => format!(
+            "Secret '{key}' not found: it uses provider '{provider}' but has no `value`, \
+             so the provider was not asked. Set `value` to the key to look up in '{provider}'"
+        ),
+        _ => format!("Secret '{key}' not found and no default provided"),
+    }
+}
+
 fn handle_missing_secret(
     key: &str,
     secret_config: &SecretConfig,
     config: &Config,
 ) -> Result<Option<String>> {
     let if_missing = resolve_if_missing_behavior(secret_config, config);
-
-    let detail = "not found and no default provided";
-    let message = format!("Secret '{}' {}", key, detail);
+    let message = missing_secret_message(key, secret_config);
+    let detail = message.clone();
     match if_missing {
         IfMissing::Error if collecting_leniently() => {
-            collect_problem(key, detail.to_string(), message);
+            collect_problem(key, detail, message);
             Ok(None)
         }
         IfMissing::Error => Err(FnoxError::Config(message)),
         IfMissing::Warn => {
-            if !collect_problem(key, detail.to_string(), message.clone()) {
+            if !collect_problem(key, detail, message.clone()) {
                 eprintln!("Warning: {}", message);
             }
             Ok(None)

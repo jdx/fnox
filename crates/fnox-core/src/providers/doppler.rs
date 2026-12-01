@@ -132,57 +132,49 @@ impl crate::providers::Provider for DopplerProvider {
 
         tracing::debug!("Batch fetching {} secrets from Doppler", secrets.len());
 
-        // Build command: doppler secrets get NAME1 NAME2 ... --json
-        let mut args = vec!["secrets", "get"];
-        let secret_names: Vec<&str> = secrets.iter().map(|(_, v)| v.as_str()).collect();
-        args.extend(&secret_names);
-        args.push("--json");
+        let mut results = HashMap::new();
+        let mut pending: Vec<(String, String)> = secrets.to_vec();
 
-        match self.execute_doppler_command(&args, None).await {
-            Ok(json_output) => {
-                // Doppler --json returns: { "NAME": { "computed": "value", ... }, ... }
-                match serde_json::from_str::<serde_json::Value>(&json_output) {
-                    Ok(json_obj) => {
-                        secrets
-                            .iter()
-                            .map(|(key, secret_name)| {
-                                let result = json_obj
-                                    .get(secret_name)
-                                    .and_then(|entry| entry.get("computed"))
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
-                                    .ok_or_else(|| FnoxError::ProviderSecretNotFound {
-                                        provider: PROVIDER_NAME.to_string(),
-                                        secret: secret_name.clone(),
-                                        hint: "Check that the secret exists in your Doppler project/config".to_string(),
-                                        url: PROVIDER_URL.to_string(),
-                                    });
-                                (key.clone(), result)
-                            })
-                            .collect()
+        // Doppler rejects the whole batch when any requested name is missing, so
+        // record the names it reports as missing and retry with the rest. Each
+        // retry drops at least one name, so the loop ends. Retries stay on
+        // `--json` even for a single name: `--plain` output is trimmed, which
+        // would strip leading and trailing whitespace from the value.
+        while !pending.is_empty() {
+            let mut args = vec!["secrets", "get"];
+            args.extend(pending.iter().map(|(_, v)| v.as_str()));
+            args.push("--json");
+
+            match self.execute_doppler_command(&args, None).await {
+                Ok(json_output) => {
+                    results.extend(parse_batch_response(&json_output, &pending));
+                    break;
+                }
+                Err(e) => {
+                    let missing = missing_secret_names(&e);
+                    if !pending.iter().any(|(_, name)| missing.contains(name)) {
+                        results.extend(pending.iter().map(|(key, secret_name)| {
+                            (key.clone(), Err(map_batch_error(&e, secret_name)))
+                        }));
+                        break;
                     }
-                    Err(e) => secrets
-                        .iter()
-                        .map(|(key, _)| {
-                            (
-                                key.clone(),
-                                Err(FnoxError::ProviderInvalidResponse {
-                                    provider: PROVIDER_NAME.to_string(),
-                                    details: format!("Failed to parse batch response: {}", e),
-                                    hint: "The Doppler CLI returned an unexpected response format"
-                                        .to_string(),
-                                    url: PROVIDER_URL.to_string(),
-                                }),
-                            )
-                        })
-                        .collect(),
+                    tracing::debug!(
+                        "Doppler reported missing secrets {:?}; retrying batch without them",
+                        missing
+                    );
+                    pending.retain(|(key, secret_name)| {
+                        if missing.contains(secret_name) {
+                            results.insert(key.clone(), Err(secret_not_found(secret_name)));
+                            false
+                        } else {
+                            true
+                        }
+                    });
                 }
             }
-            Err(e) => secrets
-                .iter()
-                .map(|(key, secret_name)| (key.clone(), Err(map_batch_error(&e, secret_name))))
-                .collect(),
         }
+
+        results
     }
 
     async fn test_connection(&self) -> Result<()> {
@@ -262,6 +254,75 @@ fn clone_provider_error(error: &FnoxError) -> Option<FnoxError> {
     })
 }
 
+fn secret_not_found(secret_name: &str) -> FnoxError {
+    FnoxError::ProviderSecretNotFound {
+        provider: PROVIDER_NAME.to_string(),
+        secret: secret_name.to_string(),
+        hint: "Check that the secret exists in your Doppler project/config".to_string(),
+        url: PROVIDER_URL.to_string(),
+    }
+}
+
+/// Map a `doppler secrets get ... --json` response to per-secret results.
+///
+/// Doppler `--json` returns: `{ "NAME": { "computed": "value", ... }, ... }`
+fn parse_batch_response(
+    json_output: &str,
+    secrets: &[(String, String)],
+) -> HashMap<String, Result<String>> {
+    match serde_json::from_str::<serde_json::Value>(json_output) {
+        Ok(json_obj) => secrets
+            .iter()
+            .map(|(key, secret_name)| {
+                let result = json_obj
+                    .get(secret_name)
+                    .and_then(|entry| entry.get("computed"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| secret_not_found(secret_name));
+                (key.clone(), result)
+            })
+            .collect(),
+        Err(e) => secrets
+            .iter()
+            .map(|(key, _)| {
+                (
+                    key.clone(),
+                    Err(FnoxError::ProviderInvalidResponse {
+                        provider: PROVIDER_NAME.to_string(),
+                        details: format!("Failed to parse batch response: {}", e),
+                        hint: "The Doppler CLI returned an unexpected response format".to_string(),
+                        url: PROVIDER_URL.to_string(),
+                    }),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// Extract the secret names from Doppler's
+/// `Could not find requested secrets: A, B` error, if the error is one.
+fn missing_secret_names(e: &FnoxError) -> Vec<String> {
+    const MARKER: &str = "could not find requested secret";
+    let message = e.to_string();
+    let Some(pos) = message.to_ascii_lowercase().find(MARKER) else {
+        return Vec::new();
+    };
+    let rest = &message[pos + MARKER.len()..];
+    let Some(colon) = rest.find(':') else {
+        return Vec::new();
+    };
+    rest[colon + 1..]
+        .split(['"', '\n', '\r', '}'])
+        .next()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Map a batch-level error to a per-secret error, preserving structured variants.
 fn map_batch_error(e: &FnoxError, secret_name: &str) -> FnoxError {
     if let FnoxError::ProviderSecretNotFound {
@@ -299,6 +360,7 @@ const AUTH_ERROR_PATTERNS: &[&str] = &[
 
 const SECRET_NOT_FOUND_PATTERNS: &[&str] = &[
     "could not find secret",
+    "could not find requested secret",
     "secret not found",
     "does not exist",
 ];
@@ -460,5 +522,39 @@ mod tests {
             }
             other => panic!("Expected ProviderSecretNotFound, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn missing_secret_names_parses_doppler_json_error() {
+        let err = classify_cli_error(
+            r#"{"error":"Could not find requested secrets: OPTIONAL_HOST, OPTIONAL_KEY"}"#,
+            None,
+        );
+        assert_eq!(
+            missing_secret_names(&err),
+            vec!["OPTIONAL_HOST".to_string(), "OPTIONAL_KEY".to_string()]
+        );
+    }
+
+    #[test]
+    fn missing_secret_names_parses_singular_error() {
+        let err = classify_cli_error("Doppler Error: Could not find requested secret: FOO", None);
+        assert_eq!(missing_secret_names(&err), vec!["FOO".to_string()]);
+    }
+
+    #[test]
+    fn missing_secret_names_ignores_other_errors() {
+        let err = classify_cli_error("Unauthorized", None);
+        assert!(missing_secret_names(&err).is_empty());
+    }
+
+    #[test]
+    fn classify_cli_error_requested_secret_not_found() {
+        let err = classify_cli_error("Could not find requested secret: FOO", Some("FOO"));
+        assert!(
+            matches!(err, FnoxError::ProviderSecretNotFound { .. }),
+            "Expected ProviderSecretNotFound, got {:?}",
+            err
+        );
     }
 }
