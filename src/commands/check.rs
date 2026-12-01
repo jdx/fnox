@@ -89,16 +89,31 @@ impl CheckCommand {
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
+                    // The severity the missing value was reported at, if any
+                    let mut reported_no_value = None;
                     if !secret_config.has_value() {
-                        match secret_config.if_missing {
+                        // A `provider` with no `value` would otherwise be resolved
+                        // under the effective policy, so report it under that one too:
+                        // `--if-missing` and `FNOX_IF_MISSING` can loosen or tighten it.
+                        let no_value_policy = if secret_config.provider_without_value() {
+                            Some(secret_resolver::resolve_if_missing_behavior(
+                                &secret_config,
+                                &config,
+                            ))
+                        } else {
+                            secret_config.if_missing
+                        };
+                        match no_value_policy {
                             Some(crate::config::IfMissing::Error) => {
                                 issues.push(format!(
                                     "Secret '{}' is required but has no value source",
                                     name
                                 ));
+                                reported_no_value = Some(crate::config::IfMissing::Error);
                             }
                             Some(crate::config::IfMissing::Warn) => {
                                 warnings.push(format!("Secret '{}' has no value source", name));
+                                reported_no_value = Some(crate::config::IfMissing::Warn);
                             }
                             _ => {
                                 // Ignore is fine
@@ -228,6 +243,14 @@ impl CheckCommand {
                                     }
                                     continue;
                                 }
+                            }
+
+                            // A secret already reported as having no value source (a
+                            // `provider` with no `value`) at the severity in effect would
+                            // only fail again here. A stricter `--if-missing` or
+                            // `FNOX_IF_MISSING` still has to be enforced below.
+                            if reported_no_value == Some(if_missing) {
+                                continue;
                             }
 
                             // Skip checking if not --all and if_missing is not Error
