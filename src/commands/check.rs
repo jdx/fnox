@@ -89,7 +89,8 @@ impl CheckCommand {
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
-                    let mut reported_no_value = false;
+                    // The severity the missing value was reported at, if any
+                    let mut reported_no_value = None;
                     if !secret_config.has_value() {
                         match secret_config.if_missing {
                             Some(crate::config::IfMissing::Error) => {
@@ -97,11 +98,11 @@ impl CheckCommand {
                                     "Secret '{}' is required but has no value source",
                                     name
                                 ));
-                                reported_no_value = true;
+                                reported_no_value = Some(crate::config::IfMissing::Error);
                             }
                             Some(crate::config::IfMissing::Warn) => {
                                 warnings.push(format!("Secret '{}' has no value source", name));
-                                reported_no_value = true;
+                                reported_no_value = Some(crate::config::IfMissing::Warn);
                             }
                             _ => {
                                 // Ignore is fine
@@ -233,9 +234,11 @@ impl CheckCommand {
                                 }
                             }
 
-                            // A secret already reported as having no value source
-                            // (a `provider` with no `value`) would only fail again here
-                            if reported_no_value {
+                            // A secret already reported as having no value source (a
+                            // `provider` with no `value`) at the severity in effect would
+                            // only fail again here. A stricter `--if-missing` or
+                            // `FNOX_IF_MISSING` still has to be enforced below.
+                            if reported_no_value == Some(if_missing) {
                                 continue;
                             }
 

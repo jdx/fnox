@@ -410,3 +410,23 @@ TOML
 	refute_output --partial "failed to resolve"
 	refute_output --partial "could not be resolved"
 }
+
+@test "fnox check --if-missing error fails an optional provider secret without a value" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+NO_VALUE = { provider = "plain", if_missing = "warn" }
+TOML
+
+	assert_fnox_success check
+	assert_output --partial "Secret 'NO_VALUE' has no value source"
+
+	assert_fnox_failure check --if-missing error
+	assert_output --partial "NO_VALUE"
+
+	FNOX_IF_MISSING=error assert_fnox_failure check
+}
