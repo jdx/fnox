@@ -79,7 +79,7 @@ Homebrew and `cargo install` builds are ad-hoc signed, so macOS asks you to appr
 
 macOS keeps a list of trusted applications on each keychain item and identifies each one by its code signature. "Always Allow" adds the app that is reading the item to that list. An ad-hoc signature is a hash of that exact build, so after an upgrade the new binary is not on the list and macOS prompts again, once per secret. With [shell integration](/guide/shell-integration) that can mean a dialog on every prompt until you approve them all.
 
-Release binaries are signed with a stable Developer ID, so approvals survive upgrades. Approve each item once after switching. This only concerns the approvals above: with `touch_id = true`, every protected read still asks for Touch ID, whichever build you run.
+Release binaries are signed with a stable Developer ID, so approvals survive upgrades. After switching, choose **Always Allow** once for each item; plain **Allow** only covers that read. This only concerns the approvals above: with `touch_id = true`, every protected read still asks for Touch ID, whichever build you run.
 
 ## Configuration
 
