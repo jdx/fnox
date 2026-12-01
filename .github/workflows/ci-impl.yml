@@ -43,6 +43,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           cache: false
       - name: Mount the cargo registry and target dir on the Namespace cache volume
         if: inputs.trusted
@@ -95,6 +96,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -233,6 +235,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           cache: false
           fetch_from_github: false
       # save-if: only saves on main pushes, so PRs cannot poison the cache.
@@ -263,6 +266,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           cache: false
       - name: Install system dependencies (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
@@ -345,6 +349,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           cache: false
       - name: Mount the cargo registry and msrv target dir on the Namespace cache volume
         if: inputs.trusted
@@ -375,6 +380,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           cache: false
       - name: Mount the cargo registry and lite target dir on the Namespace cache volume
         if: inputs.trusted

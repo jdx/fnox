@@ -38,6 +38,7 @@ jobs:
       # cargo-deny.yml runs, so this job and PRs agree on what deny.toml means.
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
+          minimum_release_age: 0s
           install_args: cargo-deny
           cache: false
       - name: Check advisories
