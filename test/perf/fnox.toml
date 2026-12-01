@@ -1,0 +1,30 @@
+# The project the hook-env, get and exec benchmarks in tak.toml run in. Every
+# value is made up and encrypted to identity.txt, an age key kept beside it, so
+# decrypting them touches no network, keychain or other provider. The key is
+# not named age.txt because .gitignore keeps files with that name out of git.
+root = true
+
+[providers.age]
+type = "age"
+recipients = ["age1vvqx5lm7a5depa9n897gy5hpkctdrlt4g7xx60v22dnjwls0tqsshscz0g"]
+key_file = "identity.txt"
+
+[secrets.DATABASE_URL]
+provider = "age"
+value = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBVZEI4RHdYeVBkemZXT0NIMDJJUFJDT2x6S1M5NDllTGsydlZlN1UyWDFrCmRRNlJQTkxobGlVMVI4ZWxWVUloV1BxSG5lNmVDWW9sQkR4WkpJZURjcFEKLS0tIGhCdzE4WElPYXFxdUFHSmxaeVR0dzJPMHVJRzZnMzV6ekJUaURWZ3ZmYjQK7Kg0JT0Ik0Xlt7HFnQgHQyleXXw1NlYFtsWs3Vykuf2x2B3HoV9iLmWogXXuYa883c2uAOx0IPjk7EzVMj/Fs71VrSN9jeSNRQ=="
+
+[secrets.API_TOKEN]
+provider = "age"
+value = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBIbW9adXIraEZpeng1YnRFYXB2bThDT0dEY1dkQ3F0VDNPT0FvM0l2MDJJCkxhNlBKdTg4YWR6TmdrWDd0SVp0RG5BMDZLUmI4YTR2NDYvQkRyZUZBNDgKLS0tIGg5Q2lDMS9oSGxXRXZid3BZSUttaTVaa3NTOWlyamV2K1UyalFMUHg0amsKOURJiWTrP37Cuaz/NOzSHvmxmDNLUT5XsK1yOemVlUEQcMCnGYxOw+57miYmVhIl8HNjXLFQ89/6pR460+FANYFwePbYPE5C"
+
+[secrets.SESSION_SECRET]
+provider = "age"
+value = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBOWlJ5dG5PVGRQUnVURnNSZk9YMkpjZHVQQjRsOWZqOHNhTndDVnhVVEY0ClhSQUhGUHRhNmZPbUtRWFFrMm1PT1hNbUNRaGZtZ0tvNnlXSytrR2NRSGsKLS0tIFQwSUdXaytObkt2T3hJQ0JDekJ2QnRLbHl3QUFrVW5XcHp5TnJCVEc5N1EKtzy9LQtjY8aqtMSZ2kXuF2YQBkv304kpzi4M3ik1HENMdAokxhoyJ8uD682fdekBTrLFSgZkxJ6QpSXe1NLlZYnYEw7BAMD4"
+
+[secrets.SMTP_PASSWORD]
+provider = "age"
+value = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBKcTRJa2pLWWtkK2IxTGlWT294UnZuZkRRUTMvSTEwb3ZraGxGSVRzSEJRCkpLR1JsYlpmTU9INHZLaEdZRGF4RHhtY29IZCtiUjQvcm04NGhKM0dDdTgKLS0tIHpGQnRUWlNQbnB5TVVFK0EvM094VEwzWmlJNHBnS1ZsaUI0UXpvM2p0aHcKuWKhy5hpq6uveor7HnVXdShDItkD7x7mGcxBUghcwkI4kKNHnaQ8JLEh6+TAChJ/nM3A9vs="
+
+[secrets.SIGNING_KEY]
+provider = "age"
+value = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBFZXJQR1paM3lQM08rWlkrUEZ0TkFlWURGSXFYd2Z2Z1dMaUcwd2ZSVUhBCjJ1dlZWVmpzVy8wQzMyamx2aWVBb1hJUjIyRG8wWkVqR3JqS0p4NVZIYTQKLS0tIDFTRENiMjl3R0NIbGQvczhIYmwyZHZEZXJRWS9Lb2dlWCtaV0c3dnp5NTQKQOf8xb9BpFhFGGP28XIj0DQjCWzGMtsnimb5N7BhANntHpMNBkpSdSD7HM3d8z4cMbERjfvI7xzLKWLlzHleyB5+Yi3V9jYu"

@@ -104,7 +104,7 @@ run = [
   "oxfmt --write docs/cli",
 ]
 
-# Instruction-counted benchmarks (see tak.toml). Needs valgrind for the counts;
+# Instruction-counted benchmarks (see tak.toml and scripts/perf.sh). Needs valgrind for the counts;
 # without it tak reports wall clock only and says so, so this still works on
 # macOS where there is no usable cachegrind.
 [tasks."perf:build"]
@@ -114,7 +114,7 @@ run = "cargo build --release"
 dir = "{{config_root}}"
 env = { TOKIO_WORKER_THREADS = "1" }
 depends = ["perf:build"]
-run = "tak run"
+run = "scripts/perf.sh"
 
 # Same measurement, appended to refs/notes/tak for this commit. Run by the
 # `perf` workflow on every push to main; the notes are the history. Safe to run
@@ -123,4 +123,4 @@ run = "tak run"
 dir = "{{config_root}}"
 env = { TOKIO_WORKER_THREADS = "1" }
 depends = ["perf:build"]
-run = "tak run --record"
+run = "scripts/perf.sh --record"
