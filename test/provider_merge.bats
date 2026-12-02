@@ -358,6 +358,43 @@ EOF
 	assert_output "changed"
 }
 
+@test "edit keeps a parent below a local override that imports the same file" {
+	age-keygen -o project/added.txt 2>/dev/null
+	cat >project/shared.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+key_file = "added.txt"
+EOF
+	cat >project/fnox.toml <<EOF
+root = true
+import = ["shared.toml"]
+
+[providers.age]
+type = "age"
+recipients = ["$PUBLIC"]
+EOF
+	cat >project/sub/fnox.toml <<EOF
+[providers.vars]
+type = "plain"
+
+[secrets]
+TOKEN = { provider = "vars", value = "hello" }
+EOF
+	echo 'import = ["../shared.toml"]' >project/sub/fnox.local.toml
+	cd project/sub
+	cat >add.sh <<EOF
+#!/bin/sh
+sed -i.bak -e '/^TOKEN/s/"vars"/"age"/' -e 's/hello/changed/' "\$1"
+printf '\\n[providers.age]\\ntype = "age"\\nrecipients = ["$(age-keygen -y ../added.txt)"]\\n' >>"\$1"
+EOF
+	chmod +x add.sh
+
+	EDITOR="$PWD/add.sh" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
 @test "an empty identities table keeps the identities of an earlier file" {
 	write_project 'identities = { first = "keys/personal.txt" }
 default_identity = "first"'
