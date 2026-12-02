@@ -262,6 +262,9 @@ jobs:
             echo "::error::$BINARY needs libudev; the lite build should not"
             exit 1
           fi
+      # Keep release artifacts for the 30 days in which GitHub allows a re-run:
+      # "Re-run failed jobs" does not rebuild the jobs that passed, so it needs
+      # their artifacts.
       - name: Upload binary artifact
         if: runner.os != 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -272,7 +275,7 @@ jobs:
             fnox-*.tar.xz
             fnox-*.zip
             fnox-touch-id-*.zip
-          retention-days: 1
+          retention-days: 30
       # Windows zips are not releasable until sign-windows has signed fnox.exe
       # inside them, which then publishes them as binary-<target>.
       - name: Upload unsigned Windows binary artifact
@@ -282,7 +285,7 @@ jobs:
           name: unsigned-binary-${{ matrix.target }}
           path: fnox-*.zip
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
 
   # Authenticode-signs fnox.exe with SignPath Foundation so Windows 11 Smart App
   # Control and SmartScreen accept it. SignPath rejects a run if any of its jobs
@@ -386,7 +389,7 @@ jobs:
           name: binary-${{ matrix.target }}
           path: signed/fnox-*.zip
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
 
   create-release:
     needs: [build-binaries, sign-windows]
