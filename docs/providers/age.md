@@ -53,9 +53,9 @@ age-keygen -pq=false -o ~/.config/fnox/age.txt
 
 To move a provider to post-quantum keys:
 
-1. Everyone who decrypts, including CI, creates a post-quantum key and adds it to the [identity fnox decrypts with](#set-decryption-key), keeping the old one.
+1. Everyone who decrypts, including CI, creates a post-quantum key and adds it to the identity fnox decrypts with on their machine, keeping the old one. The [lookup order](#set-decryption-key) determines which identity that is, and a selected [named identity](#multiple-identities) replaces the provider's `key_file`.
 
-   For an unencrypted age identity file, append the new key to the file fnox reads: the provider's `key_file`, otherwise the file set with `FNOX_AGE_KEY_FILE`, otherwise `age.txt` in the fnox configuration directory. Replace the default path shown here if yours differs:
+   For an unencrypted age identity file, append the new key to that file. The command shows the default path; replace it with yours:
 
    ```sh
    (echo; age-keygen -pq) >> ~/.config/fnox/age.txt
@@ -72,7 +72,7 @@ To move a provider to post-quantum keys:
    )
    ```
 
-   If you supply the identity through `FNOX_AGE_KEY` or the provider's `identity` reference, update that value to hold both keys, one per line. An SSH private key can't hold a second key: create the post-quantum key in a separate file, and point fnox at it once you have the re-encrypted config.
+   If you supply the identity through `FNOX_AGE_KEY` or a provider reference (`identity`, or a named identity), update that value to hold both keys, one per line. An SSH private key can't hold a second key: create the post-quantum key in a separate file, and point fnox at it once you have the re-encrypted config.
 
 2. Replace every entry in `recipients` with the matching `age1pq1...` public key.
 3. Run `fnox reencrypt -p age` for each profile that has age secrets, then commit `fnox.toml`.
