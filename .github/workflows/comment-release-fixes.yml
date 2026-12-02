@@ -18,7 +18,7 @@ jobs:
   comment:
     permissions:
       { contents: read, pull-requests: read, issues: write, discussions: write }
-    uses: jdx/workflows/.github/workflows/comment-release-fixes.yml@7e4ea6cf326e2b3bb4335f733381af531aaa699d # v1.2.1
+    uses: jdx/workflows/.github/workflows/comment-release-fixes.yml@5b19a61a1d7ef89cd1f66e08d3578fd78827e463 # v1.3.1
     with:
       tag: "${{ inputs.tag || github.event.release.tag_name }}"
       marker_prefix: fnox-fixed-in
