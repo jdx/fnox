@@ -481,6 +481,36 @@ EOF
 	EDITOR="$PWD/change.sh" assert_fnox_failure edit
 }
 
+@test "edit keeps a parent's import when the edited file drops the same one" {
+	cat >project/shared.toml <<EOF
+[providers.age]
+type = "age"
+recipients = ["$PUBLIC"]
+key_file = "keys/personal.txt"
+EOF
+	cat >project/fnox.toml <<EOF
+root = true
+import = ["shared.toml"]
+EOF
+	cat >project/sub/fnox.toml <<EOF
+import = ["../shared.toml"]
+
+[secrets]
+TOKEN = { provider = "age", value = "" }
+EOF
+	cat >project/sub/fnox.local.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+EOF
+	cd project/sub
+	assert_fnox_success set TOKEN hello --provider age
+
+	EDITOR="sed -i.bak -e /^import/d -e s/hello/changed/" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
 @test "an empty identities table keeps the identities of an earlier file" {
 	write_project 'identities = { first = "keys/personal.txt" }
 default_identity = "first"'

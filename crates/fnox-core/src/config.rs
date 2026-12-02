@@ -6,6 +6,7 @@ use crate::spanned::SpannedValue;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::IsTerminal;
@@ -85,6 +86,78 @@ pub fn uses_config_discovery(path: &Path) -> bool {
         && all_config_filenames(&[])
             .iter()
             .any(|f| path == Path::new(f))
+}
+
+thread_local! {
+    static REPLACEMENT: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+}
+
+/// While this lives, loading on this thread reads `content` in place of the
+/// file at `path`
+struct Replacement;
+
+impl Replacement {
+    fn new(path: &Path, content: String) -> Self {
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        REPLACEMENT.set(Some((path, content)));
+        Self
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        REPLACEMENT.set(None);
+    }
+}
+
+fn read_config_file(path: &Path) -> std::io::Result<String> {
+    let replaced = REPLACEMENT.with_borrow(|replacement| {
+        let (replaced, content) = replacement.as_ref()?;
+        (fs::canonicalize(path).ok()? == *replaced).then(|| content.clone())
+    });
+    match replaced {
+        Some(content) => Ok(content),
+        None => fs::read_to_string(path),
+    }
+}
+
+/// The parts of a config file that decide which providers loading it gives.
+/// Secrets are left out: in `fnox edit` they still hold plaintext
+fn provider_settings(content: &str) -> Result<String> {
+    let mut document = content
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| FnoxError::Config(format!("Invalid TOML after edit: {e}")))?;
+    document.retain(|key, _| {
+        matches!(
+            key,
+            "root" | "import" | "providers" | "default_provider" | "profiles"
+        )
+    });
+    if let Some(profiles) = document
+        .get_mut("profiles")
+        .and_then(|item| item.as_table_like_mut())
+    {
+        for (_, profile) in profiles.iter_mut() {
+            // Keep declaring a profile that only has the parts removed here
+            if let Some(table) = profile.as_table_mut() {
+                table.set_implicit(false);
+            }
+            let Some(profile) = profile.as_table_like_mut() else {
+                continue;
+            };
+            let others: Vec<String> = profile
+                .iter()
+                .map(|(key, _)| key.to_string())
+                .filter(|key| {
+                    !matches!(key.as_str(), "inherits" | "providers" | "default_provider")
+                })
+                .collect();
+            for key in others {
+                profile.remove(&key);
+            }
+        }
+    }
+    Ok(document.to_string())
 }
 
 /// Returns the local override filename for a supported config basename.
@@ -1098,77 +1171,45 @@ impl Config {
         Ok(self)
     }
 
-    /// Copy providers and default providers that come from config files outside
-    /// `own_files` (the edited file, then its imports) out of `loaded`: those
-    /// of the global, parent and local override layers.
-    ///
-    /// Anything sourced from `own_files` is skipped, so a provider, default or
-    /// import the user removed from the edited file stays removed. Merged
-    /// fields from `overriding` files keep their precedence over the edited one.
-    pub fn inherit_outer_layers(
-        &mut self,
-        loaded: &Config,
-        own_files: &[PathBuf],
-        overriding: &HashSet<PathBuf>,
-    ) -> Result<()> {
-        let own: Vec<PathBuf> = own_files
-            .iter()
-            .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-            .collect();
-        let is_override = |source: &PathBuf| {
-            overriding.contains(&fs::canonicalize(source).unwrap_or_else(|_| source.clone()))
+    /// Give this config, parsed from `content` as edited for the file at
+    /// `path`, the providers that loading it would give once saved: those only
+    /// other files declare, and those combined with other files' entries. An
+    /// entry that another file would replace stays as this config has it.
+    pub fn adopt_saved_providers(&mut self, path: &Path, content: &str) -> Result<()> {
+        let saved = {
+            let _replacement = Replacement::new(path, provider_settings(content)?);
+            Self::load_smart(path)?
         };
-        let is_edited = |source: &PathBuf| {
-            own.first() == Some(&fs::canonicalize(source).unwrap_or_else(|_| source.clone()))
-        };
-        let is_outer = |source: Option<&PathBuf>| {
-            source.is_some_and(|s| {
-                let s = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
-                !own.contains(&s)
-            })
-        };
-        let layers = EditLayers {
-            is_outer: &|source| is_outer(Some(source)),
-            is_override: &is_override,
-            is_edited: &is_edited,
-        };
-
-        layers.apply(
-            Providers {
-                entries: &mut self.providers,
-                sources: &mut self.provider_sources,
-                layers: &mut self.provider_layers,
-            },
-            (
-                &loaded.providers,
-                &loaded.provider_sources,
-                &loaded.provider_layers,
-            ),
-        )?;
-        if self.default_provider.is_none() && is_outer(loaded.default_provider_source.as_ref()) {
-            self.default_provider = loaded.default_provider.clone();
+        Providers {
+            entries: &mut self.providers,
+            sources: &mut self.provider_sources,
+            layers: &mut self.provider_layers,
+        }
+        .adopt(
+            saved.providers,
+            saved.provider_sources,
+            saved.provider_layers,
+        );
+        if self.default_provider.is_none() {
+            self.default_provider = saved.default_provider;
         }
 
-        // Profile settings override top-level ones when read, so they are inherited
+        // Profile settings override top-level ones when read, so they are adopted
         // independently of whatever the edited file defines at top level.
-        for (profile_name, loaded_profile) in &loaded.profiles {
-            let profile = self.profiles.entry(profile_name.clone()).or_default();
-            layers.apply(
-                Providers {
-                    entries: &mut profile.providers,
-                    sources: &mut profile.provider_sources,
-                    layers: &mut profile.provider_layers,
-                },
-                (
-                    &loaded_profile.providers,
-                    &loaded_profile.provider_sources,
-                    &loaded_profile.provider_layers,
-                ),
-            )?;
-            if profile.default_provider.is_none()
-                && is_outer(loaded_profile.default_provider_source.as_ref())
-            {
-                profile.default_provider = loaded_profile.default_provider.clone();
+        for (name, saved) in saved.profiles {
+            let profile = self.profiles.entry(name).or_default();
+            Providers {
+                entries: &mut profile.providers,
+                sources: &mut profile.provider_sources,
+                layers: &mut profile.provider_layers,
+            }
+            .adopt(
+                saved.providers,
+                saved.provider_sources,
+                saved.provider_layers,
+            );
+            if profile.default_provider.is_none() {
+                profile.default_provider = saved.default_provider;
             }
         }
         Ok(())
@@ -1179,7 +1220,7 @@ impl Config {
         use miette::{NamedSource, SourceSpan};
 
         let path = path.as_ref();
-        let content = fs::read_to_string(path).map_err(|source| FnoxError::ConfigReadFailed {
+        let content = read_config_file(path).map_err(|source| FnoxError::ConfigReadFailed {
             path: path.to_path_buf(),
             source,
         })?;
@@ -2746,29 +2787,6 @@ impl Config {
         if !global.exists() {
             return HashSet::new();
         }
-        Self::with_imported_files(global)
-    }
-
-    /// The config files that override `path` in its own directory, such as
-    /// `fnox.local.toml`, and the files they import, canonicalized. Empty for
-    /// an explicit path, which is loaded without them.
-    pub fn overriding_config_files(path: &Path, profiles: &[String]) -> HashSet<PathBuf> {
-        if !uses_config_discovery(path) {
-            return HashSet::new();
-        }
-        let dir = env::current_dir().unwrap_or_default();
-        all_config_filenames(profiles)
-            .iter()
-            .skip_while(|filename| path != Path::new(filename))
-            .skip(1)
-            .map(|filename| dir.join(filename))
-            .filter(|file| file.exists())
-            .flat_map(Self::with_imported_files)
-            .collect()
-    }
-
-    /// `path` and the files it imports, canonicalized
-    fn with_imported_files(path: PathBuf) -> HashSet<PathBuf> {
         // Only the imports are read, since loading a config calls this. A file
         // that cannot be read fails the command that loads it.
         #[derive(serde::Deserialize)]
@@ -2776,12 +2794,12 @@ impl Config {
             #[serde(default)]
             import: Vec<String>,
         }
-        let imports = fs::read_to_string(&path)
+        let imports = read_config_file(&global)
             .ok()
             .and_then(|content| toml_edit::de::from_str::<Imports>(&content).ok());
-        let mut files = vec![path.clone()];
+        let mut files = vec![global.clone()];
         if let Some(imports) = imports {
-            let dir = path.parent().unwrap_or_else(|| Path::new(""));
+            let dir = global.parent().unwrap_or_else(|| Path::new(""));
             files.extend(
                 imports
                     .import
@@ -3672,69 +3690,6 @@ impl SecretConfig {
         } else {
             self.value = value.map(SpannedValue::without_span);
         }
-    }
-}
-
-type LoadedProviders<'a> = (
-    &'a IndexMap<String, ProviderConfig>,
-    &'a HashMap<String, PathBuf>,
-    &'a HashMap<String, ProviderLayer>,
-);
-
-/// How the files that were loaded relate to the one being edited
-struct EditLayers<'a> {
-    is_outer: &'a dyn Fn(&PathBuf) -> bool,
-    is_override: &'a dyn Fn(&PathBuf) -> bool,
-    is_edited: &'a dyn Fn(&PathBuf) -> bool,
-}
-
-impl EditLayers<'_> {
-    /// Give each edited entry the fields that other files contribute to it,
-    /// then add the entries that only other files declare
-    fn apply(&self, edited: Providers<'_>, loaded: LoadedProviders<'_>) -> Result<()> {
-        let (entries, sources, layers) = loaded;
-        for (name, entry) in edited.entries.iter_mut() {
-            if let Some(layer) = layers.get(name)
-                && let Some((filled, filled_layer)) = layer.fill(
-                    entry,
-                    edited.layers.get(name),
-                    self.is_outer,
-                    self.is_override,
-                    self.is_edited,
-                )?
-            {
-                *entry = filled;
-                edited.layers.insert(name.clone(), filled_layer);
-            }
-        }
-        // What is known about where an inherited entry came from goes with it,
-        // so that it combines with other entries as it does when loaded
-        let current = |source: &PathBuf| {
-            (self.is_outer)(source) || ((self.is_override)(source) && !(self.is_edited)(source))
-        };
-        for (name, entry) in entries {
-            let Some(source) = sources.get(name).filter(|source| (self.is_outer)(source)) else {
-                continue;
-            };
-            if edited.entries.contains_key(name) {
-                continue;
-            }
-            let mut entry = entry.clone();
-            let mut layer = layers.get(name).cloned();
-            // The loaded entry may still hold fields the user has just removed
-            if let Some(loaded) = &layer
-                && let Some((rebuilt, rebuilt_layer)) = loaded.retaining(&current)?
-            {
-                entry = rebuilt;
-                layer = Some(rebuilt_layer);
-            }
-            edited.entries.insert(name.clone(), entry);
-            edited.sources.insert(name.clone(), source.clone());
-            if let Some(layer) = layer {
-                edited.layers.insert(name.clone(), layer);
-            }
-        }
-        Ok(())
     }
 }
 

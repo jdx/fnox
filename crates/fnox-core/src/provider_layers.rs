@@ -112,68 +112,6 @@ impl ProviderLayer {
         self.fields.get("identities")?.entries.get(name)?.as_ref()
     }
 
-    /// `entry`, as `own` declares it, combined with what files matching
-    /// `is_outer` give this entry, or `None` if no file involved merges it.
-    /// Files matching `is_override` take precedence over `entry`. What was
-    /// loaded from the file matching `is_edited` is out of date
-    pub(crate) fn fill(
-        &self,
-        entry: &ProviderConfig,
-        own: Option<&ProviderLayer>,
-        is_outer: &dyn Fn(&PathBuf) -> bool,
-        is_override: &dyn Fn(&PathBuf) -> bool,
-        is_edited: &dyn Fn(&PathBuf) -> bool,
-    ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
-        let outer = |part: &Self| part.field_source("type").is_some_and(is_outer);
-        // Files that override the edited one, such as `fnox.local.toml`, still
-        // do. They are loaded last, so their entries are the ones at the end:
-        // an earlier entry from a file they also import is not one of them
-        let overrides = |part: &&Self| part.field_source("type").is_some_and(is_override);
-        let mut below = self.parts();
-        let overriding = below.iter().rev().take_while(overrides).count();
-        let above = below.split_off(below.len() - overriding);
-        below.retain(outer);
-        if below.is_empty() && above.is_empty() {
-            return Ok(None);
-        }
-        let own = match own {
-            Some(own) => own.parts(),
-            None => vec![Self::from_config(entry, None)?],
-        };
-        // An override may import the edited file, and then reads it as it is now
-        let edited = |part: &Self| part.field_source("type").is_some_and(is_edited);
-        let above: Vec<Self> = above
-            .into_iter()
-            .flat_map(|part| {
-                if edited(&part) {
-                    own.iter().filter(|own| edited(own)).cloned().collect()
-                } else {
-                    vec![part]
-                }
-            })
-            .collect();
-        let parts = [below, own, above].concat();
-        if !parts.iter().any(Self::opts_in) {
-            return Ok(None);
-        }
-        replay(&parts)
-    }
-
-    /// This entry as it would be without the files `keep` rejects, or `None`
-    /// if it takes nothing from them or only from them
-    pub(crate) fn retaining(
-        &self,
-        keep: &dyn Fn(&PathBuf) -> bool,
-    ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
-        let mut parts = self.parts();
-        let count = parts.len();
-        parts.retain(|part| part.field_source("type").is_none_or(keep));
-        if parts.len() == count {
-            return Ok(None);
-        }
-        replay(&parts)
-    }
-
     fn opts_in(&self) -> bool {
         self.fields
             .get("merge")
@@ -292,6 +230,33 @@ pub(crate) struct Providers<'a> {
 }
 
 impl Providers<'_> {
+    /// Take from `saved`, the same providers as loaded from all files, the
+    /// entries missing here and those that files combine
+    pub fn adopt(
+        &mut self,
+        saved: IndexMap<String, ProviderConfig>,
+        mut sources: HashMap<String, PathBuf>,
+        mut layers: HashMap<String, ProviderLayer>,
+    ) {
+        for (name, entry) in saved {
+            let layer = layers.remove(&name);
+            let combines = layer
+                .as_ref()
+                .is_some_and(|layer| layer.parts().iter().any(ProviderLayer::opts_in));
+            if !combines && self.entries.contains_key(&name) {
+                continue;
+            }
+            if let Some(source) = sources.remove(&name) {
+                self.sources.insert(name.clone(), source);
+            }
+            match layer {
+                Some(layer) => self.layers.insert(name.clone(), layer),
+                None => self.layers.remove(&name),
+            };
+            self.entries.insert(name, entry);
+        }
+    }
+
     /// Add `overlay` as the entry for `name`, replacing or combining with an
     /// earlier one
     pub fn overlay(
@@ -352,11 +317,6 @@ fn replay(parts: &[ProviderLayer]) -> Result<Option<(ProviderConfig, ProviderLay
             None => None,
         };
         result = Some(combined.unwrap_or_else(|| (config, part.clone())));
-    }
-    if let Some((_, layer)) = &mut result
-        && parts.len() > 1
-    {
-        layer.history = parts.to_vec();
     }
     Ok(result)
 }

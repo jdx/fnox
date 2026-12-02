@@ -233,20 +233,9 @@ impl EditCommand {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_default();
         let mut modified_config = edited_config.with_imports(&config_dir)?;
-        // Providers that only the global, parent or local override layers define are
-        // still needed to re-encrypt existing secrets. Anything sourced from the
-        // edited file or its original imports is not restored, so removals stick.
-        let mut own_files = vec![std::path::absolute(&cli.config).unwrap_or_default()];
-        if let Some(imports) = doc.get("import").and_then(|i| i.as_array()) {
-            own_files.extend(
-                imports
-                    .iter()
-                    .filter_map(|i| i.as_str())
-                    .map(|i| crate::config_path::resolve_relative_to_dir(i, Some(&config_dir))),
-            );
-        }
-        let overriding = Config::overriding_config_files(&cli.config, &profile);
-        modified_config.inherit_outer_layers(&config, &own_files, &overriding)?;
+        // Providers that other files declare or add fields to are still needed to
+        // re-encrypt secrets, so take them from the config as it will be saved
+        modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
