@@ -56,7 +56,7 @@ To move a provider to post-quantum keys:
 1. Everyone who decrypts, including CI, creates a post-quantum key and keeps the old one. For an age identity file, append the new key to it:
 
    ```sh
-   age-keygen -pq >> ~/.config/fnox/age.txt
+   (echo; age-keygen -pq) >> ~/.config/fnox/age.txt
    ```
 
 2. Replace every entry in `recipients` with the matching `age1pq1...` public key.
