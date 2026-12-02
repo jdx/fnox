@@ -214,7 +214,7 @@ jobs:
           # Wait for Vault to be ready
           sleep 2
       - name: Run bats tests - tranche ${{ matrix.tranche }}
-        uses: jdx/workflows/retry@7e4ea6cf326e2b3bb4335f733381af531aaa699d # v1.2.1
+        uses: jdx/workflows/retry@5b19a61a1d7ef89cd1f66e08d3578fd78827e463 # v1.3.1
         env:
           TRANCHE: ${{ matrix.tranche }}
           TRANCHE_COUNT: 2
@@ -323,7 +323,7 @@ jobs:
             exit 1
           fi
       - name: Check formatting
-        uses: jdx/workflows/retry@7e4ea6cf326e2b3bb4335f733381af531aaa699d # v1.2.1
+        uses: jdx/workflows/retry@5b19a61a1d7ef89cd1f66e08d3578fd78827e463 # v1.3.1
         with:
           timeout_minutes: 5
           max_attempts: 3
