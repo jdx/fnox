@@ -48,7 +48,7 @@ demand = "2"
 dirs = "7"
 fnox-client = { path = "crates/fnox-client", version = "1" }
 futures = "0.3"
-gcp_auth = { version = "0.12" }
+gcp_auth = { version = "0.13" }
 globset = "0.4"
 google-cloud-kms-v1 = { version = "1" }
 google-cloud-secretmanager-v1 = { version = "2" }
