@@ -129,7 +129,7 @@ fnox get DATABASE_URL
 fnox get DATABASE_URL --profile staging
 ```
 
-Use it in scripts that need a single value. For an `as_file` secret, `get` prints a file path. `--base64-decode` decodes a base64-encoded value before printing.
+Use it in scripts that need a single value. For an `as_file` secret, `get` prints a file path. `--base64-decode` decodes a base64-encoded value before printing; a value that decodes to binary data, such as one stored with `fnox set --base64-encode`, is written byte for byte with no trailing newline.
 
 To check that secrets resolve without printing them, use `fnox check --all`.
 

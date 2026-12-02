@@ -193,6 +193,9 @@ pub struct SetCommand {
     pub provider: Option<String>,
 
     /// Base64-encode the value before storing it
+    ///
+    /// Use this to store binary data, such as a keystore read with `--from-file`
+    /// or piped on stdin. Without it, the value must be valid UTF-8.
     #[usage(long)]
     pub base64_encode: bool,
 
@@ -212,7 +215,7 @@ pub struct SetCommand {
     #[usage(long, requires = "generate")]
     pub force: bool,
 
-    /// Read the value from a UTF-8 file, verbatim
+    /// Read the value from a file, verbatim (UTF-8 text, or any bytes with `--base64-encode`)
     #[usage(
         long,
         conflicts = "value",
@@ -389,33 +392,38 @@ impl SetCommand {
             ));
         }
 
-        // Get the secret value if provided
+        // Get the secret value if provided. It stays bytes until it is encoded below,
+        // so `--base64-encode` can store binary data read from a file or stdin.
         let mut generated: Option<String> = None;
-        let secret_value = if self.generate {
+        let secret_value: Option<Vec<u8>> = if self.generate {
             let value = generate::generate(
                 self.generate_type,
                 self.length.unwrap_or(generate::DEFAULT_LENGTH),
             )?;
             generated = Some(value.clone());
-            Some(value)
+            Some(value.into_bytes())
         } else if let Some(ref path) = self.from_file {
-            Some(std::fs::read_to_string(path).map_err(|source| {
-                FnoxError::SecretFileReadFailed {
+            Some(
+                std::fs::read(path).map_err(|source| FnoxError::SecretFileReadFailed {
                     path: path.clone(),
                     source,
-                }
-            })?)
+                })?,
+            )
         } else if let Some(ref v) = self.value {
             // Value provided as argument
-            Some(v.clone())
+            Some(v.clone().into_bytes())
         } else if !std::io::stdin().is_terminal() {
             // Read from stdin if piped
             tracing::debug!("Reading secret value from stdin");
-            let mut buffer = String::new();
+            let mut buffer = Vec::new();
             io::stdin()
-                .read_to_string(&mut buffer)
+                .read_to_end(&mut buffer)
                 .map_err(|source| FnoxError::StdinReadFailed { source })?;
-            let value = buffer.trim().to_string();
+            // Text is trimmed as it always was; binary data is kept byte for byte
+            let value = match std::str::from_utf8(&buffer) {
+                Ok(text) => text.trim().as_bytes().to_vec(),
+                Err(_) => buffer,
+            };
             if value.is_empty() && has_metadata && self.key_name.is_none() {
                 // Nothing piped and only metadata is being set
                 None
@@ -436,8 +444,24 @@ impl SetCommand {
                 .password(true)
                 .run()
                 .map_err(|e| FnoxError::Config(format!("Failed to read input: {}", e)))?;
-            Some(value)
+            Some(value.into_bytes())
         };
+
+        // Check if secret should be base64 encoded; otherwise it has to be text
+        let secret_value = secret_value
+            .map(|bytes| {
+                if self.base64_encode {
+                    Ok(data_encoding::BASE64.encode(&bytes))
+                } else {
+                    String::from_utf8(bytes).map_err(|_| {
+                        FnoxError::Config(format!(
+                            "The value for '{}' is not valid UTF-8; pass --base64-encode to store binary data",
+                            self.key()
+                        ))
+                    })
+                }
+            })
+            .transpose()?;
 
         let effective_secret = config
             .get_secret(&write_profile_stack, self.key())?
@@ -470,15 +494,6 @@ impl SetCommand {
                 self.key()
             )));
         }
-
-        // Check if secret should be base64 encoded
-        let secret_value = if self.base64_encode {
-            secret_value
-                .as_ref()
-                .map(|value| data_encoding::BASE64.encode(value.as_bytes()))
-        } else {
-            secret_value
-        };
 
         // Handle provider-specific behavior (before we get mutable borrow)
         let (encrypted_value, remote_key_name) = if let Some(ref value) = secret_value {

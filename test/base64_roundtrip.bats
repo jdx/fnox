@@ -63,3 +63,98 @@ EOF
 	assert_failure
 	assert_output --partial "× Failed to decode secret: Failed to base64 decode secret"
 }
+
+@test "fnox base64 roundtrips binary data from a file" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOF2
+
+	# Bytes that are not valid UTF-8, including NUL and a trailing newline
+	printf '\x00\xff\xfe\x10binary\n' >keystore.bin
+
+	run "$FNOX_BIN" set KEYSTORE --from-file keystore.bin --base64-encode --provider plain
+	assert_success
+	assert_config_contains "AP/+EGJpbmFyeQo="
+
+	"$FNOX_BIN" get KEYSTORE --base64-decode >decoded.bin
+	cmp keystore.bin decoded.bin
+}
+
+@test "fnox base64 roundtrips binary data from stdin" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOF2
+
+	printf '\x00\xff\xfe\x10binary\n' >keystore.bin
+
+	run bash -c "\"$FNOX_BIN\" set KEYSTORE --base64-encode --provider plain <keystore.bin"
+	assert_success
+	assert_config_contains "AP/+EGJpbmFyeQo="
+
+	"$FNOX_BIN" get KEYSTORE --base64-decode >decoded.bin
+	cmp keystore.bin decoded.bin
+}
+
+@test "fnox base64 decode writes binary data to an as_file secret" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+KEYSTORE = { provider = "plain", value = "AP/+EGJpbmFyeQo=", as_file = true }
+EOF2
+
+	printf '\x00\xff\xfe\x10binary\n' >keystore.bin
+
+	run "$FNOX_BIN" get KEYSTORE --base64-decode
+	assert_success
+	cmp keystore.bin "$output"
+}
+
+@test "fnox set rejects binary data without --base64-encode" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOF2
+
+	printf '\x00\xff\xfe\x10binary\n' >keystore.bin
+
+	run "$FNOX_BIN" set KEYSTORE --from-file keystore.bin --provider plain
+	assert_failure
+	assert_output --partial "is not valid UTF-8"
+
+	run bash -c "\"$FNOX_BIN\" set KEYSTORE --provider plain <keystore.bin"
+	assert_failure
+	assert_output --partial "is not valid UTF-8"
+}
+
+@test "fnox base64 still trims piped text" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOF2
+
+	run bash -c "printf 'test-value\n' | \"$FNOX_BIN\" set MY_SECRET --base64-encode --provider plain"
+	assert_success
+	assert_config_contains "dGVzdC12YWx1ZQ=="
+}
