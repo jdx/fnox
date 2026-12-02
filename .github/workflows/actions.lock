@@ -42,8 +42,6 @@ workflows:
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
-    '.github/workflows/pr-closer.yml':
-        - 'jdx/pr-closer@cfa2025cb55ac202d3e329fc4cc412449de884e2'
     '.github/workflows/release-plz.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92'
@@ -142,11 +140,6 @@ dependencies:
         repo_id: 1356006409
         uses:
             - 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8'
-    'jdx/pr-closer@cfa2025cb55ac202d3e329fc4cc412449de884e2':
-        ref: 'v1.3.0'
-        commit: 'sha1-cfa2025cb55ac202d3e329fc4cc412449de884e2'
-        owner_id: 216188
-        repo_id: 1259594900
     'jdx/workflows@5b19a61a1d7ef89cd1f66e08d3578fd78827e463':
         ref: 'v1.3.1'
         commit: 'sha1-5b19a61a1d7ef89cd1f66e08d3578fd78827e463'
