@@ -262,10 +262,9 @@ jobs:
             echo "::error::$BINARY needs libudev; the lite build should not"
             exit 1
           fi
-      # Release artifacts outlive the 30 days in which GitHub allows a re-run, with
-      # time left for the re-run itself to finish:
       # "Re-run failed jobs" does not rebuild the jobs that passed, so it needs
-      # their artifacts.
+      # their artifacts. They are kept longer than the 30 days in which GitHub
+      # allows a re-run, so that a late one has time to finish.
       - name: Upload binary artifact
         if: runner.os != 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
