@@ -23,7 +23,7 @@ mkdir -p ~/.config/fnox
 age-keygen -o ~/.config/fnox/age.txt
 ```
 
-`age-keygen` prints your **public key**, which starts with `age1`. Copy it. (If you already have `age.txt`, print the public key with `age-keygen -y ~/.config/fnox/age.txt`.)
+`age-keygen` prints your **public key**, which starts with `age1`. Copy it. With age 1.4 or later it is a [post-quantum key](/providers/age#post-quantum-keys) that starts with `age1pq1` and is about 2,000 characters long. (If you already have `age.txt`, print the public key with `age-keygen -y ~/.config/fnox/age.txt`.)
 
 `age.txt` is your **private key**. fnox reads it from this location automatically. Back it up and never commit it: anyone with this file can decrypt your secrets.
 

@@ -537,3 +537,48 @@ EOF
 	assert_success
 	assert_output --partial "AGE-SECRET-KEY-"
 }
+
+@test "post-quantum age keys encrypt, decrypt and interoperate with age" {
+	if ! command -v age-keygen >/dev/null 2>&1 || ! age-keygen -pq -o pq.txt >/dev/null 2>&1; then
+		skip "age-keygen with post-quantum support not installed"
+	fi
+
+	local public_key
+	public_key=$(age-keygen -y pq.txt)
+	[[ $public_key == age1pq1* ]]
+
+	cat >fnox.toml <<EOF
+root = true
+
+[providers.age]
+type = "age"
+recipients = ["$public_key"]
+key_file = "pq.txt"
+
+[secrets]
+EOF
+
+	run "$FNOX_BIN" set FROM_FNOX "from-fnox" --provider age
+	assert_success
+	assert_config_not_contains "from-fnox"
+	run "$FNOX_BIN" get FROM_FNOX
+	assert_success
+	assert_output "from-fnox"
+
+	# fnox decrypts what age wrote, with the key supplied inline
+	local ciphertext
+	ciphertext=$(printf 'from-age' | age -r "$public_key" | base64 | tr -d '\n')
+	cat >fnox.toml <<EOF
+root = true
+
+[providers.age]
+type = "age"
+recipients = ["$public_key"]
+
+[secrets]
+FROM_AGE = { provider = "age", value = "$ciphertext" }
+EOF
+	run env FNOX_AGE_KEY="$(grep '^AGE-SECRET-KEY-PQ-' pq.txt)" "$FNOX_BIN" get FROM_AGE
+	assert_success
+	assert_output "from-age"
+}

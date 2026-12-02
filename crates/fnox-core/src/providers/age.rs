@@ -351,20 +351,31 @@ impl crate::providers::Provider for AgeEncryptionProvider {
             return Err(FnoxError::AgeNotConfigured);
         }
 
-        // Parse recipients - try SSH, native age, then plugin formats
+        // Parse recipients - try SSH, native age, then plugin formats.
+        // age deprecates SSH and X25519 encryption in favor of post-quantum
+        // keys, but existing configs still use them.
         let mut parsed_recipients: Vec<Box<dyn age::Recipient + Send + Sync>> = Vec::new();
         let mut plugin_recipients: Vec<age::plugin::Recipient> = Vec::new();
 
         for recipient in &self.recipients {
             // Try parsing as SSH recipient first
+            #[allow(deprecated)]
             if let Ok(ssh_recipient) = recipient.parse::<age::ssh::Recipient>() {
                 parsed_recipients.push(Box::new(ssh_recipient));
                 continue;
             }
 
-            // Try native age recipient
+            // Try native age recipients
+            #[allow(deprecated)]
             if let Ok(age_recipient) = recipient.parse::<age::x25519::Recipient>() {
                 parsed_recipients.push(Box::new(age_recipient));
+                continue;
+            }
+
+            // Post-quantum (age1pq1...). This must precede the plugin fallback,
+            // which would read it as a recipient for `age-plugin-pq`.
+            if let Ok(pq_recipient) = recipient.parse::<age::pq::Recipient>() {
+                parsed_recipients.push(Box::new(pq_recipient));
                 continue;
             }
 
@@ -420,7 +431,14 @@ impl crate::providers::Provider for AgeEncryptionProvider {
                 .map(|r| r.as_ref() as &dyn age::Recipient),
         )
         .map_err(|e| FnoxError::AgeEncryptionFailed {
-            details: format!("Failed to initialize age encryptor: {}", e),
+            details: match e {
+                age::EncryptError::IncompatibleRecipients { .. } => format!(
+                    "Failed to initialize age encryptor: {e}. age does not allow \
+                     post-quantum recipients (age1pq1...) to be combined with other \
+                     recipient types"
+                ),
+                _ => format!("Failed to initialize age encryptor: {e}"),
+            },
         })?;
 
         // Encrypt the plaintext
@@ -811,6 +829,8 @@ fn decrypt_with_passphrase(
 }
 
 #[cfg(test)]
+// Most tests cover classic X25519 keys, which age has deprecated but fnox still supports.
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::providers::Provider;
@@ -1127,6 +1147,48 @@ mod tests {
                 "plugin recipient should parse successfully: {message}"
             );
         }
+    }
+
+    fn provider_for(recipients: Vec<String>, key_file: Option<String>) -> AgeEncryptionProvider {
+        AgeEncryptionProvider::new(
+            recipients,
+            key_file,
+            OptionProviderSecretRef::none(),
+            Default::default(),
+            None,
+        )
+        .expect("provider construction should succeed")
+    }
+
+    #[tokio::test]
+    async fn post_quantum_keys_round_trip() {
+        let identity = age::pq::Identity::generate();
+        let key_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(key_file.path(), identity.to_string().expose_secret()).unwrap();
+        let provider = provider_for(
+            vec![identity.to_public().to_string()],
+            Some(key_file.path().to_string_lossy().into_owned()),
+        );
+
+        let ciphertext = provider.encrypt("quantum-value").await.unwrap();
+        assert_eq!(
+            provider.get_secret(&ciphertext).await.unwrap(),
+            "quantum-value"
+        );
+    }
+
+    #[tokio::test]
+    async fn mixing_post_quantum_and_classic_recipients_is_explained() {
+        let provider = provider_for(
+            vec![
+                age::pq::Identity::generate().to_public().to_string(),
+                "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".to_string(),
+            ],
+            None,
+        );
+
+        let message = provider.encrypt("plaintext").await.unwrap_err().to_string();
+        assert!(message.contains("post-quantum recipients"), "{message}");
     }
 
     #[tokio::test]

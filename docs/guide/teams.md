@@ -32,6 +32,8 @@ recipients = [
 ]
 ```
 
+age 1.4 and later create [post-quantum keys](/providers/age#post-quantum-keys) (`age1pq1...`) by default. These can't be listed alongside classic `age1...` or SSH keys, so each provider uses one kind or the other. Pass `age-keygen -pq=false` to create a classic key.
+
 Every value `fnox set` writes from now on can be decrypted by any of them. Each person's fnox finds their private key automatically at `~/.config/fnox/age.txt`, or wherever the provider's [`key_file`](/providers/age#set-decryption-key) or `FNOX_AGE_KEY` points.
 
 ## Add someone
@@ -63,6 +65,8 @@ Create a dedicated key for CI rather than reusing a person's:
 ```sh
 age-keygen -o ci-age.txt   # prints the public key
 ```
+
+The CI key must be the same kind as the other recipients: add `-pq=false` if they are classic or SSH keys.
 
 Add the public key to `recipients` and re-encrypt. Store the contents of `ci-age.txt` in your CI secret store as `FNOX_AGE_KEY`, then delete the local file. See [CI/CD](/guide/ci).
 

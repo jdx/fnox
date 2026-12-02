@@ -23,7 +23,7 @@ age-keygen -o ~/.config/fnox/age.txt
 age-keygen -y ~/.config/fnox/age.txt
 ```
 
-Add the recipient (it starts with `age1`) to `fnox.toml`:
+Add the recipient (it starts with `age1`) to `fnox.toml`. age 1.4 and later generate [post-quantum keys](#post-quantum-keys) by default, so the recipient starts with `age1pq1` and is about 2,000 characters long:
 
 ```toml
 [providers.age]
@@ -40,6 +40,29 @@ fnox exec -- npm start
 ```
 
 `recipients` takes public keys only. Never paste a private key (`AGE-SECRET-KEY-...`) into it.
+
+## Post-quantum keys
+
+fnox supports age's hybrid ML-KEM-768 + X25519 keys: recipients that start with `age1pq1` and identities that start with `AGE-SECRET-KEY-PQ-1`. They need no plugin. `age-keygen` creates them by default from age 1.4; on age 1.3, pass `-pq`.
+
+age does not allow post-quantum recipients to share a ciphertext with classic `age1...` X25519 or SSH recipients. If a provider's `recipients` include either, every key you add to it must be classic too:
+
+```sh
+age-keygen -pq=false -o ~/.config/fnox/age.txt
+```
+
+To move a provider to post-quantum keys:
+
+1. Everyone who decrypts, including CI, creates a post-quantum key and keeps the old one. For an age identity file, append the new key to it:
+
+   ```sh
+   age-keygen -pq >> ~/.config/fnox/age.txt
+   ```
+
+2. Replace every entry in `recipients` with the matching `age1pq1...` public key.
+3. Run `fnox reencrypt -p age` for each profile that has age secrets, then commit `fnox.toml`.
+
+Re-encrypting does not change ciphertext already in git history. Rotate any secret that must stay confidential against someone who has that history.
 
 ## Decryption identity {#set-decryption-key}
 
