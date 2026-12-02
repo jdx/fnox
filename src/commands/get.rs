@@ -276,13 +276,11 @@ impl GetCommand {
             println!("{}", file_path);
             return Ok(());
         }
-        match String::from_utf8(value) {
-            Ok(text) => println!("{}", text),
-            Err(binary) => {
+        match as_text(&value) {
+            Some(text) => println!("{}", text),
+            None => {
                 let mut stdout = std::io::stdout().lock();
-                stdout
-                    .write_all(binary.as_bytes())
-                    .and_then(|()| stdout.flush())?;
+                stdout.write_all(&value).and_then(|()| stdout.flush())?;
             }
         }
         Ok(())
@@ -473,4 +471,18 @@ fn extract_key_from_creds(
             key: key.to_string(),
         }),
     }
+}
+
+/// The value as text, or `None` when it is binary data.
+///
+/// Binary data is anything that is not UTF-8 or holds a control character other
+/// than tab, newline or carriage return, so a payload such as `00 01 0a` that
+/// happens to be valid UTF-8 is still kept byte for byte: `fnox set --base64-encode`
+/// does not trim it, and `fnox get --base64-decode` adds no newline to it.
+pub(crate) fn as_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let binary = text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
+    (!binary).then_some(text)
 }

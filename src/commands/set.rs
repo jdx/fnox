@@ -419,10 +419,15 @@ impl SetCommand {
             io::stdin()
                 .read_to_end(&mut buffer)
                 .map_err(|source| FnoxError::StdinReadFailed { source })?;
-            // Text is trimmed as it always was; binary data is kept byte for byte
-            let value = match std::str::from_utf8(&buffer) {
-                Ok(text) => text.trim().as_bytes().to_vec(),
-                Err(_) => buffer,
+            // Text is trimmed as it always was; binary data being base64-encoded is
+            // kept byte for byte, even when it happens to be valid UTF-8
+            let value = if self.base64_encode && super::get::as_text(&buffer).is_none() {
+                buffer
+            } else {
+                match std::str::from_utf8(&buffer) {
+                    Ok(text) => text.trim().as_bytes().to_vec(),
+                    Err(_) => buffer,
+                }
             };
             if value.is_empty() && has_metadata && self.key_name.is_none() {
                 // Nothing piped and only metadata is being set

@@ -158,3 +158,24 @@ EOF2
 	assert_success
 	assert_config_contains "dGVzdC12YWx1ZQ=="
 }
+
+@test "fnox base64 keeps binary data that is valid UTF-8 byte for byte" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOF2
+
+	# Control bytes make this binary data even though it is valid UTF-8
+	printf '\x00\x01\n' >payload.bin
+
+	run bash -c "\"$FNOX_BIN\" set PAYLOAD --base64-encode --provider plain <payload.bin"
+	assert_success
+	assert_config_contains "AAEK"
+
+	"$FNOX_BIN" get PAYLOAD --base64-decode >decoded.bin
+	cmp payload.bin decoded.bin
+}
