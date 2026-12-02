@@ -89,13 +89,13 @@ type = "1password"
 [providers.age]
 type = "age"
 merge = true
-identity = { provider = "op", value = "My Age Key/password" }
+identity = { provider = "op", value = "op://Private/My Age Key/password" }
 ```
 
 fnox then encrypts to the project's recipients and decrypts with the developer's identity.
 
 - The later file wins for each field it sets. Arrays and the `recipients` table are replaced; the `identities` and `options` tables are combined by name.
-- Either entry can set `merge = true`, with one exception: fields of a global config entry are shared only if the global entry sets it. A project cannot opt in to your credentials.
+- Either entry can set `merge = true`, with one exception: fields of a global config entry are shared only if the global entry sets it. A project cannot opt in to your credentials. If the global side declares a provider more than once, such as in an imported file or a global profile, every one of those entries must set `merge = true` for a project to combine with them.
 - `merge = false` replaces earlier entries, as do entries of a different `type`. Later entries combine with the replacement, not with what it replaced.
 - Each entry still needs `type` and that type's required fields. An age entry with `merge = true` may omit `recipients`.
 - The same rules apply between a top-level provider and a profile's entry of that name.

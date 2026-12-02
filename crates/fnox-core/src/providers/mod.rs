@@ -415,15 +415,21 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
     } = resolved
     {
         let source_of = field_sources(config, profile, provider_name);
+        let layer = config.provider_layer(profile, provider_name);
         let identities = identities
             .iter()
             .map(|(name, identity)| {
                 let identity = match identity {
                     ResolvedStringOrProviderRef::String(path) => {
+                        let source = layer
+                            .as_ref()
+                            .and_then(|layer| layer.identity_source(name))
+                            .cloned()
+                            .or_else(|| source_of("identities"));
                         ResolvedStringOrProviderRef::String(
                             crate::config_path::resolve_string_relative_to_file(
                                 path.clone(),
-                                source_of("identities").as_deref(),
+                                source.as_deref(),
                             ),
                         )
                     }

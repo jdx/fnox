@@ -97,26 +97,48 @@ impl ProviderLayer {
         self.history.iter_mut().for_each(Self::mark_global);
     }
 
+    pub(crate) fn is_global(&self) -> bool {
+        self.global
+    }
+
     /// The file that declared `field`
     pub(crate) fn field_source(&self, field: &str) -> Option<&PathBuf> {
         self.fields.get(field)?.source.as_ref()
     }
 
+    /// The file that declared the identity `name`, which the table's other
+    /// identities need not share
+    pub(crate) fn identity_source(&self, name: &str) -> Option<&PathBuf> {
+        self.fields.get("identities")?.entries.get(name)?.as_ref()
+    }
+
     /// `entry`, as `own` declares it, combined with what files matching
-    /// `is_outer` give this entry, or `None` if it takes nothing from them
+    /// `is_outer` give this entry, or `None` if no file involved merges it
     pub(crate) fn fill(
         &self,
         entry: &ProviderConfig,
         own: Option<&ProviderLayer>,
         is_outer: &dyn Fn(&PathBuf) -> bool,
     ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
-        let mut parts = self.parts();
-        parts.retain(|part| part.field_source("type").is_some_and(is_outer));
-        let outer = replay(&parts)?;
-        match &outer {
-            Some((base, layer)) => combine((base, None, Some(layer)), (entry, None, own)),
-            None => Ok(None),
+        let outer = |part: &Self| part.field_source("type").is_some_and(is_outer);
+        // `own` takes the place the edited file had, so that files which
+        // override it, such as `fnox.local.toml`, still do
+        let mut below = self.parts();
+        let position = below.iter().position(|part| !outer(part));
+        let mut above = below.split_off(position.unwrap_or(below.len()));
+        above.retain(|part| outer(part));
+        if below.is_empty() && above.is_empty() {
+            return Ok(None);
         }
+        let own = match own {
+            Some(own) => own.parts(),
+            None => vec![Self::from_config(entry, None)?],
+        };
+        let parts = [below, own, above].concat();
+        if !parts.iter().any(Self::opts_in) {
+            return Ok(None);
+        }
+        replay(&parts)
     }
 
     fn opts_in(&self) -> bool {
@@ -146,8 +168,9 @@ impl ProviderLayer {
         self.global &= overlay.global;
         self.unshared |= overlay.unshared;
         for (key, mut field) in overlay.fields {
+            let named = NAMED_TABLES.contains(&key.as_str()) && field.value.is_object();
             match self.fields.get_mut(&key) {
-                Some(base) if !base.entries.is_empty() && !field.entries.is_empty() => {
+                Some(base) if named && base.value.is_object() => {
                     if let (Value::Object(base_table), Value::Object(table)) =
                         (&mut base.value, field.value)
                     {

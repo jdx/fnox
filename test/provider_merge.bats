@@ -200,7 +200,10 @@ EOF
 	assert_fnox_success set TOKEN hello --provider age
 
 	EDITOR="sed -i.bak -e s/hello/changed/ -e s/^merge.*/merge=false/" assert_fnox_failure edit
-	assert_output --partial "missing field"
+	# The error wraps at a width that depends on the length of the paths in it
+	local flat
+	flat=$(printf '%s' "$output" | tr -s ' \n│' ' ')
+	[[ $flat == *"missing field"* ]] || fail "$output"
 }
 
 @test "edit keeps named identities that another file supplies" {
@@ -249,6 +252,120 @@ merge = true
 auth_command = ""
 EOF
 	cd project/sub
+
+	assert_fnox_success set TOKEN hello --provider age
+	assert_fnox_failure get TOKEN
+}
+
+# The user splits one entry between their global config and a file it imports
+write_global_import() {
+	cat >user/identity.toml <<EOF2
+[providers.vars]
+type = "plain"
+
+[providers.age]
+type = "age"
+merge = true
+identity = { provider = "vars", value = "$PRIVATE" }
+EOF2
+	cat >user/config.toml <<EOF2
+import = ["identity.toml"]
+
+[providers.age]
+type = "age"
+recipients = ["$PUBLIC"]
+EOF2
+	printf 'root = true\n\n[secrets]\n' >project/fnox.toml
+}
+
+@test "the global config combines with the files it imports" {
+	write_global_import
+	cd project
+
+	assert_fnox_success set TOKEN hello --provider age
+	assert_fnox_success get TOKEN
+	assert_output "hello"
+}
+
+@test "an explicitly loaded global config combines with the files it imports" {
+	write_global_import
+
+	assert_fnox_success -c "$FNOX_CONFIG_DIR/config.toml" set TOKEN hello --provider age
+	assert_fnox_success -c "$FNOX_CONFIG_DIR/config.toml" get TOKEN
+	assert_output "hello"
+
+	EDITOR="sed -i.bak s/hello/changed/" assert_fnox_success -c "$FNOX_CONFIG_DIR/config.toml" edit
+	assert_fnox_success -c "$FNOX_CONFIG_DIR/config.toml" get TOKEN
+	assert_output "changed"
+}
+
+@test "edit encrypts to the recipients of a local override" {
+	age-keygen -o project/sub/local.txt 2>/dev/null
+	age-keygen -o project/sub/unused.txt 2>/dev/null
+	write_project ""
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+recipients = ["$(age-keygen -y project/sub/unused.txt)"]
+
+[secrets]
+EOF
+	cat >project/sub/fnox.local.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+recipients = ["$(age-keygen -y project/sub/local.txt)"]
+key_file = "local.txt"
+EOF
+	cd project/sub
+	assert_fnox_success set TOKEN hello --provider age
+
+	EDITOR="sed -i.bak s/hello/changed/" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
+@test "an empty identities table keeps the identities of an earlier file" {
+	write_project 'identities = { first = "keys/personal.txt" }
+default_identity = "first"'
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+identities = {}
+EOF
+	cd project/sub
+
+	assert_fnox_success set TOKEN hello --provider age
+	assert_fnox_success get TOKEN
+	assert_output "hello"
+}
+
+@test "an identity read from a secret resolves against the file that names it" {
+	write_project 'identities = { first = { secret = "ID_PATH" } }
+default_identity = "first"
+[secrets]
+ID_PATH = { default = "keys/personal.txt" }'
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+identities = { second = "other.txt" }
+EOF
+	cd project/sub
+
+	assert_fnox_success set TOKEN hello --provider age
+	assert_fnox_success get TOKEN
+	assert_output "hello"
+}
+
+@test "every global declaration of an entry must opt in to share it" {
+	write_global_import
+	sed -i.bak 's/^recipients/merge = true\nrecipients/' user/config.toml
+	sed -i.bak "s/^merge.*/recipients = [\"$PUBLIC\"]/" user/identity.toml
+	printf 'root = true\n\n[providers.age]\ntype = "age"\nrecipients = ["%s"]\n' "$PUBLIC" >project/fnox.toml
+	cd project
 
 	assert_fnox_success set TOKEN hello --provider age
 	assert_fnox_failure get TOKEN

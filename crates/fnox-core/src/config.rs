@@ -1083,8 +1083,16 @@ impl Config {
     /// Imports are resolved relative to `dir` (the directory of the file this
     /// config came from) and are overridden by this config.
     pub fn with_imports(mut self, dir: &Path) -> Result<Self> {
+        // The global config's imports are the user's too, including one just
+        // added in `fnox edit` that the file on disk does not list yet
+        let global = self.provider_layers().any(|layer| layer.is_global());
         for import_path in &self.import.clone() {
-            let import_config = Self::load_import(import_path, dir)?;
+            let mut import_config = Self::load_import(import_path, dir)?;
+            if global {
+                import_config
+                    .provider_layers_mut()
+                    .for_each(ProviderLayer::mark_global);
+            }
             self = Self::merge_configs(import_config, self)?;
         }
         Ok(self)
@@ -1193,6 +1201,20 @@ impl Config {
         Ok(config)
     }
 
+    fn provider_layers(&self) -> impl Iterator<Item = &ProviderLayer> {
+        let profiles = self.profiles.values();
+        self.provider_layers
+            .values()
+            .chain(profiles.flat_map(|profile| profile.provider_layers.values()))
+    }
+
+    fn provider_layers_mut(&mut self) -> impl Iterator<Item = &mut ProviderLayer> {
+        let profiles = self.profiles.values_mut();
+        self.provider_layers
+            .values_mut()
+            .chain(profiles.flat_map(|profile| profile.provider_layers.values_mut()))
+    }
+
     /// Note which fields each provider entry in `path` declares
     pub fn record_provider_layers(&mut self, path: &Path, content: &str) -> Result<()> {
         if self.providers.is_empty() && self.profiles.values().all(|p| p.providers.is_empty()) {
@@ -1203,7 +1225,8 @@ impl Config {
         // Compare resolved paths, so importing it under another name is no
         // way around `merge` being the user's choice
         let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let global = resolve(path) == resolve(&Self::global_config_path());
+        // Known here, before any entry is combined with another
+        let global = Self::global_config_files().contains(&resolve(path));
         let tables = std::iter::once(&self.providers)
             .chain(self.profiles.values().map(|profile| &profile.providers));
         let raw_tables = std::iter::once(Some(&document)).chain(
@@ -1513,23 +1536,8 @@ impl Config {
                 "Loading global config from {}",
                 global_config_path.display()
             );
-            let mut config = Self::load(&global_config_path)?;
-
             let dir = global_config_path.parent().unwrap_or_else(|| Path::new(""));
-            for import_path in &config.import.clone() {
-                let import_config = Self::load_import(import_path, dir)?;
-                config = Self::merge_configs(import_config, config)?;
-            }
-
-            // The global config's imports are the user's too
-            let profiles = config.profiles.values_mut();
-            for layer in config
-                .provider_layers
-                .values_mut()
-                .chain(profiles.flat_map(|p| p.provider_layers.values_mut()))
-            {
-                layer.mark_global();
-            }
+            let config = Self::load(&global_config_path)?.with_imports(dir)?;
 
             Ok((config, true))
         } else {
@@ -2721,12 +2729,20 @@ impl Config {
             return HashSet::new();
         }
         let mut files = vec![global.clone()];
-        // A global config that fails to load has already failed the command
-        // that loaded it, so a read error here only drops its imports.
-        if let Ok(config) = Self::load(&global) {
+        // Only the imports are read, since loading a config calls this. A global
+        // config that cannot be read fails the command that loads it.
+        #[derive(serde::Deserialize)]
+        struct Imports {
+            #[serde(default)]
+            import: Vec<String>,
+        }
+        let imports = fs::read_to_string(&global)
+            .ok()
+            .and_then(|content| toml_edit::de::from_str::<Imports>(&content).ok());
+        if let Some(imports) = imports {
             let dir = global.parent().unwrap_or_else(|| Path::new(""));
             files.extend(
-                config
+                imports
                     .import
                     .iter()
                     .map(|import| crate::config_path::resolve_relative_to_dir(import, Some(dir))),
