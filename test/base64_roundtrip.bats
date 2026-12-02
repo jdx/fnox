@@ -179,3 +179,19 @@ EOF2
 	"$FNOX_BIN" get PAYLOAD --base64-decode >decoded.bin
 	cmp payload.bin decoded.bin
 }
+
+@test "fnox get keeps the newline for a plain value with control characters" {
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOF2
+
+	printf 'a\x1bb' | "$FNOX_BIN" set ESCAPED --provider plain
+	"$FNOX_BIN" get ESCAPED >out.txt
+	printf 'a\x1bb\n' >expected.txt
+	cmp expected.txt out.txt
+}

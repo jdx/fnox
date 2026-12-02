@@ -278,6 +278,9 @@ impl GetCommand {
         }
         match as_text(&value) {
             Some(text) => println!("{}", text),
+            // Without --base64-decode the value is a String already; print it as
+            // it always was, newline included, whatever control characters it holds
+            None if !self.base64_decode => println!("{}", String::from_utf8_lossy(&value)),
             None => {
                 let mut stdout = std::io::stdout().lock();
                 stdout.write_all(&value).and_then(|()| stdout.flush())?;
