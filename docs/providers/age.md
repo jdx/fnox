@@ -55,7 +55,7 @@ To move a provider to post-quantum keys:
 
 1. Everyone who decrypts, including CI, creates a post-quantum key and adds it to the [identity fnox decrypts with](#set-decryption-key), keeping the old one.
 
-   For an unencrypted age identity file, append the new key. Use the provider's `key_file` if it has one, or the default path shown here:
+   For an unencrypted age identity file, append the new key to the file fnox reads: the provider's `key_file`, otherwise the file set with `FNOX_AGE_KEY_FILE`, otherwise `age.txt` in the fnox configuration directory. Replace the default path shown here if yours differs:
 
    ```sh
    (echo; age-keygen -pq) >> ~/.config/fnox/age.txt
