@@ -30,13 +30,16 @@ The provider is `--provider`, else the secret's current provider, else `default_
 - **`-n --dry-run`** — Show what would be written without storing anything
 - **`-p --provider <PROVIDER>`** — Provider to store the value with (default: the secret's current provider, then `default_provider`)
 - **`--base64-encode`** — Base64-encode the value before storing it
+
+  Use this to store binary data, such as a keystore read with `--from-file` or piped on stdin. Without it, the value must be valid UTF-8.
+
 - **`--default <DEFAULT>`** — Fallback value to use when the secret cannot be resolved
 - **`--file <FILE>`** — Store a file under the path it belongs at, instead of a secret
 
   Reads the current content of PATH (or `--from-file`) and records it under `[files]` in the global config, keyed by PATH. A file is never an environment variable; `fnox files write` puts it back at PATH.
 
 - **`--force`** — Replace an existing secret when generating
-- **`--from-file <FROM_FILE>`** — Read the value from a UTF-8 file, verbatim
+- **`--from-file <FROM_FILE>`** — Read the value from a file, verbatim (UTF-8 text, or any bytes with `--base64-encode`)
 - **`--generate`** — Generate a random value instead of reading one
 
   Uses the OS random number generator. The value is stored through the normal provider path and is not printed unless you pass `--show`. Refuses to replace an existing secret unless you pass `--force`.

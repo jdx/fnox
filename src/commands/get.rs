@@ -5,6 +5,7 @@ use crate::suggest::{find_similar, format_suggestions};
 use crate::temp_file_secrets::create_persistent_secret_file;
 use crate::{commands::Cli, config::Config};
 use indexmap::IndexMap;
+use std::io::Write;
 
 /// Print the resolved value of one secret
 ///
@@ -34,6 +35,9 @@ pub struct GetCommand {
     pub key: Option<String>,
 
     /// Decode a base64-encoded value before printing it
+    ///
+    /// A value that decodes to binary data, such as a keystore stored with
+    /// `fnox set --base64-encode`, is written as raw bytes with no trailing newline.
     #[usage(long)]
     pub base64_decode: bool,
 
@@ -83,17 +87,9 @@ impl GetCommand {
         if let Some((value, profile_secrets)) =
             self.resolve_from_lease(cli, &config, &profile).await?
         {
-            let value = self.maybe_base64_decode(value)?;
             // Respect as_file from the profile secret config when present
-            if let Some(sc) = profile_secrets.get(self.key())
-                && sc.as_file
-            {
-                let file_path = create_persistent_secret_file("fnox-", self.key(), &value)?;
-                println!("{}", file_path);
-                return Ok(());
-            }
-            println!("{}", value);
-            return Ok(());
+            let as_file = profile_secrets.get(self.key()).is_some_and(|sc| sc.as_file);
+            return self.print_value(value, as_file);
         }
 
         // Get the profile secrets
@@ -259,18 +255,7 @@ impl GetCommand {
             }
         }
         match resolved {
-            Ok(Some(value)) => {
-                let value = self.maybe_base64_decode(value)?;
-
-                // Check if this secret should be written to a file
-                if secret_config.as_file {
-                    let file_path = create_persistent_secret_file("fnox-", self.key(), &value)?;
-                    println!("{}", file_path);
-                } else {
-                    println!("{}", value);
-                }
-                Ok(())
-            }
+            Ok(Some(value)) => self.print_value(value, secret_config.as_file),
             Ok(None) => {
                 // Secret not found but if_missing allows it
                 Ok(())
@@ -279,21 +264,40 @@ impl GetCommand {
         }
     }
 
-    fn maybe_base64_decode(&self, value: String) -> Result<String> {
-        if self.base64_decode {
-            let decoded_bytes = data_encoding::BASE64
-                .decode(value.as_bytes())
-                .map_err(|e| FnoxError::SecretDecodeFailed {
-                    details: format!("Failed to base64 decode secret: {}", e),
-                })?;
-            Ok(str::from_utf8(&decoded_bytes)
-                .map_err(|e| FnoxError::SecretDecodeFailed {
-                    details: format!("decoded secret is not valid UTF-8: {}", e),
-                })?
-                .to_string())
-        } else {
-            Ok(value)
+    /// Print the secret, or for an `as_file` secret the path of a file holding it.
+    ///
+    /// With `--base64-decode`, a value that decodes to text prints as before, with a
+    /// trailing newline. One that decodes to binary data is written to stdout byte for
+    /// byte with nothing added, so `fnox get KEY --base64-decode > file` recreates it.
+    fn print_value(&self, value: String, as_file: bool) -> Result<()> {
+        let value = self.maybe_base64_decode(value)?;
+        if as_file {
+            let file_path = create_persistent_secret_file("fnox-", self.key(), &value)?;
+            println!("{}", file_path);
+            return Ok(());
         }
+        match as_text(&value) {
+            Some(text) => println!("{}", text),
+            // Without --base64-decode the value is a String already; print it as
+            // it always was, newline included, whatever control characters it holds
+            None if !self.base64_decode => println!("{}", String::from_utf8_lossy(&value)),
+            None => {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&value).and_then(|()| stdout.flush())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn maybe_base64_decode(&self, value: String) -> Result<Vec<u8>> {
+        if !self.base64_decode {
+            return Ok(value.into_bytes());
+        }
+        data_encoding::BASE64
+            .decode(value.as_bytes())
+            .map_err(|e| FnoxError::SecretDecodeFailed {
+                details: format!("Failed to base64 decode secret: {}", e),
+            })
     }
 
     /// Check if the requested key is produced by a lease backend.
@@ -470,4 +474,18 @@ fn extract_key_from_creds(
             key: key.to_string(),
         }),
     }
+}
+
+/// The value as text, or `None` when it is binary data.
+///
+/// Binary data is anything that is not UTF-8 or holds a control character other
+/// than tab, newline or carriage return, so a payload such as `00 01 0a` that
+/// happens to be valid UTF-8 is still kept byte for byte: `fnox set --base64-encode`
+/// does not trim it, and `fnox get --base64-decode` adds no newline to it.
+pub(crate) fn as_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let binary = text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
+    (!binary).then_some(text)
 }

@@ -60,8 +60,13 @@ pub fn create_ephemeral_secret_file(key: &str, value: &str) -> Result<NamedTempF
 /// Create a persistent temporary file with the secret value and restricted permissions.
 ///
 /// The `prefix` is used to distinguish caller contexts (e.g., `\"fnox-\"`, `\"fnox-export-\"`,
-/// `\"fnox-hook-\"`). Returns the file path as a `String`.
-pub fn create_persistent_secret_file(prefix: &str, key: &str, value: &str) -> Result<String> {
+/// `\"fnox-hook-\"`). Returns the file path as a `String`. The value is written as bytes,
+/// so a secret decoded from base64 keeps binary content intact.
+pub fn create_persistent_secret_file(
+    prefix: &str,
+    key: &str,
+    value: impl AsRef<[u8]>,
+) -> Result<String> {
     // Create a unique filename in the system temp directory
     let temp_dir = env::temp_dir();
     let timestamp = SystemTime::now()
@@ -104,7 +109,7 @@ pub fn create_persistent_secret_file(prefix: &str, key: &str, value: &str) -> Re
         })?;
     }
 
-    file.write_all(value.as_bytes()).map_err(|e| {
+    file.write_all(value.as_ref()).map_err(|e| {
         FnoxError::Config(format!(
             "Failed to write secret '{}' to persistent file: {}",
             key, e

@@ -21,6 +21,9 @@ When the secret cannot be resolved, `if_missing` decides the outcome: with `warn
 ## Flags
 
 - **`--base64-decode`** — Decode a base64-encoded value before printing it
+
+  A value that decodes to binary data, such as a keystore stored with `fnox set --base64-encode`, is written as raw bytes with no trailing newline.
+
 - **`--file <FILE>`** — Print the file stored for this path, verbatim, instead of a secret
 
   Looks PATH up in the files of the active profiles (see `fnox files`).
