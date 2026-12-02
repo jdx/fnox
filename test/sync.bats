@@ -289,7 +289,7 @@ EOF
 	assert_fnox_success set NEW new -p age -c scratch.toml
 	local ciphertext
 	ciphertext=$(grep '^NEW' scratch.toml | grep -o 'value = "[^"]*"' | head -1 | cut -d'"' -f2)
-	sed -i.bak "s|provider = \"source\", value = \"old\"|provider = \"age\", value = \"$ciphertext\"|" fnox.local.toml
+	replace_in_file fnox.local.toml 'provider = "source", value = "old"' "provider = \"age\", value = \"$ciphertext\""
 
 	assert_fnox_success sync -p age --local-file --force
 	assert_fnox_success get PERSONAL
@@ -388,8 +388,8 @@ EOF
 	local next_ciphertext
 	next_ciphertext=$(printf '%s' 'second' | age -r "$next_source_public_key" | base64 | tr -d '\n')
 	sed -i.bak 's|value = "source-key.txt"|value = "next-source-key.txt"|' fnox.toml
-	sed -i.bak "s|recipients = \[\"$source_public_key\"\]|recipients = [\"$next_source_public_key\"]|" fnox.toml
-	sed -i.bak "s|value = \"$first_ciphertext\"|value = \"$next_ciphertext\"|" fnox.toml
+	replace_in_file fnox.toml "recipients = [\"$source_public_key\"]" "recipients = [\"$next_source_public_key\"]"
+	replace_in_file fnox.toml "value = \"$first_ciphertext\"" "value = \"$next_ciphertext\""
 
 	assert_fnox_success sync -p cache-age --local-file --force
 	assert_fnox_success get MY_SECRET
