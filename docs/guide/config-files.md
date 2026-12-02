@@ -67,8 +67,43 @@ To stop the upward search at a directory, set `root = true` in its `fnox.toml`. 
 ## Merging rules
 
 - **Secrets** merge by name. A closer file's definition of `DATABASE_URL` replaces the whole definition from a parent.
-- **Providers** merge by name, and each provider is replaced as a unit. A `[providers.age]` in `fnox.local.toml` does not add fields to the committed `[providers.age]`; it replaces it. Give personal providers a distinct name such as `sync-age`.
+- **Providers** merge by name, and each provider is replaced as a unit. A `[providers.age]` in `fnox.local.toml` replaces the committed `[providers.age]` unless [`merge = true`](#merge-providers) combines the two. Give unrelated personal providers a distinct name such as `sync-age`.
 - **Top-level settings** such as `default_provider` and `if_missing` take the closest value.
+
+## Combine provider fields {#merge-providers}
+
+Set `merge = true` on a provider entry to combine it with entries of the same name in other files, field by field. For example, a project can commit the age recipients while each developer keeps their own identity in the global config:
+
+```toml
+# fnox.toml, committed
+[providers.age]
+type = "age"
+recipients = ["age1...", "ssh-ed25519 AAAA..."]
+```
+
+```toml
+# ~/.config/fnox/config.toml
+[providers.op]
+type = "1password"
+
+[providers.age]
+type = "age"
+merge = true
+identity = { provider = "op", value = "op://Private/My Age Key/password" }
+```
+
+fnox then encrypts to the project's recipients and decrypts with the developer's identity.
+
+- The later file wins for each field it sets. Arrays and the `recipients` table are replaced; the `identities` and `options` tables are combined by name.
+- Either entry can set `merge = true`, with one exception: fields of a global config entry are shared only if the global entry sets it. A project cannot opt in to your credentials. If the global side declares a provider more than once, such as in an imported file or a global profile, every one of those entries must set `merge = true` for a project to combine with them.
+- `merge = false` replaces earlier entries, as do entries of a different `type`. Later entries combine with the replacement, not with what it replaced.
+- Each entry still needs `type` and that type's required fields. An age entry with `merge = true` may omit `recipients`.
+- The same rules apply between a top-level provider and a profile's entry of that name.
+- Relative paths still resolve against the file that declares them.
+
+::: warning
+A global entry with `merge = true` combines with the entry of that name in any project, and the project's fields win. Before adding it to an entry that holds a credential, such as a Vault `token`, consider that a project could set the `address` it is sent to.
+:::
 
 ## Local overrides {#local-overrides}
 

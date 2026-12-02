@@ -2158,6 +2158,14 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
     for path in config.provider_sources.values() {
         paths.insert(path.clone());
     }
+    for layer in config.provider_layers.values().chain(
+        config
+            .profiles
+            .values()
+            .flat_map(|p| p.provider_layers.values()),
+    ) {
+        paths.extend(layer.sources().cloned());
+    }
     for path in config.secret_sources.values() {
         paths.insert(path.clone());
     }
@@ -2947,6 +2955,7 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             format: crate::providers::OptionStringOrSecretRef::none(),
             auth_command: None,
             daemon_cache,
+            merge: None,
             cache_ttl: None,
             max_cache_ttl: None,
         }

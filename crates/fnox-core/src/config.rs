@@ -6,6 +6,7 @@ use crate::spanned::SpannedValue;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::IsTerminal;
@@ -85,6 +86,78 @@ pub fn uses_config_discovery(path: &Path) -> bool {
         && all_config_filenames(&[])
             .iter()
             .any(|f| path == Path::new(f))
+}
+
+thread_local! {
+    static REPLACEMENT: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+}
+
+/// While this lives, loading on this thread reads `content` in place of the
+/// file at `path`
+struct Replacement;
+
+impl Replacement {
+    fn new(path: &Path, content: String) -> Self {
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        REPLACEMENT.set(Some((path, content)));
+        Self
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        REPLACEMENT.set(None);
+    }
+}
+
+fn read_config_file(path: &Path) -> std::io::Result<String> {
+    let replaced = REPLACEMENT.with_borrow(|replacement| {
+        let (replaced, content) = replacement.as_ref()?;
+        (fs::canonicalize(path).ok()? == *replaced).then(|| content.clone())
+    });
+    match replaced {
+        Some(content) => Ok(content),
+        None => fs::read_to_string(path),
+    }
+}
+
+/// The parts of a config file that decide which providers loading it gives.
+/// Secrets are left out: in `fnox edit` they still hold plaintext
+fn provider_settings(content: &str) -> Result<String> {
+    let mut document = content
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| FnoxError::Config(format!("Invalid TOML after edit: {e}")))?;
+    document.retain(|key, _| {
+        matches!(
+            key,
+            "root" | "import" | "providers" | "default_provider" | "profiles"
+        )
+    });
+    if let Some(profiles) = document
+        .get_mut("profiles")
+        .and_then(|item| item.as_table_like_mut())
+    {
+        for (_, profile) in profiles.iter_mut() {
+            // Keep declaring a profile that only has the parts removed here
+            if let Some(table) = profile.as_table_mut() {
+                table.set_implicit(false);
+            }
+            let Some(profile) = profile.as_table_like_mut() else {
+                continue;
+            };
+            let others: Vec<String> = profile
+                .iter()
+                .map(|(key, _)| key.to_string())
+                .filter(|key| {
+                    !matches!(key.as_str(), "inherits" | "providers" | "default_provider")
+                })
+                .collect();
+            for key in others {
+                profile.remove(&key);
+            }
+        }
+    }
+    Ok(document.to_string())
 }
 
 /// Returns the local override filename for a supported config basename.
@@ -219,6 +292,8 @@ pub fn profile_name_from_file(path: &Path) -> Option<String> {
         .then(|| profile.to_string())
 }
 
+use crate::provider_layers::{ProviderLayer, Providers};
+
 // Re-export ProviderConfig from providers module
 pub use crate::providers::ProviderConfig;
 
@@ -311,6 +386,10 @@ pub struct Config {
     /// Track which config file each provider came from (not serialized)
     #[serde(skip)]
     pub provider_sources: HashMap<String, PathBuf>,
+
+    /// What each provider's files declared, for `merge` (not serialized)
+    #[serde(skip)]
+    pub provider_layers: HashMap<String, ProviderLayer>,
 
     /// Track which config file each secret came from (not serialized)
     #[serde(skip)]
@@ -504,6 +583,10 @@ pub struct ProfileConfig {
     /// Track which config file each provider came from (not serialized)
     #[serde(skip)]
     pub provider_sources: HashMap<String, PathBuf>,
+
+    /// What each provider's files declared, for `merge` (not serialized)
+    #[serde(skip)]
+    pub provider_layers: HashMap<String, ProviderLayer>,
 
     /// Track which config file each secret came from (not serialized)
     #[serde(skip)]
@@ -1073,56 +1156,63 @@ impl Config {
     /// Imports are resolved relative to `dir` (the directory of the file this
     /// config came from) and are overridden by this config.
     pub fn with_imports(mut self, dir: &Path) -> Result<Self> {
+        // The global config's imports are the user's too, including one just
+        // added in `fnox edit` that the file on disk does not list yet
+        let global = self.provider_layers().any(|layer| layer.is_global());
         for import_path in &self.import.clone() {
-            let import_config = Self::load_import(import_path, dir)?;
+            let mut import_config = Self::load_import(import_path, dir)?;
+            if global {
+                import_config
+                    .provider_layers_mut()
+                    .for_each(ProviderLayer::mark_global);
+            }
             self = Self::merge_configs(import_config, self)?;
         }
         Ok(self)
     }
 
-    /// Copy providers and default providers that come from config files outside
-    /// `own_files` (global, parent and local override layers) out of `loaded`.
-    ///
-    /// Anything sourced from `own_files` is skipped, so a provider, default or
-    /// import the user removed from the edited file stays removed.
-    pub fn inherit_outer_layers(&mut self, loaded: &Config, own_files: &[PathBuf]) {
-        let own: Vec<PathBuf> = own_files
-            .iter()
-            .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-            .collect();
-        let is_outer = |source: Option<&PathBuf>| {
-            source.is_some_and(|s| {
-                let s = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
-                !own.contains(&s)
-            })
+    /// Give this config, parsed from `content` as edited for the file at
+    /// `path`, the providers that loading it would give once saved: those only
+    /// other files declare, and those combined with other files' entries. An
+    /// entry that another file would replace stays as this config has it.
+    pub fn adopt_saved_providers(&mut self, path: &Path, content: &str) -> Result<()> {
+        let saved = {
+            let _replacement = Replacement::new(path, provider_settings(content)?);
+            Self::load_smart(path)?
         };
-
-        for (name, provider) in &loaded.providers {
-            if !self.providers.contains_key(name) && is_outer(loaded.provider_sources.get(name)) {
-                self.providers.insert(name.clone(), provider.clone());
-            }
+        Providers {
+            entries: &mut self.providers,
+            sources: &mut self.provider_sources,
+            layers: &mut self.provider_layers,
         }
-        if self.default_provider.is_none() && is_outer(loaded.default_provider_source.as_ref()) {
-            self.default_provider = loaded.default_provider.clone();
+        .adopt(
+            saved.providers,
+            saved.provider_sources,
+            saved.provider_layers,
+        );
+        if self.default_provider.is_none() {
+            self.default_provider = saved.default_provider;
         }
 
-        // Profile settings override top-level ones when read, so they are inherited
+        // Profile settings override top-level ones when read, so they are adopted
         // independently of whatever the edited file defines at top level.
-        for (profile_name, loaded_profile) in &loaded.profiles {
-            let profile = self.profiles.entry(profile_name.clone()).or_default();
-            for (name, provider) in &loaded_profile.providers {
-                if !profile.providers.contains_key(name)
-                    && is_outer(loaded_profile.provider_sources.get(name))
-                {
-                    profile.providers.insert(name.clone(), provider.clone());
-                }
+        for (name, saved) in saved.profiles {
+            let profile = self.profiles.entry(name).or_default();
+            Providers {
+                entries: &mut profile.providers,
+                sources: &mut profile.provider_sources,
+                layers: &mut profile.provider_layers,
             }
-            if profile.default_provider.is_none()
-                && is_outer(loaded_profile.default_provider_source.as_ref())
-            {
-                profile.default_provider = loaded_profile.default_provider.clone();
+            .adopt(
+                saved.providers,
+                saved.provider_sources,
+                saved.provider_layers,
+            );
+            if profile.default_provider.is_none() {
+                profile.default_provider = saved.default_provider;
             }
         }
+        Ok(())
     }
 
     /// Load configuration from a file
@@ -1130,7 +1220,7 @@ impl Config {
         use miette::{NamedSource, SourceSpan};
 
         let path = path.as_ref();
-        let content = fs::read_to_string(path).map_err(|source| FnoxError::ConfigReadFailed {
+        let content = read_config_file(path).map_err(|source| FnoxError::ConfigReadFailed {
             path: path.to_path_buf(),
             source,
         })?;
@@ -1145,7 +1235,7 @@ impl Config {
                     message: e.message().to_string(),
                     src: Arc::new(NamedSource::new(
                         path.display().to_string(),
-                        Arc::new(content),
+                        Arc::new(content.clone()),
                     )),
                     span: SourceSpan::new(span.start.into(), span.end - span.start),
                 }
@@ -1157,9 +1247,10 @@ impl Config {
 
         config.check_files_location(path)?;
         config.validate_files()?;
+        config.record_provider_layers(path, &content)?;
 
         if let Some(profile) = profile_name_from_file(path) {
-            config.scope_to_profile(profile);
+            config.scope_to_profile(profile)?;
         }
 
         // Set source paths for all secrets and providers
@@ -1169,29 +1260,95 @@ impl Config {
         Ok(config)
     }
 
+    fn provider_layers(&self) -> impl Iterator<Item = &ProviderLayer> {
+        let profiles = self.profiles.values();
+        self.provider_layers
+            .values()
+            .chain(profiles.flat_map(|profile| profile.provider_layers.values()))
+    }
+
+    fn provider_layers_mut(&mut self) -> impl Iterator<Item = &mut ProviderLayer> {
+        let profiles = self.profiles.values_mut();
+        self.provider_layers
+            .values_mut()
+            .chain(profiles.flat_map(|profile| profile.provider_layers.values_mut()))
+    }
+
+    /// Note which fields each provider entry in `path` declares
+    pub fn record_provider_layers(&mut self, path: &Path, content: &str) -> Result<()> {
+        if self.providers.is_empty() && self.profiles.values().all(|p| p.providers.is_empty()) {
+            return Ok(());
+        }
+        let document: serde_json::Value = toml_edit::de::from_str(content)
+            .map_err(|source| FnoxError::ConfigParseError { source })?;
+        // Compare resolved paths, so importing it under another name is no
+        // way around `merge` being the user's choice
+        let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        // Known here, before any entry is combined with another
+        let global = Self::global_config_files().contains(&resolve(path));
+        let tables = std::iter::once(&self.providers)
+            .chain(self.profiles.values().map(|profile| &profile.providers));
+        let raw_tables = std::iter::once(Some(&document)).chain(
+            self.profiles
+                .keys()
+                .map(|name| document.get("profiles").and_then(|p| p.get(name))),
+        );
+        for (providers, raw) in tables.zip(raw_tables) {
+            for (name, provider) in providers {
+                let omits_recipients = provider.provider_type() == "age"
+                    && raw
+                        .and_then(|table| table.get("providers")?.get(name))
+                        .is_some_and(|entry| entry.get("recipients").is_none());
+                if omits_recipients && provider.merge() != Some(true) {
+                    return Err(FnoxError::Config(format!(
+                        "Provider '{name}' in {} is missing field `recipients`; \
+                         only an entry with `merge = true` may omit it",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        let layers = |table: Option<&serde_json::Value>| -> HashMap<String, ProviderLayer> {
+            table
+                .and_then(|table| table.get("providers"))
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, entry)| {
+                    let layer = ProviderLayer::declared(entry.as_object()?.clone(), path, global);
+                    Some((name.clone(), layer))
+                })
+                .collect()
+        };
+        self.provider_layers = layers(Some(&document));
+        for (name, profile) in &mut self.profiles {
+            profile.provider_layers = layers(document.get("profiles").and_then(|p| p.get(name)));
+        }
+        Ok(())
+    }
+
     /// Treat top-level provider, secret, lease, and default-provider entries
     /// from `fnox.<profile>.toml` as entries in that named profile. The file is
     /// loaded conditionally for the profile, so leaving these entries at the
     /// config root would give them base precedence and let inherited profile
     /// tables override the selected profile file.
-    fn scope_to_profile(&mut self, profile_name: String) {
+    fn scope_to_profile(&mut self, profile_name: String) -> Result<()> {
         self.loaded_file_profiles.insert(profile_name.clone());
-        self.scope_root_entries_to_profile(profile_name);
+        self.scope_root_entries_to_profile(profile_name)
     }
 
-    fn scope_root_entries_to_profile(&mut self, profile_name: String) {
+    fn scope_root_entries_to_profile(&mut self, profile_name: String) -> Result<()> {
         let profile = self.profiles.entry(profile_name).or_default();
         profile.leases.extend(std::mem::take(&mut self.leases));
         profile
             .lease_sources
             .extend(std::mem::take(&mut self.lease_sources));
-        profile
-            .providers
-            .extend(std::mem::take(&mut self.providers));
+        profile.overlay_providers(
+            std::mem::take(&mut self.providers),
+            std::mem::take(&mut self.provider_sources),
+            std::mem::take(&mut self.provider_layers),
+        )?;
         profile.targets.extend(std::mem::take(&mut self.targets));
-        profile
-            .provider_sources
-            .extend(std::mem::take(&mut self.provider_sources));
         profile.secrets.extend(std::mem::take(&mut self.secrets));
         profile.files.extend(std::mem::take(&mut self.files));
         profile
@@ -1201,6 +1358,7 @@ impl Config {
             profile.default_provider = self.default_provider.take();
             profile.default_provider_source = self.default_provider_source.take();
         }
+        Ok(())
     }
 
     // A root local cache is inherited by named profiles, but an explicit
@@ -1209,14 +1367,14 @@ impl Config {
         &mut self,
         profile_name: String,
         include_secrets: bool,
-    ) {
+    ) -> Result<()> {
         let overlay = self.profiles.shift_remove(&profile_name);
         // Files stay where the file declares them, so they can be saved back
         let root_files = std::mem::take(&mut self.files);
         let root_secrets = (!include_secrets).then(|| std::mem::take(&mut self.secrets));
         let root_secret_sources =
             (!include_secrets).then(|| std::mem::take(&mut self.secret_sources));
-        self.scope_root_entries_to_profile(profile_name.clone());
+        self.scope_root_entries_to_profile(profile_name.clone())?;
         self.files = root_files;
         if let Some(root_secrets) = root_secrets {
             self.secrets = root_secrets;
@@ -1232,8 +1390,11 @@ impl Config {
             }
             profile.leases.extend(overlay.leases);
             profile.lease_sources.extend(overlay.lease_sources);
-            profile.providers.extend(overlay.providers);
-            profile.provider_sources.extend(overlay.provider_sources);
+            profile.overlay_providers(
+                overlay.providers,
+                overlay.provider_sources,
+                overlay.provider_layers,
+            )?;
             profile.targets.extend(overlay.targets);
             profile.secrets.extend(overlay.secrets);
             profile.files.extend(overlay.files);
@@ -1243,6 +1404,7 @@ impl Config {
                 profile.default_provider_source = overlay.default_provider_source;
             }
         }
+        Ok(())
     }
 
     /// Load configuration with recursive directory search and merging
@@ -1365,7 +1527,7 @@ impl Config {
                         file_config.scope_root_entries_to_profile_as_base(
                             write_profile.to_string(),
                             !Settings::get().no_defaults,
-                        );
+                        )?;
                     }
                 }
                 config = Self::merge_configs(config, file_config)?;
@@ -1433,13 +1595,8 @@ impl Config {
                 "Loading global config from {}",
                 global_config_path.display()
             );
-            let mut config = Self::load(&global_config_path)?;
-
             let dir = global_config_path.parent().unwrap_or_else(|| Path::new(""));
-            for import_path in &config.import.clone() {
-                let import_config = Self::load_import(import_path, dir)?;
-                config = Self::merge_configs(import_config, config)?;
-            }
+            let config = Self::load(&global_config_path)?.with_imports(dir)?;
 
             Ok((config, true))
         } else {
@@ -1586,9 +1743,18 @@ impl Config {
             merged.lease_sources.insert(name, source);
         }
 
-        // Merge providers (overlay takes precedence)
+        // Merge providers (overlay takes precedence, or combines with `merge`)
+        let mut providers = Providers {
+            entries: &mut merged.providers,
+            sources: &mut merged.provider_sources,
+            layers: &mut merged.provider_layers,
+        };
+        let mut overlay_sources = overlay.provider_sources;
+        let mut overlay_layers = overlay.provider_layers;
         for (name, provider) in overlay.providers {
-            merged.providers.insert(name, provider);
+            let source = overlay_sources.remove(&name);
+            let layer = overlay_layers.remove(&name);
+            providers.overlay(name, provider, source, layer)?;
         }
 
         // Merge push targets (overlay takes precedence)
@@ -1599,11 +1765,6 @@ impl Config {
         // Merge plugin sources (overlay takes precedence)
         for (name, source) in overlay.plugins {
             merged.plugins.insert(name, source);
-        }
-
-        // Merge provider sources (overlay takes precedence)
-        for (name, source) in overlay.provider_sources {
-            merged.provider_sources.insert(name, source);
         }
 
         // Merge secrets (overlay takes precedence)
@@ -1640,16 +1801,13 @@ impl Config {
                         .lease_sources
                         .insert(lease_name.clone(), source.clone());
                 }
-                for (provider_name, provider) in profile.providers {
-                    existing_profile.providers.insert(provider_name, provider);
-                }
+                existing_profile.overlay_providers(
+                    profile.providers,
+                    profile.provider_sources,
+                    profile.provider_layers,
+                )?;
                 for (target_name, target) in profile.targets {
                     existing_profile.targets.insert(target_name, target);
-                }
-                for (provider_name, source) in &profile.provider_sources {
-                    existing_profile
-                        .provider_sources
-                        .insert(provider_name.clone(), source.clone());
                 }
                 for (secret_name, secret) in profile.secrets {
                     existing_profile.secrets.insert(secret_name, secret);
@@ -1695,6 +1853,7 @@ impl Config {
 
         // Convert secrets to inline tables
         Self::convert_secrets_to_inline(&mut doc)?;
+        clean_config.remove_unwritten_recipients(&mut doc);
 
         fs::write(path.as_ref(), doc.to_string()).map_err(|source| {
             FnoxError::ConfigWriteFailed {
@@ -1703,6 +1862,47 @@ impl Config {
             }
         })?;
         Ok(())
+    }
+
+    /// Keep `recipients` out of the age entries that left it to other files: an
+    /// empty list written there would replace theirs
+    fn remove_unwritten_recipients(&self, doc: &mut toml_edit::DocumentMut) {
+        let omitted = |providers: &IndexMap<String, ProviderConfig>,
+                       layers: &HashMap<String, ProviderLayer>| {
+            providers
+                .iter()
+                .filter(|(name, provider)| {
+                    provider.provider_type() == "age"
+                        && layers
+                            .get(*name)
+                            .is_some_and(|layer| layer.field_source("recipients").is_none())
+                })
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
+        let remove = |table: Option<&mut toml_edit::Item>, names: Vec<String>| {
+            let Some(providers) = table.and_then(|t| t.get_mut("providers")) else {
+                return;
+            };
+            for name in names {
+                if let Some(entry) = providers
+                    .get_mut(&name)
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                {
+                    entry.remove("recipients");
+                }
+            }
+        };
+        let names = omitted(&self.providers, &self.provider_layers);
+        remove(Some(doc.as_item_mut()), names);
+        for (profile_name, profile) in &self.profiles {
+            let names = omitted(&profile.providers, &profile.provider_layers);
+            remove(
+                doc.get_mut("profiles")
+                    .and_then(|p| p.get_mut(profile_name)),
+                names,
+            );
+        }
     }
 
     /// Convert all tables in [secrets] and [profiles.*.secrets] to inline tables
@@ -2181,6 +2381,7 @@ impl Config {
             proxy: None,
             audit: None,
             provider_sources: HashMap::new(),
+            provider_layers: HashMap::new(),
             secret_sources: HashMap::new(),
             lease_sources: HashMap::new(),
             default_provider_source: None,
@@ -2586,13 +2787,21 @@ impl Config {
         if !global.exists() {
             return HashSet::new();
         }
+        // Only the imports are read, since loading a config calls this. A file
+        // that cannot be read fails the command that loads it.
+        #[derive(serde::Deserialize)]
+        struct Imports {
+            #[serde(default)]
+            import: Vec<String>,
+        }
+        let imports = read_config_file(&global)
+            .ok()
+            .and_then(|content| toml_edit::de::from_str::<Imports>(&content).ok());
         let mut files = vec![global.clone()];
-        // A global config that fails to load has already failed the command
-        // that loaded it, so a read error here only drops its imports.
-        if let Ok(config) = Self::load(&global) {
+        if let Some(imports) = imports {
             let dir = global.parent().unwrap_or_else(|| Path::new(""));
             files.extend(
-                config
+                imports
                     .import
                     .iter()
                     .map(|import| crate::config_path::resolve_relative_to_dir(import, Some(dir))),
@@ -2609,16 +2818,46 @@ impl Config {
     /// Top-level providers form the base. Profile-specific providers are overlaid
     /// in order, with later profiles taking precedence.
     pub fn get_providers(&self, profiles: &[String]) -> Result<IndexMap<String, ProviderConfig>> {
+        Ok(self.layered_providers(profiles)?.0)
+    }
+
+    /// What is known about where the fields of the effective entry for `name`
+    /// came from
+    pub(crate) fn provider_layer(&self, profiles: &[String], name: &str) -> Option<ProviderLayer> {
+        self.layered_providers(profiles).ok()?.1.remove(name)
+    }
+
+    fn layered_providers(
+        &self,
+        profiles: &[String],
+    ) -> Result<(
+        IndexMap<String, ProviderConfig>,
+        HashMap<String, ProviderLayer>,
+    )> {
         let profiles = self.resolve_profiles(profiles)?;
-        let mut providers = self.providers.clone();
+        let mut entries = self.providers.clone();
+        let mut sources = self.provider_sources.clone();
+        let mut layers = self.provider_layers.clone();
+        let mut providers = Providers {
+            entries: &mut entries,
+            sources: &mut sources,
+            layers: &mut layers,
+        };
 
         for profile in profiles.iter().filter(|p| *p != "default") {
             if let Some(profile_config) = self.profiles.get(profile) {
-                providers.extend(profile_config.providers.clone());
+                for (name, provider) in &profile_config.providers {
+                    providers.overlay(
+                        name.clone(),
+                        provider.clone(),
+                        profile_config.provider_sources.get(name).cloned(),
+                        profile_config.provider_layers.get(name).cloned(),
+                    )?;
+                }
             }
         }
 
-        Ok(providers)
+        Ok((entries, layers))
     }
 
     /// Get the default provider for the active profile stack.
@@ -3455,6 +3694,26 @@ impl SecretConfig {
 }
 
 impl ProfileConfig {
+    /// Lay another table of providers over this profile's
+    fn overlay_providers(
+        &mut self,
+        entries: IndexMap<String, ProviderConfig>,
+        mut sources: HashMap<String, PathBuf>,
+        mut layers: HashMap<String, ProviderLayer>,
+    ) -> Result<()> {
+        let mut providers = Providers {
+            entries: &mut self.providers,
+            sources: &mut self.provider_sources,
+            layers: &mut self.provider_layers,
+        };
+        for (name, provider) in entries {
+            let source = sources.remove(&name);
+            let layer = layers.remove(&name);
+            providers.overlay(name, provider, source, layer)?;
+        }
+        Ok(())
+    }
+
     /// Create a new profile config
     pub fn new() -> Self {
         Self {
@@ -3466,6 +3725,7 @@ impl ProfileConfig {
             secrets: IndexMap::new(),
             files: IndexMap::new(),
             provider_sources: HashMap::new(),
+            provider_layers: HashMap::new(),
             secret_sources: HashMap::new(),
             lease_sources: HashMap::new(),
             default_provider_source: None,
@@ -3854,6 +4114,7 @@ root = true
                 format: crate::providers::OptionStringOrSecretRef::none(),
                 auth_command: None,
                 daemon_cache: None,
+                merge: None,
                 cache_ttl: None,
                 max_cache_ttl: None,
             },

@@ -23,6 +23,7 @@ pub mod lease;
 pub mod lease_backends;
 pub mod library;
 pub mod plugins;
+pub mod provider_layers;
 pub mod providers;
 pub mod push_targets;
 pub mod secret_file;
