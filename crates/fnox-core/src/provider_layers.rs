@@ -114,13 +114,15 @@ impl ProviderLayer {
 
     /// `entry`, as `own` declares it, combined with what files matching
     /// `is_outer` give this entry, or `None` if no file involved merges it.
-    /// Files matching `is_override` take precedence over `entry`
+    /// Files matching `is_override` take precedence over `entry`. What was
+    /// loaded from the file matching `is_edited` is out of date
     pub(crate) fn fill(
         &self,
         entry: &ProviderConfig,
         own: Option<&ProviderLayer>,
         is_outer: &dyn Fn(&PathBuf) -> bool,
         is_override: &dyn Fn(&PathBuf) -> bool,
+        is_edited: &dyn Fn(&PathBuf) -> bool,
     ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
         let outer = |part: &Self| part.field_source("type").is_some_and(is_outer);
         // Files that override the edited one, such as `fnox.local.toml`, still
@@ -138,8 +140,35 @@ impl ProviderLayer {
             Some(own) => own.parts(),
             None => vec![Self::from_config(entry, None)?],
         };
+        // An override may import the edited file, and then reads it as it is now
+        let edited = |part: &Self| part.field_source("type").is_some_and(is_edited);
+        let above: Vec<Self> = above
+            .into_iter()
+            .flat_map(|part| {
+                if edited(&part) {
+                    own.iter().filter(|own| edited(own)).cloned().collect()
+                } else {
+                    vec![part]
+                }
+            })
+            .collect();
         let parts = [below, own, above].concat();
         if !parts.iter().any(Self::opts_in) {
+            return Ok(None);
+        }
+        replay(&parts)
+    }
+
+    /// This entry as it would be without the files `keep` rejects, or `None`
+    /// if it takes nothing from them or only from them
+    pub(crate) fn retaining(
+        &self,
+        keep: &dyn Fn(&PathBuf) -> bool,
+    ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
+        let mut parts = self.parts();
+        let count = parts.len();
+        parts.retain(|part| part.field_source("type").is_none_or(keep));
+        if parts.len() == count {
             return Ok(None);
         }
         replay(&parts)
@@ -323,6 +352,11 @@ fn replay(parts: &[ProviderLayer]) -> Result<Option<(ProviderConfig, ProviderLay
             None => None,
         };
         result = Some(combined.unwrap_or_else(|| (config, part.clone())));
+    }
+    if let Some((_, layer)) = &mut result
+        && parts.len() > 1
+    {
+        layer.history = parts.to_vec();
     }
     Ok(result)
 }

@@ -1099,7 +1099,8 @@ impl Config {
     }
 
     /// Copy providers and default providers that come from config files outside
-    /// `own_files` (global, parent and local override layers) out of `loaded`.
+    /// `own_files` (the edited file, then its imports) out of `loaded`: those
+    /// of the global, parent and local override layers.
     ///
     /// Anything sourced from `own_files` is skipped, so a provider, default or
     /// import the user removed from the edited file stays removed. Merged
@@ -1117,24 +1118,32 @@ impl Config {
         let is_override = |source: &PathBuf| {
             overriding.contains(&fs::canonicalize(source).unwrap_or_else(|_| source.clone()))
         };
+        let is_edited = |source: &PathBuf| {
+            own.first() == Some(&fs::canonicalize(source).unwrap_or_else(|_| source.clone()))
+        };
         let is_outer = |source: Option<&PathBuf>| {
             source.is_some_and(|s| {
                 let s = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
                 !own.contains(&s)
             })
         };
+        let layers = EditLayers {
+            is_outer: &|source| is_outer(Some(source)),
+            is_override: &is_override,
+            is_edited: &is_edited,
+        };
 
-        for (name, provider) in &loaded.providers {
-            if !self.providers.contains_key(name) && is_outer(loaded.provider_sources.get(name)) {
-                self.providers.insert(name.clone(), provider.clone());
-            }
-        }
-        fill_merged_providers(
-            &mut self.providers,
-            &mut self.provider_layers,
-            &loaded.provider_layers,
-            &|source| is_outer(Some(source)),
-            &is_override,
+        layers.apply(
+            Providers {
+                entries: &mut self.providers,
+                sources: &mut self.provider_sources,
+                layers: &mut self.provider_layers,
+            },
+            (
+                &loaded.providers,
+                &loaded.provider_sources,
+                &loaded.provider_layers,
+            ),
         )?;
         if self.default_provider.is_none() && is_outer(loaded.default_provider_source.as_ref()) {
             self.default_provider = loaded.default_provider.clone();
@@ -1144,19 +1153,17 @@ impl Config {
         // independently of whatever the edited file defines at top level.
         for (profile_name, loaded_profile) in &loaded.profiles {
             let profile = self.profiles.entry(profile_name.clone()).or_default();
-            for (name, provider) in &loaded_profile.providers {
-                if !profile.providers.contains_key(name)
-                    && is_outer(loaded_profile.provider_sources.get(name))
-                {
-                    profile.providers.insert(name.clone(), provider.clone());
-                }
-            }
-            fill_merged_providers(
-                &mut profile.providers,
-                &mut profile.provider_layers,
-                &loaded_profile.provider_layers,
-                &|source| is_outer(Some(source)),
-                &is_override,
+            layers.apply(
+                Providers {
+                    entries: &mut profile.providers,
+                    sources: &mut profile.provider_sources,
+                    layers: &mut profile.provider_layers,
+                },
+                (
+                    &loaded_profile.providers,
+                    &loaded_profile.provider_sources,
+                    &loaded_profile.provider_layers,
+                ),
             )?;
             if profile.default_provider.is_none()
                 && is_outer(loaded_profile.default_provider_source.as_ref())
@@ -3668,24 +3675,67 @@ impl SecretConfig {
     }
 }
 
-/// Give each edited entry the fields that other files contribute to it
-fn fill_merged_providers(
-    edited: &mut IndexMap<String, ProviderConfig>,
-    edited_layers: &mut HashMap<String, ProviderLayer>,
-    loaded: &HashMap<String, ProviderLayer>,
-    is_outer: &dyn Fn(&PathBuf) -> bool,
-    is_override: &dyn Fn(&PathBuf) -> bool,
-) -> Result<()> {
-    for (name, entry) in edited {
-        if let Some(layer) = loaded.get(name)
-            && let Some((filled, filled_layer)) =
-                layer.fill(entry, edited_layers.get(name), is_outer, is_override)?
-        {
-            *entry = filled;
-            edited_layers.insert(name.clone(), filled_layer);
+type LoadedProviders<'a> = (
+    &'a IndexMap<String, ProviderConfig>,
+    &'a HashMap<String, PathBuf>,
+    &'a HashMap<String, ProviderLayer>,
+);
+
+/// How the files that were loaded relate to the one being edited
+struct EditLayers<'a> {
+    is_outer: &'a dyn Fn(&PathBuf) -> bool,
+    is_override: &'a dyn Fn(&PathBuf) -> bool,
+    is_edited: &'a dyn Fn(&PathBuf) -> bool,
+}
+
+impl EditLayers<'_> {
+    /// Give each edited entry the fields that other files contribute to it,
+    /// then add the entries that only other files declare
+    fn apply(&self, edited: Providers<'_>, loaded: LoadedProviders<'_>) -> Result<()> {
+        let (entries, sources, layers) = loaded;
+        for (name, entry) in edited.entries.iter_mut() {
+            if let Some(layer) = layers.get(name)
+                && let Some((filled, filled_layer)) = layer.fill(
+                    entry,
+                    edited.layers.get(name),
+                    self.is_outer,
+                    self.is_override,
+                    self.is_edited,
+                )?
+            {
+                *entry = filled;
+                edited.layers.insert(name.clone(), filled_layer);
+            }
         }
+        // What is known about where an inherited entry came from goes with it,
+        // so that it combines with other entries as it does when loaded
+        let current = |source: &PathBuf| {
+            (self.is_outer)(source) || ((self.is_override)(source) && !(self.is_edited)(source))
+        };
+        for (name, entry) in entries {
+            let Some(source) = sources.get(name).filter(|source| (self.is_outer)(source)) else {
+                continue;
+            };
+            if edited.entries.contains_key(name) {
+                continue;
+            }
+            let mut entry = entry.clone();
+            let mut layer = layers.get(name).cloned();
+            // The loaded entry may still hold fields the user has just removed
+            if let Some(loaded) = &layer
+                && let Some((rebuilt, rebuilt_layer)) = loaded.retaining(&current)?
+            {
+                entry = rebuilt;
+                layer = Some(rebuilt_layer);
+            }
+            edited.entries.insert(name.clone(), entry);
+            edited.sources.insert(name.clone(), source.clone());
+            if let Some(layer) = layer {
+                edited.layers.insert(name.clone(), layer);
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl ProfileConfig {

@@ -395,6 +395,92 @@ EOF
 	assert_output "changed"
 }
 
+@test "edit does not reuse its old entry when a local override imports the edited file" {
+	age-keygen -o project/added.txt 2>/dev/null
+	write_project 'merge = true
+key_file = "added.txt"'
+	cat >project/sub/fnox.toml <<EOF
+[providers.vars]
+type = "plain"
+
+[providers.age]
+type = "age"
+merge = true
+recipients = ["$PUBLIC"]
+
+[secrets]
+TOKEN = { provider = "vars", value = "hello" }
+EOF
+	echo 'import = ["fnox.toml"]' >project/sub/fnox.local.toml
+	cd project/sub
+	cat >change.sh <<EOF
+#!/bin/sh
+sed -i.bak -e '/^TOKEN/s/"vars"/"age"/' -e 's/hello/changed/' -e 's/$PUBLIC/$(age-keygen -y ../added.txt)/' "\$1"
+EOF
+	chmod +x change.sh
+
+	EDITOR="$PWD/change.sh" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
+@test "edit drops the fields of a removed entry from what a local override keeps" {
+	age-keygen -o project/sub/unused.txt 2>/dev/null
+	write_project "key_file = \"$PWD/project/keys/personal.txt\""
+	cat >project/sub/fnox.toml <<EOF
+[providers.vars]
+type = "plain"
+
+[providers.age]
+type = "age"
+merge = true
+recipients = ["$(age-keygen -y project/sub/unused.txt)"]
+
+[secrets]
+TOKEN = { provider = "vars", value = "hello" }
+EOF
+	cat >project/sub/fnox.local.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+EOF
+	cd project/sub
+	cat >remove.sh <<EOF
+#!/bin/sh
+sed -i.bak -e '/^\[providers.age\]/,/^recipients/d' -e '/^TOKEN/s/"vars"/"age"/' -e 's/hello/changed/' "\$1"
+EOF
+	chmod +x remove.sh
+
+	EDITOR="$PWD/remove.sh" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
+@test "edit keeps an inherited global entry's fields out of a profile entry" {
+	write_global "recipients = [\"$PUBLIC\"]"
+	cat >project/fnox.toml <<EOF
+root = true
+
+[providers.plain]
+type = "plain"
+
+[profiles.dev.providers.age]
+type = "age"
+merge = true
+
+[profiles.dev.secrets]
+TOKEN = { provider = "plain", value = "hello" }
+EOF
+	cd project
+	cat >change.sh <<EOF
+#!/bin/sh
+sed -i.bak -e '/^TOKEN/s/"plain"/"age"/' -e 's/hello/changed/' "\$1"
+EOF
+	chmod +x change.sh
+
+	EDITOR="$PWD/change.sh" assert_fnox_failure edit
+}
+
 @test "an empty identities table keeps the identities of an earlier file" {
 	write_project 'identities = { first = "keys/personal.txt" }
 default_identity = "first"'
