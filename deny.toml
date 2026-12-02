@@ -11,10 +11,6 @@ ignore = [
   # cargo-deny 0.22 reports unmaintained crates only when the workspace depends on
   # them directly, so chrono is the only one that needs an ignore.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained - all versions affected, no safe upgrade available" },
-  # Pinned by dependencies fnox cannot move on its own; revisit when they bump.
-  { id = "RUSTSEC-2023-0071", reason = "rsa Marvin attack - transitive via age; no patched rsa is available for the 0.9 line age uses" },
-  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 constant-time advisory - transitive via p256 0.13 (age, aws-config credentials-login); the patched 0.7.6 is not semver-compatible with the 0.5 it pins" },
-  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug - transitive via age and x25519-dalek, which require ^4 and have no patched 4.x; 4.1.3 only selects AVX-512 when built on nightly, and fnox builds on stable" },
 ]
 
 [sources]

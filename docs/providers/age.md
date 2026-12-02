@@ -23,7 +23,7 @@ age-keygen -o ~/.config/fnox/age.txt
 age-keygen -y ~/.config/fnox/age.txt
 ```
 
-Add the recipient (it starts with `age1`) to `fnox.toml`:
+Add the recipient (it starts with `age1`) to `fnox.toml`. age 1.4 and later generate [post-quantum keys](#post-quantum-keys) by default, so the recipient starts with `age1pq1` and is about 2,000 characters long:
 
 ```toml
 [providers.age]
@@ -40,6 +40,45 @@ fnox exec -- npm start
 ```
 
 `recipients` takes public keys only. Never paste a private key (`AGE-SECRET-KEY-...`) into it.
+
+## Post-quantum keys
+
+fnox supports age's hybrid ML-KEM-768 + X25519 keys: recipients that start with `age1pq1` and identities that start with `AGE-SECRET-KEY-PQ-1`. They need no plugin. `age-keygen` creates them by default from age 1.4; on age 1.3, pass `-pq`.
+
+age does not allow post-quantum recipients to share a ciphertext with classic `age1...` X25519 or SSH recipients. If a provider's `recipients` include either, every key you add to it must be classic too:
+
+```sh
+age-keygen -pq=false -o ~/.config/fnox/age.txt
+```
+
+To move a provider to post-quantum keys:
+
+1. Upgrade fnox everywhere that decrypts, including CI, to a version with post-quantum support. Older versions reject an identity file that holds a post-quantum key, even if the old key is still in it.
+2. Everyone who decrypts, including CI, creates a post-quantum key and adds it to the identity fnox decrypts with on their machine, keeping the old one. The [lookup order](#set-decryption-key) determines which identity that is, and a selected [named identity](#multiple-identities) replaces the provider's `key_file`.
+
+   For an unencrypted age identity file, append the new key to that file. The command shows the default path; replace it with yours:
+
+   ```sh
+   (echo; age-keygen -pq) >> ~/.config/fnox/age.txt
+   ```
+
+   Never append to a [passphrase-protected identity](#passphrase-protected-identity): the new key would sit outside the encryption. Decrypt it, add the key and encrypt the result again, replacing `identity.age` with your file's path:
+
+   ```sh
+   (
+     old=$(age -d identity.age) &&
+       new=$(age-keygen -pq) &&
+       printf '%s\n' "$old" "$new" | age -p -o identity.new.age &&
+       mv identity.new.age identity.age
+   )
+   ```
+
+   If you supply the identity through `FNOX_AGE_KEY` or a provider reference (`identity`, or a named identity), update that value to hold both keys, one per line. An SSH private key can't hold a second key: create the post-quantum key in a separate file, and point fnox at it once you have the re-encrypted config.
+
+3. Replace every entry in `recipients` with the matching `age1pq1...` public key.
+4. Run `fnox reencrypt -p age` for the default profile, and `fnox reencrypt -P <profile> -p age` for each other profile that has age secrets. Then commit the changed config files.
+
+Re-encrypting does not change ciphertext already in git history. Rotate any secret that must stay confidential against someone who has that history.
 
 ## Decryption identity {#set-decryption-key}
 
