@@ -691,7 +691,8 @@
               "const": "age"
             },
             "recipients": {
-              "$ref": "#/$defs/StringListOrMap"
+              "$ref": "#/$defs/StringListOrMap",
+              "default": []
             },
             "key_file": {
               "$ref": "#/$defs/OptionStringOrSecretRef"
@@ -714,6 +715,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -722,7 +727,7 @@
             }
           },
           "additionalProperties": false,
-          "required": ["type", "recipients"]
+          "required": ["type"]
         },
         {
           "type": "object",
@@ -749,6 +754,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -773,6 +782,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -807,6 +820,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -837,6 +854,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -871,6 +892,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -900,6 +925,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -927,6 +956,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -959,6 +992,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1006,6 +1043,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1038,6 +1079,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1068,6 +1113,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1105,6 +1154,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1132,6 +1185,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1172,6 +1229,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1210,6 +1271,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1243,6 +1308,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1283,6 +1352,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1319,6 +1392,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1362,6 +1439,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1400,6 +1481,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1427,6 +1512,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1459,6 +1548,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1499,6 +1592,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1528,6 +1625,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1555,6 +1656,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1590,6 +1695,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {
@@ -1630,6 +1739,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1662,6 +1775,10 @@
             "daemon_cache": {
               "type": ["boolean", "null"]
             },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
+              "type": ["boolean", "null"]
+            },
             "cache_ttl": {
               "type": ["string", "null"]
             },
@@ -1692,6 +1809,10 @@
               "type": ["string", "null"]
             },
             "daemon_cache": {
+              "type": ["boolean", "null"]
+            },
+            "merge": {
+              "description": "Combine this entry with same-named entries from other config\nfiles, field by field, instead of replacing them",
               "type": ["boolean", "null"]
             },
             "cache_ttl": {

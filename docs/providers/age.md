@@ -84,6 +84,8 @@ See [CI/CD](/guide/ci) for non-interactive runs and pull requests from forks.
 | `identities`       | No       | None    | Table of named identity file paths or `identity`-style references; see [multiple identities](#multiple-identities).              |
 | `default_identity` | No       | None    | Name from `identities` to decrypt with. `FNOX_AGE_IDENTITY` overrides it.                                                        |
 
+`recipients` may be omitted from an entry with [`merge = true`](/guide/config-files#merge-providers), which takes them from another config file. That way a project can commit the recipients while each developer keeps `identity` in their global config.
+
 Relative `key_file` paths are resolved from the config file that declares the provider. Paths beginning with `~` expand to your home directory, and absolute paths are used unchanged.
 
 ### Passphrase-protected identity

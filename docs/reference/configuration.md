@@ -43,13 +43,14 @@ FNOX_CONFIG_DIR=/nonexistent fnox -c ./ci.toml get MY_SECRET
 
 ### Merge rules
 
-| Field                                                                   | When a later file sets it                                                                       |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `providers.<name>`, `secrets.<name>`, `leases.<name>`, `plugins.<name>` | Replaces the earlier entry of that name as a whole. Fields are not merged.                      |
-| `profiles.<name>`                                                       | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
-| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec`   | Replaced.                                                                                       |
-| `daemon`, `mcp`                                                         | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
-| `proxy`                                                                 | Replaced as a whole, including every rule.                                                      |
+| Field                                                                 | When a later file sets it                                                                       |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `providers.<name>`                                                    | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.   |
+| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                   | Replaces the earlier entry of that name as a whole. Fields are not merged.                      |
+| `profiles.<name>`                                                     | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
+| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec` | Replaced.                                                                                       |
+| `daemon`, `mcp`                                                       | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
+| `proxy`                                                               | Replaced as a whole, including every rule.                                                      |
 
 ### Path values
 
@@ -165,12 +166,17 @@ Every provider entry needs a `type`. These fields apply to every type; the rest 
 | Field           | Type     | Default             | Description                                                                            |
 | --------------- | -------- | ------------------- | -------------------------------------------------------------------------------------- |
 | `type`          | string   | required            | Provider type, such as `age`, `1password`, or `aws-sm`.                                |
+| `merge`         | boolean  | unset               | [Combine](#provider-merge) with same-named entries in other files.                     |
 | `auth_command`  | string   | the type's built-in | Command to offer when authentication fails. `""` turns off the prompt.                 |
 | `daemon_cache`  | boolean  | `true`              | Set `false` to stop the daemon caching values from this provider.                      |
 | `cache_ttl`     | duration | `[daemon]` value    | Sliding TTL for values cached from this provider. Overrides `[daemon] cache_ttl`.      |
 | `max_cache_ttl` | duration | `[daemon]` value    | Absolute TTL for values cached from this provider. Overrides `[daemon] max_cache_ttl`. |
 
 Provider types: `1password`, `age`, `aws-kms`, `aws-ps`, `aws-sm`, `azure-ac`, `azure-kms`, `azure-sm`, `bitwarden`, `bitwarden-sm`, `doppler`, `enpass`, `fido2`, `foks`, `gcp-kms`, `gcp-sm`, `gopass`, `infisical`, `keepass`, `keeper-sm`, `keychain`, `kubernetes`, `lua`, `password-store`, `passwordstate`, `plain`, `proton-pass`, `vault`, `yubikey`.
+
+### `merge` {#provider-merge}
+
+`merge = true` combines the entry with same-named entries from other config files instead of replacing them. A global config entry is only combined if it sets `merge = true` itself. See [combine provider fields](/guide/config-files#merge-providers).
 
 ### `auth_command`
 

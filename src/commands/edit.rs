@@ -243,7 +243,7 @@ impl EditCommand {
                     .map(|i| crate::config_path::resolve_relative_to_dir(i, Some(&config_dir))),
             );
         }
-        modified_config.inherit_outer_layers(&config, &own_files);
+        modified_config.inherit_outer_layers(&config, &own_files)?;
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(

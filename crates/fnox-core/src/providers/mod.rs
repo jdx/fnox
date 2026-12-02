@@ -692,6 +692,7 @@ mod tests {
                 format: OptionStringOrSecretRef::none(),
                 auth_command: None,
                 daemon_cache: None,
+                merge: None,
                 cache_ttl: None,
                 max_cache_ttl: None,
             },
@@ -724,6 +725,7 @@ mod tests {
                 format: OptionStringOrSecretRef::none(),
                 auth_command: None,
                 daemon_cache: None,
+                merge: None,
                 cache_ttl: None,
                 max_cache_ttl: None,
             },
@@ -762,6 +764,7 @@ mod tests {
             prefix: OptionStringOrSecretRef::none(),
             auth_command: None,
             daemon_cache: Some(true),
+            merge: None,
             cache_ttl: None,
             max_cache_ttl: None,
         };
@@ -777,6 +780,7 @@ mod tests {
             touch_id: true,
             auth_command: None,
             daemon_cache: Some(true),
+            merge: None,
             cache_ttl: None,
             max_cache_ttl: None,
         };
@@ -789,6 +793,7 @@ mod tests {
             touch_id: false,
             auth_command: None,
             daemon_cache: Some(true),
+            merge: None,
             cache_ttl: None,
             max_cache_ttl: None,
         };
