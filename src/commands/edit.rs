@@ -222,8 +222,10 @@ impl EditCommand {
         // Parse a fresh config from the modified content to recognize new providers
         // Strip the temp header first as it's not valid TOML
         let modified_toml = Self::strip_temp_header(&modified_content);
-        let edited_config: Config = toml_edit::de::from_str(&modified_toml)
+        let mut edited_config: Config = toml_edit::de::from_str(&modified_toml)
             .map_err(|e| FnoxError::Config(format!("Invalid configuration after edit: {}", e)))?;
+        let edited_path = std::path::absolute(&cli.config).unwrap_or_else(|_| cli.config.clone());
+        edited_config.record_provider_layers(&edited_path, &modified_toml)?;
         // Resolve the edited file's imports so providers defined there are available
         // for encryption, without keeping settings the user removed in the editor
         let config_dir = std::path::absolute(&cli.config)

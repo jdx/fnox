@@ -414,7 +414,7 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         default_identity,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let identities = identities
             .iter()
             .map(|(name, identity)| {
@@ -423,7 +423,7 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
                         ResolvedStringOrProviderRef::String(
                             crate::config_path::resolve_string_relative_to_file(
                                 path.clone(),
-                                provider_source.as_deref(),
+                                source_of("identities").as_deref(),
                             ),
                         )
                     }
@@ -437,7 +437,7 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
                 recipients.clone(),
                 crate::config_path::resolve_optional_string_relative_to_file(
                     key_file.clone(),
-                    provider_source.as_deref(),
+                    source_of("key_file").as_deref(),
                 ),
                 identity.clone(),
                 std::sync::Arc::new(config.clone()),
@@ -454,15 +454,15 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         password,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::KeePass {
             database: crate::config_path::resolve_string_relative_to_file(
                 database.clone(),
-                provider_source.as_deref(),
+                source_of("database").as_deref(),
             ),
             keyfile: crate::config_path::resolve_optional_string_relative_to_file(
                 keyfile.clone(),
-                provider_source.as_deref(),
+                source_of("keyfile").as_deref(),
             ),
             password: password.clone(),
         };
@@ -474,15 +474,15 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         password,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::Enpass {
             vault: crate::config_path::resolve_string_relative_to_file(
                 vault.clone(),
-                provider_source.as_deref(),
+                source_of("vault").as_deref(),
             ),
             keyfile: crate::config_path::resolve_optional_string_relative_to_file(
                 keyfile.clone(),
-                provider_source.as_deref(),
+                source_of("keyfile").as_deref(),
             ),
             password: password.clone(),
         };
@@ -494,12 +494,12 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         gpg_opts,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::PasswordStore {
             prefix: prefix.clone(),
             store_dir: crate::config_path::resolve_optional_string_relative_to_file(
                 store_dir.clone(),
-                provider_source.as_deref(),
+                source_of("store_dir").as_deref(),
             ),
             gpg_opts: gpg_opts.clone(),
         };
@@ -511,16 +511,16 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         identities_file,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::Passage {
             prefix: prefix.clone(),
             store_dir: crate::config_path::resolve_optional_string_relative_to_file(
                 store_dir.clone(),
-                provider_source.as_deref(),
+                source_of("store_dir").as_deref(),
             ),
             identities_file: crate::config_path::resolve_optional_string_relative_to_file(
                 identities_file.clone(),
-                provider_source.as_deref(),
+                source_of("identities_file").as_deref(),
             ),
         };
         return get_provider_from_resolved(provider_name, &resolved);
@@ -533,13 +533,13 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         bot_token,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::Foks {
             prefix: prefix.clone(),
             team: team.clone(),
             home: crate::config_path::resolve_optional_string_relative_to_file(
                 home.clone(),
-                provider_source.as_deref(),
+                source_of("home").as_deref(),
             ),
             host: host.clone(),
             bot_token: bot_token.clone(),
@@ -551,22 +551,22 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         format,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::Plain {
             file: Some(crate::config_path::resolve_string_relative_to_file(
                 file.clone(),
-                provider_source.as_deref(),
+                source_of("file").as_deref(),
             )),
             format: format.clone(),
         };
         return get_provider_from_resolved(provider_name, &resolved);
     }
     if let ResolvedProviderConfig::KeeperSecretsManager { config_file, token } = resolved {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::KeeperSecretsManager {
             config_file: crate::config_path::resolve_optional_string_relative_to_file(
                 config_file.clone(),
-                provider_source.as_deref(),
+                source_of("config_file").as_deref(),
             ),
             token: token.clone(),
         };
@@ -579,13 +579,13 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         prefix,
     } = resolved
     {
-        let provider_source = provider_source_path(config, profile, provider_name);
+        let source_of = field_sources(config, profile, provider_name);
         let resolved = ResolvedProviderConfig::Kubernetes {
             context: context.clone(),
             namespace: namespace.clone(),
             kubeconfig: crate::config_path::resolve_optional_string_relative_to_file(
                 kubeconfig.clone(),
-                provider_source.as_deref(),
+                source_of("kubeconfig").as_deref(),
             ),
             prefix: prefix.clone(),
         };
@@ -593,10 +593,10 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
     }
     if let ResolvedProviderConfig::Lua { plugin, options } = resolved {
         let plugin = if lua::plugin_is_path(plugin) {
-            let provider_source = provider_source_path(config, profile, provider_name);
+            let source_of = field_sources(config, profile, provider_name);
             crate::config_path::resolve_string_relative_to_file(
                 plugin.clone(),
-                provider_source.as_deref(),
+                source_of("plugin").as_deref(),
             )
         } else {
             plugin.clone()
@@ -608,6 +608,24 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
         ));
     }
     get_provider_from_resolved(provider_name, resolved)
+}
+
+/// The file each field of a provider entry resolves relative paths against: the
+/// one declaring it, which in a merged entry differs between fields
+fn field_sources(
+    config: &crate::config::Config,
+    profiles: &[String],
+    provider_name: &str,
+) -> impl Fn(&str) -> Option<PathBuf> {
+    let layer = config.provider_layer(profiles, provider_name);
+    let entry = provider_source_path(config, profiles, provider_name);
+    move |field| {
+        layer
+            .as_ref()
+            .and_then(|layer| layer.field_source(field))
+            .cloned()
+            .or_else(|| entry.clone())
+    }
 }
 
 /// The config file that declares `provider_name`, preferring the selected profiles.

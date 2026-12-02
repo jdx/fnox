@@ -135,3 +135,121 @@ EOF
 	assert_fnox_success get TOKEN
 	assert_output "changed"
 }
+
+@test "a global profile entry without merge keeps its fields from a project" {
+	write_global ""
+	cat >user/config.toml <<EOF
+[profiles.dev.providers.vars]
+type = "plain"
+
+[profiles.dev.providers.age]
+type = "age"
+recipients = ["$PUBLIC"]
+key_file = "personal.txt"
+EOF
+	# Were the entries combined, the project's field would break the user's
+	write_project 'merge = true
+default_identity = "from-the-project"'
+	cd project
+
+	assert_fnox_success set TOKEN hello --provider age --profile dev
+	assert_fnox_success get TOKEN --profile dev
+	assert_output "hello"
+}
+
+@test "an empty recipients list replaces an earlier one" {
+	write_project ""
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+recipients = []
+EOF
+	cd project/sub
+
+	assert_fnox_failure set TOKEN hello --provider age
+}
+
+@test "saving a partial entry does not write an empty recipients list" {
+	write_project ""
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+key_file = "../keys/personal.txt"
+EOF
+	cd project/sub
+
+	assert_fnox_success provider add other plain
+	run grep recipients fnox.toml
+	assert_failure
+	assert_fnox_success set TOKEN hello --provider age
+}
+
+@test "edit does not take outer fields once merge is turned off" {
+	write_project ""
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+key_file = "../keys/personal.txt"
+
+[secrets]
+EOF
+	cd project/sub
+	assert_fnox_success set TOKEN hello --provider age
+
+	EDITOR="sed -i.bak -e s/hello/changed/ -e s/^merge.*/merge=false/" assert_fnox_failure edit
+	assert_output --partial "missing field"
+}
+
+@test "edit keeps named identities that another file supplies" {
+	write_project "identities = { first = \"keys/personal.txt\" }
+default_identity = \"first\""
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+identities = { second = "other.txt" }
+
+[secrets]
+EOF
+	cd project/sub
+	assert_fnox_success set TOKEN hello --provider age
+
+	EDITOR="sed -i.bak s/hello/changed/" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
+@test "a path read from a secret resolves against the file that declares the field" {
+	write_project 'key_file = { secret = "KEY_PATH" }
+[secrets]
+KEY_PATH = { default = "keys/personal.txt" }'
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+auth_command = ""
+EOF
+	cd project/sub
+
+	assert_fnox_success set TOKEN hello --provider age
+	assert_fnox_success get TOKEN
+	assert_output "hello"
+}
+
+@test "a later merge does not bring back what merge = false replaced" {
+	write_global "merge = true"
+	write_project "merge = false"
+	cat >project/sub/fnox.toml <<EOF
+[providers.age]
+type = "age"
+merge = true
+auth_command = ""
+EOF
+	cd project/sub
+
+	assert_fnox_success set TOKEN hello --provider age
+	assert_fnox_failure get TOKEN
+}

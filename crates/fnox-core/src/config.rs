@@ -1112,9 +1112,12 @@ impl Config {
                 self.providers.insert(name.clone(), provider.clone());
             }
         }
-        fill_merged_providers(&mut self.providers, &loaded.provider_layers, &|source| {
-            is_outer(Some(source))
-        })?;
+        fill_merged_providers(
+            &mut self.providers,
+            &mut self.provider_layers,
+            &loaded.provider_layers,
+            &|source| is_outer(Some(source)),
+        )?;
         if self.default_provider.is_none() && is_outer(loaded.default_provider_source.as_ref()) {
             self.default_provider = loaded.default_provider.clone();
         }
@@ -1132,6 +1135,7 @@ impl Config {
             }
             fill_merged_providers(
                 &mut profile.providers,
+                &mut profile.provider_layers,
                 &loaded_profile.provider_layers,
                 &|source| is_outer(Some(source)),
             )?;
@@ -1190,7 +1194,7 @@ impl Config {
     }
 
     /// Note which fields each provider entry in `path` declares
-    fn record_provider_layers(&mut self, path: &Path, content: &str) -> Result<()> {
+    pub fn record_provider_layers(&mut self, path: &Path, content: &str) -> Result<()> {
         if self.providers.is_empty() && self.profiles.values().all(|p| p.providers.is_empty()) {
             return Ok(());
         }
@@ -1782,6 +1786,7 @@ impl Config {
 
         // Convert secrets to inline tables
         Self::convert_secrets_to_inline(&mut doc)?;
+        clean_config.remove_unwritten_recipients(&mut doc);
 
         fs::write(path.as_ref(), doc.to_string()).map_err(|source| {
             FnoxError::ConfigWriteFailed {
@@ -1790,6 +1795,47 @@ impl Config {
             }
         })?;
         Ok(())
+    }
+
+    /// Keep `recipients` out of the age entries that left it to other files: an
+    /// empty list written there would replace theirs
+    fn remove_unwritten_recipients(&self, doc: &mut toml_edit::DocumentMut) {
+        let omitted = |providers: &IndexMap<String, ProviderConfig>,
+                       layers: &HashMap<String, ProviderLayer>| {
+            providers
+                .iter()
+                .filter(|(name, provider)| {
+                    provider.provider_type() == "age"
+                        && layers
+                            .get(*name)
+                            .is_some_and(|layer| layer.field_source("recipients").is_none())
+                })
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
+        let remove = |table: Option<&mut toml_edit::Item>, names: Vec<String>| {
+            let Some(providers) = table.and_then(|t| t.get_mut("providers")) else {
+                return;
+            };
+            for name in names {
+                if let Some(entry) = providers
+                    .get_mut(&name)
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                {
+                    entry.remove("recipients");
+                }
+            }
+        };
+        let names = omitted(&self.providers, &self.provider_layers);
+        remove(Some(doc.as_item_mut()), names);
+        for (profile_name, profile) in &self.profiles {
+            let names = omitted(&profile.providers, &profile.provider_layers);
+            remove(
+                doc.get_mut("profiles")
+                    .and_then(|p| p.get_mut(profile_name)),
+                names,
+            );
+        }
     }
 
     /// Convert all tables in [secrets] and [profiles.*.secrets] to inline tables
@@ -2697,6 +2743,22 @@ impl Config {
     /// Top-level providers form the base. Profile-specific providers are overlaid
     /// in order, with later profiles taking precedence.
     pub fn get_providers(&self, profiles: &[String]) -> Result<IndexMap<String, ProviderConfig>> {
+        Ok(self.layered_providers(profiles)?.0)
+    }
+
+    /// What is known about where the fields of the effective entry for `name`
+    /// came from
+    pub(crate) fn provider_layer(&self, profiles: &[String], name: &str) -> Option<ProviderLayer> {
+        self.layered_providers(profiles).ok()?.1.remove(name)
+    }
+
+    fn layered_providers(
+        &self,
+        profiles: &[String],
+    ) -> Result<(
+        IndexMap<String, ProviderConfig>,
+        HashMap<String, ProviderLayer>,
+    )> {
         let profiles = self.resolve_profiles(profiles)?;
         let mut entries = self.providers.clone();
         let mut sources = self.provider_sources.clone();
@@ -2720,7 +2782,7 @@ impl Config {
             }
         }
 
-        Ok(entries)
+        Ok((entries, layers))
     }
 
     /// Get the default provider for the active profile stack.
@@ -3559,14 +3621,17 @@ impl SecretConfig {
 /// Give each edited entry the fields that other files contribute to it
 fn fill_merged_providers(
     edited: &mut IndexMap<String, ProviderConfig>,
+    edited_layers: &mut HashMap<String, ProviderLayer>,
     loaded: &HashMap<String, ProviderLayer>,
     is_outer: &dyn Fn(&PathBuf) -> bool,
 ) -> Result<()> {
     for (name, entry) in edited {
         if let Some(layer) = loaded.get(name)
-            && let Some(filled) = layer.fill(entry, is_outer)?
+            && let Some((filled, filled_layer)) =
+                layer.fill(entry, edited_layers.get(name), is_outer)?
         {
             *entry = filled;
+            edited_layers.insert(name.clone(), filled_layer);
         }
     }
     Ok(())

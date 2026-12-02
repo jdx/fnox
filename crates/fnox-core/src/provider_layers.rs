@@ -22,6 +22,11 @@ pub struct ProviderLayer {
     fields: IndexMap<String, Field>,
     /// Every field comes from the global config
     global: bool,
+    /// Some entry combined here did not set `merge = true` itself
+    unshared: bool,
+    /// The entries read from a file that led to this one, in order, including
+    /// replaced ones. Empty if this is such an entry
+    history: Vec<ProviderLayer>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,19 +58,21 @@ impl Field {
 impl ProviderLayer {
     pub(crate) fn declared(table: Map<String, Value>, source: &Path, global: bool) -> Self {
         Self {
+            unshared: table.get("merge") != Some(&Value::Bool(true)),
             fields: table
                 .into_iter()
-                .filter(|(_, value)| !is_empty_list(value))
                 .map(|(key, value)| {
                     let field = Field::new(&key, value, Some(source));
                     (key, field)
                 })
                 .collect(),
             global,
+            history: Vec::new(),
         }
     }
 
-    /// For an entry that was not read from a file
+    /// For an entry that was not read from a file, whose empty lists cannot be
+    /// told from omitted ones
     fn from_config(config: &ProviderConfig, source: Option<&Path>) -> Result<Self> {
         let Value::Object(table) = serde_json::to_value(config).map_err(invalid)? else {
             return Ok(Self::default());
@@ -80,34 +87,51 @@ impl ProviderLayer {
                 })
                 .collect(),
             global: false,
+            unshared: config.merge() != Some(true),
+            history: Vec::new(),
         })
     }
 
     pub(crate) fn mark_global(&mut self) {
         self.global = true;
+        self.history.iter_mut().for_each(Self::mark_global);
     }
 
-    /// `entry` with the fields it omits that files matching `is_outer` give
-    /// this entry, or `None` if they give none
+    /// The file that declared `field`
+    pub(crate) fn field_source(&self, field: &str) -> Option<&PathBuf> {
+        self.fields.get(field)?.source.as_ref()
+    }
+
+    /// `entry`, as `own` declares it, combined with what files matching
+    /// `is_outer` give this entry, or `None` if it takes nothing from them
     pub(crate) fn fill(
         &self,
         entry: &ProviderConfig,
+        own: Option<&ProviderLayer>,
         is_outer: &dyn Fn(&PathBuf) -> bool,
-    ) -> Result<Option<ProviderConfig>> {
-        let mut outer = self.clone();
-        outer
-            .fields
-            .retain(|key, field| key == "type" || field.source.as_ref().is_some_and(is_outer));
-        let only_type = outer
-            .fields
-            .keys()
-            .all(|key| key == "type" || key == "merge");
-        let kind = outer.fields.get("type").and_then(|f| f.value.as_str());
-        if only_type || kind != Some(entry.provider_type()) {
-            return Ok(None);
+    ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
+        let mut parts = self.parts();
+        parts.retain(|part| part.field_source("type").is_some_and(is_outer));
+        let outer = replay(&parts)?;
+        match &outer {
+            Some((base, layer)) => combine((base, None, Some(layer)), (entry, None, own)),
+            None => Ok(None),
         }
-        let own = Self::from_config(entry, None)?;
-        outer.overlaid(own).to_config().map(Some)
+    }
+
+    fn opts_in(&self) -> bool {
+        self.fields
+            .get("merge")
+            .is_some_and(|field| field.value == Value::Bool(true))
+    }
+
+    /// The entries read from files that led to this one
+    fn parts(&self) -> Vec<Self> {
+        if self.history.is_empty() {
+            vec![self.clone()]
+        } else {
+            self.history.clone()
+        }
     }
 
     /// The files that contributed a field
@@ -120,6 +144,7 @@ impl ProviderLayer {
     /// Lay `overlay`'s fields over this entry's
     fn overlaid(mut self, overlay: Self) -> Self {
         self.global &= overlay.global;
+        self.unshared |= overlay.unshared;
         for (key, mut field) in overlay.fields {
             match self.fields.get_mut(&key) {
                 Some(base) if !base.entries.is_empty() && !field.entries.is_empty() => {
@@ -170,7 +195,6 @@ impl ProviderLayer {
     }
 }
 
-/// An empty list, as a saved partial entry has, leaves the field to other files
 fn is_empty_list(value: &Value) -> bool {
     value.as_array().is_some_and(Vec::is_empty)
 }
@@ -221,17 +245,32 @@ impl Providers<'_> {
         source: Option<PathBuf>,
         layer: Option<ProviderLayer>,
     ) -> Result<()> {
-        let combined = match self.entries.get(&name) {
-            Some(base) => combine(
-                (base, self.sources.get(&name), self.layers.get(&name)),
-                (&overlay, source.as_ref(), layer.as_ref()),
-            )?,
-            None => None,
+        let history = match (self.layers.get(&name), &layer) {
+            (Some(base), Some(layer)) => [base.parts(), layer.parts()].concat(),
+            _ => Vec::new(),
         };
-        let (config, layer) = match combined {
+        let combined = if history.is_empty() {
+            match self.entries.get(&name) {
+                Some(base) => combine(
+                    (base, self.sources.get(&name), self.layers.get(&name)),
+                    (&overlay, source.as_ref(), layer.as_ref()),
+                )?,
+                None => None,
+            }
+        } else if history.iter().any(ProviderLayer::opts_in) {
+            replay(&history)?
+        } else {
+            None
+        };
+        let (config, mut layer) = match combined {
             Some((config, layer)) => (config, Some(layer)),
             None => (overlay, layer),
         };
+        if let Some(layer) = &mut layer
+            && !history.is_empty()
+        {
+            layer.history = history;
+        }
         if let Some(source) = source {
             self.sources.insert(name.clone(), source);
         }
@@ -242,6 +281,23 @@ impl Providers<'_> {
         self.entries.insert(name, config);
         Ok(())
     }
+}
+
+/// The entry that results from `parts`, each as one file declares it, in order
+/// of precedence. The rules are applied to those one at a time: combining
+/// already combined entries would let a later opt-in undo a `merge = false`
+/// between them.
+fn replay(parts: &[ProviderLayer]) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
+    let mut result: Option<(ProviderConfig, ProviderLayer)> = None;
+    for part in parts {
+        let config = part.to_config()?;
+        let combined = match &result {
+            Some((base, layer)) => combine((base, None, Some(layer)), (&config, None, Some(part)))?,
+            None => None,
+        };
+        result = Some(combined.unwrap_or_else(|| (config, part.clone())));
+    }
+    Ok(result)
 }
 
 type Entry<'a> = (
@@ -266,10 +322,12 @@ pub(crate) fn combine(
     }
     // Only the user can offer the fields of a global entry to other files, or a
     // project could opt in to them and, say, send a token to its own server
-    let private = base_layer.is_some_and(|layer| layer.global)
-        && base_config.merge() != Some(true)
-        && !layer.is_some_and(|layer| layer.global);
-    if private {
+    let global = |layer: Option<&ProviderLayer>| layer.is_some_and(|layer| layer.global);
+    let withheld = |entry: Option<&ProviderLayer>, other: Option<&ProviderLayer>| {
+        entry.is_some_and(|layer| layer.global && layer.unshared) && !global(other)
+    };
+    // A global profile entry comes after the project's, so check both ways
+    if withheld(base_layer, layer) || withheld(layer, base_layer) {
         return Ok(None);
     }
     let owned = |config, source: Option<&PathBuf>, layer: Option<&ProviderLayer>| match layer {
