@@ -326,6 +326,38 @@ EOF
 	assert_output "changed"
 }
 
+@test "edit encrypts a provider it adds to the recipients of a local override" {
+	age-keygen -o project/sub/local.txt 2>/dev/null
+	age-keygen -o project/sub/unused.txt 2>/dev/null
+	write_project "key_file = \"$PWD/project/keys/personal.txt\""
+	cat >project/sub/fnox.toml <<EOF
+[secrets]
+TOKEN = { provider = "age", value = "" }
+EOF
+	cat >project/sub/fnox.local.toml <<EOF
+import = ["local-providers.toml"]
+EOF
+	cat >project/sub/local-providers.toml <<EOF
+[providers.other]
+type = "age"
+merge = true
+recipients = ["$(age-keygen -y project/sub/local.txt)"]
+key_file = "local.txt"
+EOF
+	cd project/sub
+	assert_fnox_success set TOKEN hello --provider age
+	cat >add.sh <<EOF
+#!/bin/sh
+sed -i.bak -e 's/hello/changed/' -e 's/"age"/"other"/' "\$1"
+printf '\\n[providers.other]\\ntype = "age"\\nrecipients = ["$(age-keygen -y unused.txt)"]\\n' >>"\$1"
+EOF
+	chmod +x add.sh
+
+	EDITOR="$PWD/add.sh" assert_fnox_success edit
+	assert_fnox_success get TOKEN
+	assert_output "changed"
+}
+
 @test "an empty identities table keeps the identities of an earlier file" {
 	write_project 'identities = { first = "keys/personal.txt" }
 default_identity = "first"'

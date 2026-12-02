@@ -245,7 +245,8 @@ impl EditCommand {
                     .map(|i| crate::config_path::resolve_relative_to_dir(i, Some(&config_dir))),
             );
         }
-        modified_config.inherit_outer_layers(&config, &own_files)?;
+        let overriding = Config::overriding_config_files(&cli.config, &profile);
+        modified_config.inherit_outer_layers(&config, &own_files, &overriding)?;
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(

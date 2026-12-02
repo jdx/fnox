@@ -1102,12 +1102,21 @@ impl Config {
     /// `own_files` (global, parent and local override layers) out of `loaded`.
     ///
     /// Anything sourced from `own_files` is skipped, so a provider, default or
-    /// import the user removed from the edited file stays removed.
-    pub fn inherit_outer_layers(&mut self, loaded: &Config, own_files: &[PathBuf]) -> Result<()> {
+    /// import the user removed from the edited file stays removed. Merged
+    /// fields from `overriding` files keep their precedence over the edited one.
+    pub fn inherit_outer_layers(
+        &mut self,
+        loaded: &Config,
+        own_files: &[PathBuf],
+        overriding: &HashSet<PathBuf>,
+    ) -> Result<()> {
         let own: Vec<PathBuf> = own_files
             .iter()
             .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
             .collect();
+        let is_override = |source: &PathBuf| {
+            overriding.contains(&fs::canonicalize(source).unwrap_or_else(|_| source.clone()))
+        };
         let is_outer = |source: Option<&PathBuf>| {
             source.is_some_and(|s| {
                 let s = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
@@ -1125,6 +1134,7 @@ impl Config {
             &mut self.provider_layers,
             &loaded.provider_layers,
             &|source| is_outer(Some(source)),
+            &is_override,
         )?;
         if self.default_provider.is_none() && is_outer(loaded.default_provider_source.as_ref()) {
             self.default_provider = loaded.default_provider.clone();
@@ -1146,6 +1156,7 @@ impl Config {
                 &mut profile.provider_layers,
                 &loaded_profile.provider_layers,
                 &|source| is_outer(Some(source)),
+                &is_override,
             )?;
             if profile.default_provider.is_none()
                 && is_outer(loaded_profile.default_provider_source.as_ref())
@@ -2728,19 +2739,42 @@ impl Config {
         if !global.exists() {
             return HashSet::new();
         }
-        let mut files = vec![global.clone()];
-        // Only the imports are read, since loading a config calls this. A global
-        // config that cannot be read fails the command that loads it.
+        Self::with_imported_files(global)
+    }
+
+    /// The config files that override `path` in its own directory, such as
+    /// `fnox.local.toml`, and the files they import, canonicalized. Empty for
+    /// an explicit path, which is loaded without them.
+    pub fn overriding_config_files(path: &Path, profiles: &[String]) -> HashSet<PathBuf> {
+        if !uses_config_discovery(path) {
+            return HashSet::new();
+        }
+        let dir = env::current_dir().unwrap_or_default();
+        all_config_filenames(profiles)
+            .iter()
+            .skip_while(|filename| path != Path::new(filename))
+            .skip(1)
+            .map(|filename| dir.join(filename))
+            .filter(|file| file.exists())
+            .flat_map(Self::with_imported_files)
+            .collect()
+    }
+
+    /// `path` and the files it imports, canonicalized
+    fn with_imported_files(path: PathBuf) -> HashSet<PathBuf> {
+        // Only the imports are read, since loading a config calls this. A file
+        // that cannot be read fails the command that loads it.
         #[derive(serde::Deserialize)]
         struct Imports {
             #[serde(default)]
             import: Vec<String>,
         }
-        let imports = fs::read_to_string(&global)
+        let imports = fs::read_to_string(&path)
             .ok()
             .and_then(|content| toml_edit::de::from_str::<Imports>(&content).ok());
+        let mut files = vec![path.clone()];
         if let Some(imports) = imports {
-            let dir = global.parent().unwrap_or_else(|| Path::new(""));
+            let dir = path.parent().unwrap_or_else(|| Path::new(""));
             files.extend(
                 imports
                     .import
@@ -3640,11 +3674,12 @@ fn fill_merged_providers(
     edited_layers: &mut HashMap<String, ProviderLayer>,
     loaded: &HashMap<String, ProviderLayer>,
     is_outer: &dyn Fn(&PathBuf) -> bool,
+    is_override: &dyn Fn(&PathBuf) -> bool,
 ) -> Result<()> {
     for (name, entry) in edited {
         if let Some(layer) = loaded.get(name)
             && let Some((filled, filled_layer)) =
-                layer.fill(entry, edited_layers.get(name), is_outer)?
+                layer.fill(entry, edited_layers.get(name), is_outer, is_override)?
         {
             *entry = filled;
             edited_layers.insert(name.clone(), filled_layer);

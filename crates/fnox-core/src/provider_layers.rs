@@ -113,18 +113,24 @@ impl ProviderLayer {
     }
 
     /// `entry`, as `own` declares it, combined with what files matching
-    /// `is_outer` give this entry, or `None` if no file involved merges it
+    /// `is_outer` give this entry, or `None` if no file involved merges it.
+    /// Files matching `is_override` take precedence over `entry`
     pub(crate) fn fill(
         &self,
         entry: &ProviderConfig,
         own: Option<&ProviderLayer>,
         is_outer: &dyn Fn(&PathBuf) -> bool,
+        is_override: &dyn Fn(&PathBuf) -> bool,
     ) -> Result<Option<(ProviderConfig, ProviderLayer)>> {
         let outer = |part: &Self| part.field_source("type").is_some_and(is_outer);
-        // `own` takes the place the edited file had, so that files which
-        // override it, such as `fnox.local.toml`, still do
+        // `own` takes the place the edited file had, or would have had if it
+        // did not declare this entry, so that files which override it, such
+        // as `fnox.local.toml`, still do
+        let overrides = |part: &Self| part.field_source("type").is_some_and(is_override);
         let mut below = self.parts();
-        let position = below.iter().position(|part| !outer(part));
+        let position = below
+            .iter()
+            .position(|part| !outer(part) || overrides(part));
         let mut above = below.split_off(position.unwrap_or(below.len()));
         above.retain(|part| outer(part));
         if below.is_empty() && above.is_empty() {
