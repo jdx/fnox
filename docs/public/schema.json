@@ -1343,6 +1343,9 @@
             "prefix": {
               "$ref": "#/$defs/OptionStringOrSecretRef"
             },
+            "non_sensitive_as_string": {
+              "type": "boolean"
+            },
             "endpoint": {
               "$ref": "#/$defs/OptionStringOrSecretRef"
             },

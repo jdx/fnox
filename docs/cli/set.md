@@ -59,6 +59,10 @@ The provider is `--provider`, else the secret's current provider, else `default_
 
   Needs an interactive terminal and a `url` on the secret (or `--url`). The URL is printed before the browser opens, so you can open it yourself over SSH. Without a URL, fnox warns and still prompts for the value.
 
+- **`--sensitive <SENSITIVE>`** — Whether redacted output hides this secret: `true` or `false`
+
+  Recorded with the secret. With `non_sensitive_as_string` on an `aws-ps` provider, `false` also stores the next value as a `String` parameter.
+
 - **`--show`** — Print the generated value after storing it
 - **`--source <SOURCE>`** — Keep the stored ciphertext in this file instead of in the config
 
