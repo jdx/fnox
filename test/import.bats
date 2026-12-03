@@ -332,6 +332,37 @@ EOF
 	assert_output --partial "Provider 'nonexistent' not configured"
 }
 
+@test "fnox import warns about \${VAR} references it keeps as literal text" {
+	setup_age_provider
+
+	cat >.env <<'EOF'
+POSTGRES_USER=app
+DATABASE_URL=postgres://${POSTGRES_USER}@db:5432/app
+LITERAL='${POSTGRES_USER}'
+EOF
+
+	assert_fnox_success import -i .env --prefix "MYAPP_" --provider age --dry-run
+	assert_output --partial 'not expanded: MYAPP_DATABASE_URL.'
+
+	assert_fnox_success import -i .env --provider age --force
+	assert_output --partial 'not expanded: DATABASE_URL.'
+
+	assert_fnox_success get DATABASE_URL --age-key-file key.txt
+	assert_output 'postgres://${POSTGRES_USER}@db:5432/app'
+}
+
+@test "fnox import does not warn about references in filtered-out keys" {
+	setup_age_provider
+
+	cat >.env <<'EOF'
+API_KEY=plain
+DATABASE_URL=postgres://${POSTGRES_USER}@db:5432/app
+EOF
+
+	assert_fnox_success import -i .env --filter '^API_' --provider age --force
+	refute_output --partial 'not expanded'
+}
+
 @test "fnox import writes secrets in the order of the input file" {
 	setup_age_provider
 

@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 use miette::{NamedSource, SourceSpan};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use strum::{Display, EnumString, VariantNames};
 
@@ -78,7 +79,18 @@ struct ExportDocument {
 }
 
 fn parse_env(input: &str) -> Result<IndexMap<String, String>> {
+    Ok(parse_env_with_references(input)?.0)
+}
+
+/// Parse dotenv `input`, also naming the keys whose values hold a `${NAME}`
+/// reference that Docker Compose would expand.
+///
+/// References are not expanded: the returned values keep them as written.
+pub fn parse_env_with_references(
+    input: &str,
+) -> Result<(IndexMap<String, String>, BTreeSet<String>)> {
     let mut secrets = IndexMap::new();
+    let mut references = BTreeSet::new();
     let mut lines = input.lines();
 
     while let Some(line) = lines.next() {
@@ -102,50 +114,88 @@ fn parse_env(input: &str) -> Result<IndexMap<String, String>> {
         }
 
         // Parse export statements and simple KEY=VALUE
-        if let Some(export_key_value) = line.strip_prefix("export ") {
-            parse_key_value(export_key_value, &mut secrets);
-        } else {
-            parse_key_value(&line, &mut secrets);
+        let assignment = line.strip_prefix("export ").unwrap_or(&line);
+        if let Some((key, value)) = assignment.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() {
+                let (value, has_reference) = parse_env_value(value.trim());
+                // A repeated key takes its last assignment
+                if has_reference {
+                    references.insert(key.to_string());
+                } else {
+                    references.remove(key);
+                }
+                secrets.insert(key.to_string(), value);
+            }
         }
     }
 
-    Ok(secrets)
+    Ok((secrets, references))
 }
 
-fn parse_key_value(line: &str, secrets: &mut IndexMap<String, String>) {
-    if let Some((key, value)) = line.split_once('=') {
-        let key = key.trim();
-        if !key.is_empty() {
-            secrets.insert(key.to_string(), parse_env_value(value.trim()));
-        }
-    }
-}
-
-/// Decode a dotenv value, dropping any inline comment.
+/// Decode a dotenv value, dropping any inline comment, and report whether it
+/// holds a `${NAME}` reference.
 ///
 /// Follows Docker Compose: a comment may follow a quoted value, while in an
 /// unquoted value `#` only starts a comment when preceded by whitespace.
-fn parse_env_value(value: &str) -> String {
-    for (quote, unescape) in [
-        ('"', unescape_double_quoted_env_value as fn(&str) -> String),
-        ('\'', unescape_single_quoted_env_value),
-    ] {
+fn parse_env_value(value: &str) -> (String, bool) {
+    for quote in ['"', '\''] {
         if let Some(rest) = value.strip_prefix(quote) {
             return match closing_quote(rest, quote) {
-                Some(end) if is_comment_or_empty(&rest[end + 1..]) => unescape(&rest[..end]),
+                Some(end) if is_comment_or_empty(&rest[end + 1..]) => {
+                    let body = &rest[..end];
+                    if quote == '"' {
+                        (
+                            unescape_double_quoted_env_value(body),
+                            has_reference(body, true),
+                        )
+                    } else {
+                        // Single-quoted values are literal in Docker Compose
+                        (unescape_single_quoted_env_value(body), false)
+                    }
+                }
                 // Not a well-formed quoted value; keep it as written
-                _ => value.to_string(),
+                _ => (value.to_string(), has_reference(value, false)),
             };
         }
     }
 
-    match value
+    let value = match value
         .char_indices()
         .find(|&(i, c)| c == '#' && value[..i].ends_with(char::is_whitespace))
     {
-        Some((i, _)) => value[..i].trim_end().to_string(),
-        None => value.to_string(),
+        Some((i, _)) => value[..i].trim_end(),
+        None => value,
+    };
+    (value.to_string(), has_reference(value, false))
+}
+
+/// Whether the still-escaped `value` holds a `${NAME}` reference, including
+/// forms with a modifier such as `${NAME:-fallback}`.
+///
+/// `$$` is a literal dollar sign, as is `\$` where backslash escapes apply.
+fn has_reference(value: &str, backslash_escapes: bool) -> bool {
+    let mut chars = value.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if backslash_escapes => {
+                chars.next();
+            }
+            '$' => {
+                let rest = &value[i + 1..];
+                if rest.starts_with('$') {
+                    chars.next();
+                } else if let Some(name) = rest.strip_prefix('{')
+                    && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && name.contains('}')
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
     }
+    false
 }
 
 /// Byte offset of the first `quote` not escaped by a backslash.
@@ -379,6 +429,33 @@ mod tests {
         assert_eq!(secrets["NOT_A_COMMENT"], "val#ue");
         assert_eq!(secrets["HASH_IN_QUOTES"], "a # b");
         assert_eq!(secrets["TRAILING_TEXT"], "\"a\" b");
+    }
+
+    #[test]
+    fn parse_env_keeps_and_names_references() {
+        let (secrets, references) = parse_env_with_references(concat!(
+            "UNQUOTED=postgres://${USER}@db\n",
+            "export DOUBLE=\"${USER}\" # comment\n",
+            "FALLBACK=${USER:-app}\n",
+            "AFTER_DOLLARS=$$${USER}\n",
+            "SINGLE='${USER}'\n",
+            "ESCAPED=\"\\${USER}\"\n",
+            "DOUBLED=$${USER}\n",
+            "BARE=$USER\n",
+            "UNCLOSED=${USER\n",
+            "NOT_A_NAME=${1}\n",
+            "IN_COMMENT=x # ${USER}\n",
+            "REPLACED=${USER}\n",
+            "REPLACED=plain\n",
+        ))
+        .unwrap();
+
+        assert_eq!(secrets["UNQUOTED"], "postgres://${USER}@db");
+        assert_eq!(secrets["DOUBLE"], "${USER}");
+        assert_eq!(
+            references.into_iter().collect::<Vec<_>>(),
+            ["AFTER_DOLLARS", "DOUBLE", "FALLBACK", "UNQUOTED"]
+        );
     }
 
     #[test]

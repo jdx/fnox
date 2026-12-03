@@ -20,6 +20,27 @@ Each `KEY=value` line becomes an encrypted secret in `fnox.toml`. Review the res
 
 The import target must be an encryption provider, such as `age`, `aws-kms`, `yubikey`, or `fido2`. Importing into a remote store such as 1Password isn't supported; create those items with the vendor's tools and reference them instead.
 
+### `${VAR}` references
+
+Docker Compose and some dotenv libraries expand `${VAR}` inside a value. `fnox import` does not: it stores the value as written and warns with the names of the keys that hold a reference. Single-quoted values, `$${VAR}`, and `\${VAR}` inside double quotes are literal in Compose, so they aren't reported. `$VAR` without braces isn't reported either.
+
+For a `.env` file like this:
+
+```sh
+POSTGRES_USER=app
+POSTGRES_PASSWORD=hunter2
+DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/app
+```
+
+replace the imported `DATABASE_URL` entry in `fnox.toml` with a [`default`](/reference/configuration#default), which fnox expands when it resolves the secret:
+
+```toml
+[secrets]
+DATABASE_URL = { default = "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/app" }
+```
+
+The referenced names must be fnox secrets, so include them in the import, and add the prefix to each reference if you used `--prefix`. Only the plain `${NAME}` form works, not modifiers such as `${NAME:-fallback}`. A `default` is stored unencrypted, so reference passwords by name instead of writing them into it.
+
 ### Other formats and sources
 
 ```sh
