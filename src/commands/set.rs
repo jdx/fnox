@@ -661,6 +661,17 @@ impl SetCommand {
             .entry(self.key().to_string())
             .or_insert_with(|| inherited_secret.unwrap_or_default());
 
+        // A change to metadata alone starts from the entry the target file
+        // has, so another file's value or provider is never copied into it
+        let metadata_only = secret_value.is_none()
+            && self.provider.is_none()
+            && self.key_name.is_none()
+            && self.source.is_none();
+        let updates_in_place = metadata_only && target_secret.is_some();
+        if let Some(target_secret) = target_secret.as_ref().filter(|_| metadata_only) {
+            *secret_config = target_secret.clone();
+        }
+
         // An entry from another config keeps its file there; this one gets the
         // value inline instead, so the two never share a file
         if existing_secret.is_none() && secret_config.source.is_some() {
@@ -697,7 +708,10 @@ impl SetCommand {
         // Set the provider if explicitly specified
         if let Some(ref provider) = self.provider {
             secret_config.set_provider(Some(provider.clone()));
-        } else if provider_name_to_use.is_some() && secret_config.provider().is_none() {
+        } else if !updates_in_place
+            && provider_name_to_use.is_some()
+            && secret_config.provider().is_none()
+        {
             // If we have a default provider and the secret doesn't already have one,
             // store it explicitly for clarity
             secret_config.set_provider(provider_name_to_use.clone());

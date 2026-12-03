@@ -264,6 +264,31 @@ EOF2
 	run grep TOKEN global/config.toml
 	assert_output --partial 'updated'
 	assert_output --partial 'read_only = true'
+	# Nothing of the project's overriding entry is copied in
+	assert_output --partial 'default = "global"'
+	refute_output --partial 'provider'
+}
+
+@test "--global writes respect read_only inherited within the global config" {
+	mkdir global
+	cat >global/config.toml <<'EOF2'
+[profiles.locked.secrets]
+TOKEN = { default = "locked", read_only = true }
+
+[profiles.prod]
+inherits = ["locked"]
+EOF2
+	cp global/config.toml global.orig
+	export FNOX_CONFIG_DIR="$PWD/global"
+	cat >>fnox.toml <<'EOF2'
+
+[profiles.prod.secrets]
+TOKEN = { default = "project", read_only = false }
+EOF2
+	run "$FNOX_BIN" -P prod set --global TOKEN changed --provider age
+	assert_refused
+	run cmp global/config.toml global.orig
+	assert_success
 }
 
 @test "edit of a profile file keeps read_only from global top-level secrets" {
@@ -322,6 +347,11 @@ EOF2
 	assert_refused
 	printf 'MANAGED=changed\n' >.env
 	run "$FNOX_BIN" -c ./fnox.prod.toml import -i .env -p age --force
+	assert_refused
+	# Another write profile still replaces the file's top-level entry
+	printf '[profiles.staging]\n' >>fnox.prod.toml
+	cp fnox.prod.toml fnox.prod.toml.orig
+	run "$FNOX_BIN" -c ./fnox.prod.toml -P staging set MANAGED changed --provider age
 	assert_refused
 	run cmp fnox.prod.toml fnox.prod.toml.orig
 	assert_success

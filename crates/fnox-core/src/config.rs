@@ -2808,8 +2808,9 @@ impl Config {
     }
 
     /// Whether `target` itself marks `key` read-only for `write_profile`, even
-    /// if a file that overrides it lifts that. Profile inheritance is read from
-    /// `self`, since `target` may inherit profiles it does not declare.
+    /// if a file that overrides it lifts that. `target`'s own `inherits` counts
+    /// where it sets one; otherwise inheritance is read from `self`, since
+    /// other files may declare it.
     pub fn target_protects_secret(
         &self,
         target: &Path,
@@ -2819,7 +2820,17 @@ impl Config {
         let Some(config) = Self::load_write_target(target)? else {
             return Ok(false);
         };
-        let profiles = self.resolve_profiles(&[Self::target_profile(target, write_profile)])?;
+        let profile = Self::target_profile(target, write_profile);
+        let own_inherits = config
+            .profiles
+            .get(&profile)
+            .is_some_and(|p| p.inherits.is_some());
+        let stack = std::slice::from_ref(&profile);
+        // The inherited profiles may be declared only in other files
+        let profiles = match own_inherits.then(|| config.resolve_profiles(stack)) {
+            Some(Ok(profiles)) => profiles,
+            _ => self.resolve_profiles(stack)?,
+        };
         Ok(config.is_read_only_in_layers(&profiles, key))
     }
 
