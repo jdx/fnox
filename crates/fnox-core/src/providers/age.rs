@@ -2,6 +2,7 @@ use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::providers::{OptionProviderSecretRef, ResolvedStringOrProviderRef};
 use async_trait::async_trait;
+use indexmap::IndexSet;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
@@ -253,16 +254,29 @@ impl AgeEncryptionProvider {
         value.split_once(':')
     }
 
-    /// Names of the secrets each ciphertext to decrypt opens: those storing it
-    /// as their value, or wrapping their batch key in it.
-    fn names_by_decrypt(secrets: &[(String, String)]) -> HashMap<&str, Vec<String>> {
-        let mut names: HashMap<&str, Vec<String>> = HashMap::new();
-        for (name, value) in secrets {
-            let ciphertext =
-                Self::parse_batch_value(value).map_or(value.as_str(), |(wrapped, _)| wrapped);
-            names.entry(ciphertext).or_default().push(name.clone());
+    /// Names of the secrets that each ciphertext this batch decrypts opens:
+    /// those storing it as their value, or wrapping their batch key in it. The
+    /// rest of the request counts too, since it reuses the decrypt.
+    fn names_by_decrypt<'a>(
+        secrets: &'a [(String, String)],
+        requested: &[(String, String)],
+    ) -> HashMap<&'a str, Arc<[String]>> {
+        fn decrypted(value: &str) -> &str {
+            AgeEncryptionProvider::parse_batch_value(value).map_or(value, |(wrapped, _)| wrapped)
+        }
+        let mut names: HashMap<&str, IndexSet<String>> = secrets
+            .iter()
+            .map(|(_, value)| (decrypted(value), IndexSet::new()))
+            .collect();
+        for (name, value) in requested.iter().chain(secrets) {
+            if let Some(group) = names.get_mut(decrypted(value)) {
+                group.insert(name.clone());
+            }
         }
         names
+            .into_iter()
+            .map(|(ciphertext, group)| (ciphertext, group.into_iter().collect()))
+            .collect()
     }
 
     async fn decrypt_batch_key(&self, wrapped_key: &str) -> Result<Vec<u8>> {
@@ -542,7 +556,8 @@ impl crate::providers::Provider for AgeEncryptionProvider {
 
         // An identity fetched during a decrypt is needed for every secret that
         // decrypt opens, since the others reuse its result.
-        let opened_by = Self::names_by_decrypt(secrets);
+        let requested = super::unlocking::requested();
+        let opened_by = Self::names_by_decrypt(secrets, requested.as_deref().unwrap_or_default());
         for (key, value) in secrets {
             let result = if let Some((wrapped_key, ciphertext)) = Self::parse_batch_value(value) {
                 if !batch_keys.contains_key(wrapped_key) {
@@ -1219,10 +1234,17 @@ mod tests {
             ("D".to_string(), batch("d")),
             ("E".to_string(), batch("e")),
         ];
-        let names = AgeEncryptionProvider::names_by_decrypt(&secrets);
-        assert_eq!(names["same"], ["A", "C"]);
-        assert_eq!(names["other"], ["B"]);
-        assert_eq!(names["wrapped"], ["D", "E"]);
+        // `LATER` is resolved after this batch, and reuses its decrypt.
+        let requested = [
+            ("A".to_string(), "same".to_string()),
+            ("LATER".to_string(), "same".to_string()),
+            ("UNRELATED".to_string(), "elsewhere".to_string()),
+        ];
+        let names = AgeEncryptionProvider::names_by_decrypt(&secrets, &requested);
+        assert_eq!(*names["same"], ["A", "LATER", "C"]);
+        assert_eq!(*names["other"], ["B"]);
+        assert_eq!(*names["wrapped"], ["D", "E"]);
+        assert!(!names.contains_key("elsewhere"));
     }
 
     #[tokio::test]

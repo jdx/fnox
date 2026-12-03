@@ -1057,11 +1057,19 @@ pub async fn resolve_secrets_batch_with_pre_resolved(
     secrets: &IndexMap<String, SecretConfig>,
     pre_resolved: &IndexMap<String, Option<String>>,
 ) -> Result<IndexMap<String, Option<String>>> {
-    crate::providers::age::with_decrypt_scope(resolve_secrets_batch_in_scope(
-        config,
-        profile,
-        secrets,
-        pre_resolved,
+    let requested = secrets
+        .iter()
+        .filter_map(|(key, secret)| {
+            let value = match &secret.sync {
+                Some(sync) => sync.value.as_str(),
+                None => secret.value()?,
+            };
+            Some((key.clone(), value.to_string()))
+        })
+        .collect();
+    let resolve = resolve_secrets_batch_in_scope(config, profile, secrets, pre_resolved);
+    crate::providers::age::with_decrypt_scope(crate::providers::unlocking::for_request(
+        requested, resolve,
     ))
     .await
 }
@@ -1725,7 +1733,7 @@ async fn try_get_secrets_batch(
     provider_secrets: &[(String, String)],
     auth_command: &mut Option<String>,
 ) -> Result<HashMap<String, Result<String>>> {
-    let names = provider_secrets
+    let names: Vec<_> = provider_secrets
         .iter()
         .map(|(key, _)| key.clone())
         .collect();

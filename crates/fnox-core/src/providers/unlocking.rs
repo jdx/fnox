@@ -3,26 +3,45 @@
 //! identity) can say what it unlocks.
 
 use std::future::Future;
+use std::sync::Arc;
 
 /// Longest list of names `describe` writes out. It travels in the Touch ID
 /// helper's environment, and an oversized one would keep the helper from starting.
 const MAX_LIST_BYTES: usize = 16 * 1024;
 
+/// Secret names and the provider values to be resolved for them.
+type Requested = Arc<[(String, String)]>;
+
 tokio::task_local! {
-    static UNLOCKING: Vec<String>;
+    static UNLOCKING: Arc<[String]>;
+    static REQUESTED: Requested;
+}
+
+/// Runs the resolution of a whole set of secrets, so that work one of them
+/// shares with a secret resolved later can name both.
+pub(crate) async fn for_request<F: Future>(values: Vec<(String, String)>, future: F) -> F::Output {
+    REQUESTED.scope(values.into(), future).await
+}
+
+/// Every secret of the enclosing `for_request`, if any.
+pub(crate) fn requested() -> Option<Requested> {
+    REQUESTED.try_with(Arc::clone).ok()
 }
 
 /// Runs `future` on behalf of the named secrets. An inner call replaces the
 /// names of an outer one, so the narrowest set is reported.
-pub(crate) async fn for_secrets<F: Future>(names: Vec<String>, future: F) -> F::Output {
-    UNLOCKING.scope(names, future).await
+pub(crate) async fn for_secrets<F: Future>(
+    names: impl Into<Arc<[String]>>,
+    future: F,
+) -> F::Output {
+    UNLOCKING.scope(names.into(), future).await
 }
 
 /// One line naming the secrets being resolved, or `None` outside resolution.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn describe() -> Option<String> {
     UNLOCKING
-        .try_with(|names| match names.as_slice() {
+        .try_with(|names| match &**names {
             [] => None,
             [name] => Some(list(std::slice::from_ref(name))),
             names => Some(format!("{} secrets: {}", names.len(), list(names))),
@@ -66,7 +85,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounds_a_long_list() {
-        let names = (0..20_000).map(|n| format!("SECRET_{n:057}")).collect();
+        let names: Vec<_> = (0..20_000).map(|n| format!("SECRET_{n:057}")).collect();
         for_secrets(names, async {
             let description = describe().unwrap();
             assert!(description.starts_with("20000 secrets: SECRET_"));
