@@ -277,6 +277,47 @@ fn rules_without_paths_forward_encoded_separators_unchanged() {
     }
 }
 
+/// Sends a request that repeats the placeholder, which `authorize` refuses once
+/// the path is accepted, so nothing is ever sent upstream
+async fn refusal_for_repeated_placeholder(paths: Vec<String>, target: &str) -> String {
+    let (mut client, mut server) = tokio::io::duplex(1024);
+    let mut config = config();
+    config.rules[0].paths = paths;
+    let policy = ProxyPlan::new(
+        &config,
+        &[("GITHUB_TOKEN".to_string(), "real-token".to_string())]
+            .into_iter()
+            .collect(),
+    )
+    .unwrap()
+    .policy;
+    let task =
+        tokio::spawn(
+            async move { proxy_http_request(&mut server, "api.github.com", &policy).await },
+        );
+    let head = format!(
+        "GET {target} HTTP/1.1\r\nhost: api.github.com\r\nauthorization: ghp_placeholder ghp_placeholder\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).await.unwrap();
+    task.await.unwrap().unwrap();
+    String::from_utf8(response).unwrap()
+}
+
+#[tokio::test]
+async fn proxied_requests_with_encoded_separators_depend_on_rule_paths() {
+    for path in ENCODED_PATHS {
+        let open = refusal_for_repeated_placeholder(vec![], path).await;
+        assert!(open.contains("appeared more than once"), "{path}: {open}");
+
+        let limited =
+            refusal_for_repeated_placeholder(vec!["/repos/example/**".to_string()], path).await;
+        assert!(limited.contains("ambiguous encoding"), "{path}: {limited}");
+    }
+}
+
 #[test]
 fn rules_with_paths_refuse_encoded_separators() {
     let plan = policy();
