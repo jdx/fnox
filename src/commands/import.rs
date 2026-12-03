@@ -6,10 +6,7 @@ use console;
 use indexmap::IndexMap;
 use regex::Regex;
 use std::io::{self, Read};
-use std::{
-    collections::{BTreeSet, HashMap},
-    path::PathBuf,
-};
+use std::{collections::BTreeSet, path::PathBuf};
 use strum::{Display, EnumString, VariantNames};
 
 /// Supported import formats
@@ -115,7 +112,7 @@ impl ImportCommand {
 
         // Apply prefix if specified
         if let Some(ref prefix) = self.prefix {
-            let mut prefixed_secrets = HashMap::new();
+            let mut prefixed_secrets = IndexMap::new();
             for (key, value) in secrets {
                 let prefixed_key = format!("{}{}", prefix, key);
                 prefixed_secrets.insert(prefixed_key, value);
@@ -126,9 +123,7 @@ impl ImportCommand {
         // Reject names after filtering and prefixing, before provider lookup or
         // encryption can perform any side effects. Otherwise import could
         // persist a config that fails as soon as secrets are resolved.
-        let mut secret_names = secrets.keys().collect::<Vec<_>>();
-        secret_names.sort_unstable();
-        for key in secret_names {
+        for key in secrets.keys() {
             config::validate_secret_name(key)?;
         }
 
@@ -343,7 +338,7 @@ impl ImportCommand {
 
     /// The parsed secrets and, for dotenv input, the keys whose values hold a
     /// `${NAME}` reference.
-    fn parse_input(&self, input: &str) -> Result<(HashMap<String, String>, BTreeSet<String>)> {
+    fn parse_input(&self, input: &str) -> Result<(IndexMap<String, String>, BTreeSet<String>)> {
         let source_name = self
             .input
             .as_ref()
