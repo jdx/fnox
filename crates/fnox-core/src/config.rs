@@ -2145,6 +2145,29 @@ impl Config {
         Ok(())
     }
 
+    /// Whether [`Self::remove_secret_from_source`] would take `secret_name` of
+    /// `profile` from the top-level `[secrets]` of `target_file`, rather than
+    /// from `[profiles.<profile>.secrets]`. A file can hold both.
+    pub fn removes_from_root_secrets(
+        secret_name: &str,
+        profile: &str,
+        target_file: &Path,
+    ) -> Result<bool> {
+        let content =
+            fs::read_to_string(target_file).map_err(|source| FnoxError::ConfigReadFailed {
+                path: target_file.to_path_buf(),
+                source,
+            })?;
+        let doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
+            FnoxError::Config(format!(
+                "Failed to parse TOML in {}: {}",
+                target_file.display(),
+                e
+            ))
+        })?;
+        Ok(uses_root_secrets(&doc, secret_name, profile, target_file))
+    }
+
     /// Remove a single secret from a config file, preserving comments and formatting.
     ///
     /// This method directly manipulates the TOML document AST rather than

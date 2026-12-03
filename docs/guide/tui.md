@@ -50,7 +50,7 @@ One save or delete runs at a time, and until it finishes you cannot open popups 
 
 ## Delete secrets
 
-Press `d` to delete the selected secret. The confirmation names the file and profile the entry is in; press `y` to delete it, or `n` or `Esc` to keep it. If the files change in the meantime so that another entry is in use, nothing is deleted.
+Press `d` to delete the selected secret. The confirmation names the file and profile the entry is in; press `y` to delete it, or `n` or `Esc` to keep it. If the files change in the meantime so that another entry is in use, nothing is deleted. If the terminal is too small to show the confirmation in full, enlarge it before pressing `y`.
 
 Deleting works like [`fnox remove KEY`](/cli/remove) with the profile shown in the header:
 

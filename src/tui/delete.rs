@@ -26,6 +26,9 @@ pub struct DeletePlan {
     pub key: String,
     pub write_profile: String,
     pub target: PathBuf,
+    /// Whether the entry is in the file's top-level `[secrets]`, rather than
+    /// its table for the profile
+    pub root_table: bool,
 }
 
 /// The outcome of a [`DeleteRequest`]
@@ -106,10 +109,12 @@ impl DeleteRequest {
                         target.display(),
                     )));
                 }
+                let root_table = Config::removes_from_root_secrets(key, &write_profile, &target)?;
                 Ok(DeletePlan {
                     key: key.clone(),
                     write_profile,
                     target,
+                    root_table,
                 })
             }
             Err(
@@ -143,11 +148,9 @@ impl DeleteRequest {
         let plan = self.plan_in(&before)?;
         if plan != confirmed {
             return Err(FnoxError::Config(format!(
-                "Nothing was deleted: the files changed, and the entry is now in {} (profile {}), not {} (profile {}). Press d to confirm again.",
+                "Nothing was deleted: the files changed, and the entry in use is no longer the one you confirmed. It is now in {} (profile {}). Press d to confirm again.",
                 plan.target.display(),
                 plan.write_profile,
-                confirmed.target.display(),
-                confirmed.write_profile,
             )));
         }
         remove_at(&plan.key, &plan.write_profile, &plan.target)?;
@@ -233,12 +236,9 @@ fn origin(secret: &SecretConfig) -> Option<(&Path, &str)> {
 
 /// How to delete an entry that is out of the dashboard's reach
 fn how_to_delete(key: &str, source: &Path, profile: &str) -> String {
-    let profile_flag = match profile {
-        "default" => String::new(),
-        profile => format!(" -P {profile}"),
-    };
     if source == Config::global_config_path() {
-        format!("To delete it for every project, run: fnox{profile_flag} remove {key} --global")
+        // `-P` even for `default`, which `FNOX_PROFILE` would otherwise replace
+        format!("To delete it for every project, run: fnox -P {profile} remove {key} --global")
     } else {
         "Delete it where it is defined.".to_string()
     }

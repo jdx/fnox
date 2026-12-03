@@ -90,7 +90,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         Popup::Help => render_help_popup(frame),
         Popup::ProfilePicker => render_profile_picker(app, frame),
         Popup::SecretDetail(key) => render_secret_detail(app, frame, key),
-        Popup::ConfirmDelete(plan) => render_confirm_delete(frame, plan),
+        Popup::ConfirmDelete(plan) => app.confirm_clipped = !render_confirm_delete(frame, plan),
         Popup::EditSecret(state) => render_edit_secret(frame, state),
         Popup::SetSecret(state) => render_set_secret(frame, state),
         Popup::None => {}
@@ -625,54 +625,60 @@ fn render_secret_detail(app: &App, frame: &mut Frame, secret_key: &str) {
     frame.render_widget(detail_block, area);
 }
 
-fn render_confirm_delete(frame: &mut Frame, plan: &DeletePlan) {
-    let area = centered_rect(60, 50, frame.area());
+/// Draw the delete confirmation. Returns `false`, asking for a larger terminal
+/// instead, if what would be deleted does not fit.
+fn render_confirm_delete(frame: &mut Frame, plan: &DeletePlan) -> bool {
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(4).min(80);
+    // Inside the borders, with a margin of two on each side
+    let text_width = usize::from(width.saturating_sub(6));
+    let indented = |text: &str, style: Style| {
+        wrap_chars(text, text_width)
+            .into_iter()
+            .map(move |part| Line::from(vec![Span::raw("  "), Span::styled(part, style)]))
+    };
+    let key_style = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
 
-    let lines = vec![
-        Line::from(""),
-        Line::from(vec![
-            Span::raw("  Delete secret "),
-            Span::styled(
-                &plan.key,
-                Style::default()
-                    .add_modifier(Modifier::BOLD)
-                    .fg(Colors::yellow()),
-            ),
-            Span::raw("?"),
-        ]),
-        Line::from(""),
-        Line::from(format!(
-            "  Removes it from {} (profile {}).",
-            plan.target.display(),
-            plan.write_profile
-        )),
-        Line::from("  A value stored at a remote provider is kept."),
-        Line::from(""),
-        Line::from(vec![
-            Span::raw("  Press "),
-            Span::styled(
-                "y",
-                Style::default()
-                    .fg(Colors::green())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" to confirm, "),
-            Span::styled(
-                "n",
-                Style::default()
-                    .fg(Colors::red())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" or "),
-            Span::styled(
-                "Esc",
-                Style::default()
-                    .fg(Colors::red())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" to cancel"),
-        ]),
-    ];
+    let mut lines = vec![Line::from("  Delete secret")];
+    lines.extend(indented(&plan.key, key_style(Colors::yellow())));
+    lines.push(Line::from(""));
+    lines.extend(indented(
+        &format!("from profile {} in", plan.write_profile),
+        Style::default(),
+    ));
+    lines.extend(indented(
+        &plan.target.display().to_string(),
+        Style::default(),
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from("  A value stored at a remote provider is kept."));
+    lines.push(Line::from(vec![
+        Span::raw("  Press "),
+        Span::styled("y", key_style(Colors::green())),
+        Span::raw(" to confirm, "),
+        Span::styled("n", key_style(Colors::red())),
+        Span::raw(" or "),
+        Span::styled("Esc", key_style(Colors::red())),
+        Span::raw(" to cancel"),
+    ]));
+
+    // Wide enough for the fixed lines above
+    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    let fits = width >= 50 && height <= screen.height;
+    let (width, height) = if fits {
+        (width, height)
+    } else {
+        lines = vec![Line::from(
+            "Terminal too small to show what would be deleted. Enlarge it, or press Esc.",
+        )];
+        (screen.width, screen.height.min(6))
+    };
+    let area = Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    );
 
     let confirm_block = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::default()
@@ -683,6 +689,26 @@ fn render_confirm_delete(frame: &mut Frame, plan: &DeletePlan) {
 
     frame.render_widget(Clear, area);
     frame.render_widget(confirm_block, area);
+    fits
+}
+
+/// Split `text` into pieces at most `width` columns wide, without dropping any
+/// of it
+fn wrap_chars(text: &str, width: usize) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let columns = Span::raw(c.to_string()).width();
+        if used + columns > width && used > 0 {
+            parts.push(String::new());
+            used = 0;
+        }
+        used += columns;
+        if let Some(part) = parts.last_mut() {
+            part.push(c);
+        }
+    }
+    parts
 }
 
 fn render_edit_secret(frame: &mut Frame, state: &EditState) {

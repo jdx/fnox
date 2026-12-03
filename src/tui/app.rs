@@ -128,6 +128,10 @@ pub struct App {
     /// The save or delete in progress, if any; only one runs at a time
     pending_save: Option<PendingSave>,
 
+    /// Set by rendering when the delete confirmation does not fit, so `y`
+    /// cannot confirm something unseen
+    pub confirm_clipped: bool,
+
     /// Available profiles
     pub available_profiles: Vec<String>,
 
@@ -216,6 +220,7 @@ impl App {
             stale_keys: HashSet::new(),
             bypass_daemon: false,
             pending_save: None,
+            confirm_clipped: false,
             available_profiles,
             profile_picker_index: 0,
             providers,
@@ -554,7 +559,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 // Refresh - reload secrets
-                self.refresh();
+                self.reload_stale_config_and_refresh();
             }
             KeyCode::Char('c') => {
                 // Copy secret value to clipboard
@@ -695,7 +700,10 @@ impl App {
             return;
         };
         match self.delete_request(key.clone()).plan() {
-            Ok(plan) => self.popup = Popup::ConfirmDelete(plan),
+            Ok(plan) => {
+                self.confirm_clipped = false;
+                self.popup = Popup::ConfirmDelete(plan);
+            }
             Err(e) => {
                 self.error_message = Some(format!("Failed to delete {key}: {}", describe(&e)));
             }
@@ -708,7 +716,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
                 self.popup = Popup::None;
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
+            KeyCode::Char('y') | KeyCode::Char('Y') if !self.confirm_clipped => {
                 if let Popup::ConfirmDelete(plan) = &self.popup {
                     let plan = plan.clone();
                     self.start_delete(plan);
@@ -1175,6 +1183,21 @@ impl App {
                 self.error_message = Some(format!("Failed to load profile: {}", describe(&e)));
             }
         }
+    }
+
+    /// Refresh, first loading the config again if that failed after a write.
+    /// The values stay hidden while it still fails.
+    fn reload_stale_config_and_refresh(&mut self) {
+        if !self.stale_keys.is_empty() {
+            let reloaded =
+                Config::load_smart_for_profiles(&self.daemon_context.config, &self.profile_stack)
+                    .and_then(|config| self.adopt_config(config, ""));
+            if let Err(e) = reloaded {
+                self.error_message = Some(format!("Failed to reload the config: {}", describe(&e)));
+                return;
+            }
+        }
+        self.refresh();
     }
 
     /// Refresh secrets by re-resolving them
@@ -1841,6 +1864,70 @@ TOKEN = { default = "b" }
         let error = app.error_message.clone().unwrap();
         assert!(error.contains("Nothing was deleted"), "{error}");
         assert!(std::fs::read_to_string(&path).unwrap().contains("TOKEN"));
+    }
+
+    #[tokio::test]
+    async fn the_nested_entry_is_kept_when_the_confirmed_root_one_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.prod.toml");
+        let nested = "[profiles.prod.secrets]\nTOKEN = { default = \"nested\" }\n";
+        std::fs::write(
+            &path,
+            format!("[secrets]\nTOKEN = {{ default = \"root\" }}\n\n{nested}"),
+        )
+        .unwrap();
+        let (mut app, mut rx) = app(&path, "prod");
+
+        press(&mut app, KeyCode::Char('d'));
+        std::fs::write(&path, nested).unwrap();
+        press(&mut app, KeyCode::Char('y'));
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), nested);
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_that_does_not_fit_cannot_be_accepted() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, _rx) = app(&path, "default");
+        let draw = |app: &mut App, height| {
+            let backend = ratatui::backend::TestBackend::new(80, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| crate::tui::ui::render(app, frame))
+                .unwrap();
+        };
+
+        press(&mut app, KeyCode::Char('d'));
+        draw(&mut app, 8);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.pending_write(), None);
+        assert!(matches!(app.popup, Popup::ConfirmDelete(_)));
+
+        draw(&mut app, 30);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.pending_write(), Some(("deleting", "TOKEN")));
+    }
+
+    #[tokio::test]
+    async fn refresh_loads_the_config_that_failed_to_load_after_a_write() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, _rx) = app(&path, "default");
+        app.mark_values_stale("TOKEN".to_string());
+
+        std::fs::write(&path, "not toml [").unwrap();
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.error_message.is_some());
+        assert_eq!(app.resolved_values["TOKEN"], None);
+
+        std::fs::write(&path, "[secrets]\nOTHER = { default = \"b\" }\n").unwrap();
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.error_message, None);
+        assert_eq!(app.secrets.keys().collect::<Vec<_>>(), ["OTHER"]);
+        assert!(app.stale_keys.is_empty());
     }
 
     #[tokio::test]
