@@ -126,6 +126,9 @@ struct SecretEntry {
     /// Whether another file overrides this entry, which is then shown with its
     /// stored value as written
     is_overridden: bool,
+    /// For an overridden entry, the `default_provider` the edited file itself
+    /// declares for it
+    own_default_provider: Option<String>,
 }
 
 impl EditCommand {
@@ -162,6 +165,7 @@ impl EditCommand {
             &config,
             &path,
             "default",
+            &file_config,
             &file_config.secrets,
             &mut all_secrets,
         )
@@ -171,6 +175,7 @@ impl EditCommand {
                 &config,
                 &path,
                 profile_name,
+                &file_config,
                 &profile_config.secrets,
                 &mut all_secrets,
             )
@@ -558,6 +563,7 @@ impl EditCommand {
         config: &Config,
         path: &Path,
         profile: &str,
+        file_config: &Config,
         secrets: &IndexMap<String, SecretConfig>,
         all_secrets: &mut Vec<SecretEntry>,
     ) -> Result<()> {
@@ -574,6 +580,12 @@ impl EditCommand {
                     is_read_only: false,
                     provider_name: secret_config.provider().map(String::from),
                     is_overridden: true,
+                    own_default_provider: file_config
+                        .profiles
+                        .get(profile)
+                        .and_then(|p| p.default_provider())
+                        .or_else(|| file_config.default_provider())
+                        .map(String::from),
                 });
                 continue;
             }
@@ -609,6 +621,7 @@ impl EditCommand {
                 is_read_only,
                 provider_name: resolved_provider_name,
                 is_overridden: false,
+                own_default_provider: None,
             });
         }
         Ok(())
@@ -1055,8 +1068,17 @@ impl EditCommand {
                 tracing::debug!("Secret '{}' changed, re-encrypting", key_str);
                 let provider_to_use = if let Some(ref prov) = explicit_provider {
                     Some(prov.clone())
-                } else {
+                } else if !secret_entry.is_overridden {
                     config.get_default_provider(&profile_stack)?
+                } else if let Some(ref own) = secret_entry.own_default_provider {
+                    Some(own.clone())
+                } else if config.get_default_provider(&profile_stack)?.is_none() {
+                    None
+                } else {
+                    // The default may be the overriding file's, such as `plain`
+                    return Err(FnoxError::Config(format!(
+                        "Secret '{key_str}' is overridden by another file and this file sets no `default_provider` for it; set `provider` on the secret to store a new value"
+                    )));
                 };
                 let encrypted_value = if let Some(provider_name) = provider_to_use {
                     let providers = config.get_providers(&profile_stack)?;

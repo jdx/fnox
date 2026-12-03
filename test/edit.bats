@@ -1244,8 +1244,8 @@ EOT
 	cat >"$TEST_DIR/editor.sh" <<EOT
 #!/bin/sh
 grep -q 'value = "$cipher"' "\$1" || exit 1
-sed 's|"$cipher"|"changed789"|' "\$1" >"\$1.new" && cat "\$1.new" >"\$1"
-rm "\$1.new"
+# Not sed: BSD sed rejects a substitution as long as an age ciphertext
+OLD='$cipher' perl -pi -e 's/\Q\$ENV{OLD}\E/changed789/' "\$1"
 EOT
 	chmod +x "$TEST_DIR/editor.sh"
 
@@ -1316,4 +1316,54 @@ EOT
 	assert_output --partial "Cannot change the provider of secret 'TOKEN'"
 	run diff fnox.toml.orig fnox.toml
 	assert_success
+}
+
+# A secret naming no provider, overridden by a file whose default is `plain`
+write_overridden_without_provider() {
+	cat >fnox.toml <<EOT
+root = true
+$1
+
+$(printf '%s\n' "$AGE_PROVIDER")
+
+[secrets]
+TOKEN = { value = "stored" }
+EOT
+	cat >fnox.local.toml <<'EOT'
+default_provider = "plain"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+TOKEN = { default = "local-default" }
+EOT
+	printf '#!/bin/sh\nsed \047s/"stored"/"changed789"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+}
+
+@test "edit does not store an overridden secret's new value with the overriding default provider" {
+	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
+	write_overridden_without_provider ""
+	cp fnox.toml fnox.toml.orig
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_failure
+	assert_output --partial "set \`provider\` on the secret"
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}
+
+@test "edit stores an overridden secret's new value with the file's own default provider" {
+	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
+	write_overridden_without_provider 'default_provider = "age"'
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run grep changed789 fnox.toml
+	assert_failure
+	rm fnox.local.toml
+	run fnox get TOKEN
+	assert_success
+	assert_output "changed789"
 }
