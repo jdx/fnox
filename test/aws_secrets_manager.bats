@@ -323,6 +323,7 @@ EOF
 	sed -i.bak "s|^type = \"aws-sm\"|&\nkms_key_id = \"$key_id\"|" "$FNOX_CONFIG_FILE"
 
 	local name="KMS_SECRET_$$_$RANDOM"
+	export TEST_SECRET_NAME="fnox-test/$name"
 	run "$FNOX_BIN" set "$name" "kms-value" --provider sm
 	assert_success
 
@@ -335,9 +336,4 @@ EOF
 	run "$FNOX_BIN" get "$name"
 	assert_success
 	assert_output "kms-value"
-
-	aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager delete-secret \
-		--secret-id "fnox-test/$name" \
-		--force-delete-without-recovery \
-		--region "$SM_REGION" >/dev/null 2>&1 || true
 }
