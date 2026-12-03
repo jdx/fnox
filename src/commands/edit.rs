@@ -301,6 +301,11 @@ impl EditCommand {
                 suggestion: format_suggestions(&similar),
             }
         })?;
+        if secret_config.is_read_only() {
+            return Err(FnoxError::SecretReadOnly {
+                key: key.to_string(),
+            });
+        }
 
         let provider_name = match secret_config.provider() {
             Some(name) => Some(name.to_string()),
@@ -903,6 +908,29 @@ impl EditCommand {
                     return Err(FnoxError::Config(format!(
                         "Cannot change `source` of secret '{key_str}' with `fnox edit`; use `fnox set --source` instead"
                     )));
+                }
+            }
+
+            // `read_only` is judged on the config as it was when the editor
+            // opened; an entry added in the editor may set its own
+            let managed_externally = match secrets_map.get(&lookup_key) {
+                Some(entry) => {
+                    config.is_secret_read_only(&profile_stack, &key_str)?
+                        || entry.original_config.is_read_only()
+                }
+                None => value
+                    .as_table_like()
+                    .and_then(|t| t.get("read_only"))
+                    .and_then(|v| v.as_bool())
+                    .map_or_else(|| config.is_secret_read_only(&profile_stack, &key_str), Ok)?,
+            };
+            if managed_externally {
+                let unchanged = secrets_map.get(&lookup_key).is_some_and(|entry| {
+                    Some(plaintext) == entry.plaintext_value.as_deref()
+                        && explicit_provider.as_deref() == entry.original_config.provider()
+                });
+                if !unchanged {
+                    return Err(FnoxError::SecretReadOnly { key: key_str });
                 }
             }
 

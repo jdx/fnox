@@ -132,6 +132,20 @@ impl ImportCommand {
             config::validate_secret_name(key)?;
         }
 
+        let mut read_only = Vec::new();
+        for key in secrets.keys() {
+            if merged_config.is_secret_read_only(std::slice::from_ref(&write_profile), key)? {
+                read_only.push(key.as_str());
+            }
+        }
+        // Refuse the whole import rather than apply part of it
+        if !read_only.is_empty() {
+            read_only.sort_unstable();
+            return Err(FnoxError::ImportReadOnlySecrets {
+                keys: read_only.join(", "),
+            });
+        }
+
         if secrets.is_empty() {
             println!("No secrets to import");
             return Ok(());

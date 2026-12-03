@@ -392,6 +392,23 @@ impl SetCommand {
             ));
         }
 
+        // Refuse a read-only secret before asking for its value. Only changes to
+        // metadata, which leave the value and where it is stored alone, pass.
+        let read_only = config.is_secret_read_only(&write_profile_stack, self.key())?;
+        let writes_value = !has_metadata
+            || self.value.is_some()
+            || self.generate
+            || self.from_file.is_some()
+            || self.open
+            || self.provider.is_some()
+            || self.key_name.is_some()
+            || self.source.is_some();
+        if read_only && writes_value {
+            return Err(FnoxError::SecretReadOnly {
+                key: self.key().to_string(),
+            });
+        }
+
         // Get the secret value if provided. It stays bytes until it is encoded below,
         // so `--base64-encode` can store binary data read from a file or stdin.
         let mut generated: Option<String> = None;
@@ -451,6 +468,13 @@ impl SetCommand {
                 .map_err(|e| FnoxError::Config(format!("Failed to read input: {}", e)))?;
             Some(value.into_bytes())
         };
+
+        // A value piped in alongside metadata
+        if read_only && secret_value.is_some() {
+            return Err(FnoxError::SecretReadOnly {
+                key: self.key().to_string(),
+            });
+        }
 
         // Check if secret should be base64 encoded; otherwise it has to be text
         let secret_value = secret_value

@@ -35,6 +35,8 @@ You can also click to select and scroll with the mouse.
 
 `e` and `s` change values only for the current session; nothing is written to `fnox.toml`. Deleting isn't supported. To make a change permanent, use `fnox set` or `fnox remove`.
 
+Secrets with [`read_only = true`](/reference/configuration#read-only) are marked `ro` in the list, and `e` and `s` refuse them.
+
 ## See also
 
 - [Profiles](/guide/profiles): what the profile picker switches between.

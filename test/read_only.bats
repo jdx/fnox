@@ -1,0 +1,139 @@
+#!/usr/bin/env bats
+
+load 'test_helper/common_setup'
+
+setup() {
+	_common_setup
+	if ! command -v age-keygen >/dev/null 2>&1; then
+		skip "age-keygen not installed"
+	fi
+	local keygen_output public_key
+	keygen_output=$(age-keygen -o key.txt 2>&1)
+	public_key=$(echo "$keygen_output" | grep "^Public key:" | cut -d' ' -f3)
+	cat >fnox.toml <<EOF2
+root = true
+default_provider = "age"
+
+[providers.age]
+type = "age"
+recipients = ["$public_key"]
+key_file = "key.txt"
+
+[secrets]
+EOF2
+	"$FNOX_BIN" set MANAGED original
+	sed -i.bak 's/^\(MANAGED.*\) }$/\1, read_only = true }/' fnox.toml
+	grep -q 'read_only = true' fnox.toml
+	cp fnox.toml fnox.toml.orig
+}
+
+teardown() {
+	_common_teardown
+}
+
+assert_refused() {
+	assert_failure
+	assert_output --partial "read-only"
+}
+
+@test "a read-only secret is still read" {
+	run "$FNOX_BIN" get MANAGED
+	assert_success
+	assert_output "original"
+}
+
+@test "set refuses to write a read-only secret" {
+	run "$FNOX_BIN" set MANAGED changed
+	assert_refused
+	run "$FNOX_BIN" set MANAGED --generate --force
+	assert_refused
+	run "$FNOX_BIN" set MANAGED --provider age
+	assert_refused
+	run "$FNOX_BIN" set MANAGED --key-name other
+	assert_refused
+	run "$FNOX_BIN" set MANAGED changed --dry-run
+	assert_refused
+	run sh -c 'echo changed | "$FNOX_BIN" set MANAGED --description note'
+	assert_refused
+	# Refused before the value is read
+	run sh -c '"$FNOX_BIN" set MANAGED </dev/null'
+	assert_refused
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
+@test "set still changes a read-only secret's metadata" {
+	run sh -c '"$FNOX_BIN" set MANAGED --description "from terraform" </dev/null'
+	assert_success
+	run grep MANAGED fnox.toml
+	assert_output --partial 'read_only = true'
+	assert_output --partial 'from terraform'
+}
+
+@test "a profile override keeps read_only unless it lifts it" {
+	run "$FNOX_BIN" -P prod set MANAGED changed
+	assert_refused
+
+	cat >>fnox.toml <<'EOF2'
+
+[profiles.prod.secrets]
+MANAGED = { default = "prod-value" }
+
+[profiles.dev.secrets]
+MANAGED = { default = "dev-value", read_only = false }
+EOF2
+	run "$FNOX_BIN" -P prod set MANAGED changed
+	assert_refused
+	run "$FNOX_BIN" -P dev set MANAGED changed
+	assert_success
+}
+
+@test "a local override file keeps read_only" {
+	cat >fnox.local.toml <<'EOF2'
+[secrets]
+MANAGED = { default = "local-value" }
+EOF2
+	run "$FNOX_BIN" set MANAGED changed
+	assert_refused
+}
+
+@test "import refuses to overwrite a read-only secret and imports nothing" {
+	printf 'OTHER=1\nMANAGED=changed\n' >.env
+	run "$FNOX_BIN" import -i .env -p age --force
+	assert_refused
+	assert_output --partial MANAGED
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+
+	run "$FNOX_BIN" import -i .env -p age --force --filter '^OTHER$'
+	assert_success
+}
+
+@test "edit KEY refuses a read-only secret without opening the editor" {
+	EDITOR=false run "$FNOX_BIN" edit MANAGED
+	assert_refused
+}
+
+@test "edit refuses a changed read-only value" {
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed 's/original/changed/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" edit
+	assert_refused
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
+@test "edit without changes leaves a read-only secret alone" {
+	EDITOR=true run "$FNOX_BIN" edit
+	assert_success
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
+@test "remove drops a read-only entry from the config" {
+	run "$FNOX_BIN" remove MANAGED
+	assert_success
+}

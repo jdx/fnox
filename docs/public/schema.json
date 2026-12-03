@@ -2317,6 +2317,10 @@
           "format": "uint",
           "minimum": 1
         },
+        "read_only": {
+          "description": "Whether the secret is managed outside fnox (default: false). fnox still\nreads it, but `fnox set`, `fnox edit`, `fnox import` and MCP secret\nrequests refuse to write it. An entry that overrides this one in a\nprofile or a later config file keeps the setting unless it sets its own.",
+          "type": ["boolean", "null"]
+        },
         "sync": {
           "description": "Cached sync data (provider + encrypted value from `fnox sync`)",
           "anyOf": [

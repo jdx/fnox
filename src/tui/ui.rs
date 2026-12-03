@@ -173,6 +173,9 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
     let is_focused = app.focus == Focus::Secrets;
     let filtered = app.filtered_secrets();
 
+    // The read-only column only takes space when some secret needs it
+    let mark_read_only = app.secrets.values().any(|secret| secret.is_read_only());
+
     let items: Vec<ListItem> = filtered
         .iter()
         .map(|key| {
@@ -200,14 +203,26 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
                 Span::styled("<not set>", Style::default().fg(Colors::red()))
             };
 
-            let line = Line::from(vec![
+            let mut spans = vec![
                 Span::raw(format!("{:<30}", key)),
                 Span::styled(
                     format!("{:<15}", provider),
                     Style::default().fg(Colors::cyan()),
                 ),
-                value_status,
-            ]);
+            ];
+            if mark_read_only {
+                let mark = if secret_config.is_read_only() {
+                    "ro"
+                } else {
+                    ""
+                };
+                spans.push(Span::styled(
+                    format!("{mark:<4}"),
+                    Style::default().fg(Colors::yellow()),
+                ));
+            }
+            spans.push(value_status);
+            let line = Line::from(spans);
 
             ListItem::new(line)
         })
@@ -508,6 +523,13 @@ fn render_secret_detail(app: &App, frame: &mut Frame, secret_key: &str) {
             lines.push(Line::from(vec![
                 Span::styled("Provider: ", Style::default().fg(Colors::cyan())),
                 Span::raw(provider),
+            ]));
+        }
+
+        if config.is_read_only() {
+            lines.push(Line::from(vec![
+                Span::styled("Read-only: ", Style::default().fg(Colors::cyan())),
+                Span::raw("yes (managed outside fnox)"),
             ]));
         }
 

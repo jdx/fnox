@@ -43,14 +43,14 @@ FNOX_CONFIG_DIR=/nonexistent fnox -c ./ci.toml get MY_SECRET
 
 ### Merge rules
 
-| Field                                                                 | When a later file sets it                                                                       |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `providers.<name>`                                                    | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.   |
-| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                   | Replaces the earlier entry of that name as a whole. Fields are not merged.                      |
-| `profiles.<name>`                                                     | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
-| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec` | Replaced.                                                                                       |
-| `daemon`, `mcp`                                                       | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
-| `proxy`                                                               | Replaced as a whole, including every rule.                                                      |
+| Field                                                                 | When a later file sets it                                                                                   |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `providers.<name>`                                                    | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.               |
+| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                   | Replaces the earlier entry of that name as a whole. Only a secret's [`read_only`](#read-only) carries over. |
+| `profiles.<name>`                                                     | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced.             |
+| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec` | Replaced.                                                                                                   |
+| `daemon`, `mcp`                                                       | Merged field by field. `mcp.secrets` is replaced as a whole.                                                |
+| `proxy`                                                               | Replaced as a whole, including every rule.                                                                  |
 
 ### Path values
 
@@ -229,6 +229,7 @@ Secret names are environment variable names: they must match `^[A-Za-z_][A-Za-z0
 | `daemon_cache`  | boolean                         | `true`                       | Set `false` to resolve this secret directly instead of from the daemon cache.                           |
 | `cache_ttl`     | duration                        | provider or `[daemon]` value | Sliding TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.          |
 | `max_cache_ttl` | duration                        | provider or `[daemon]` value | Absolute TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.         |
+| `read_only`     | boolean                         | `false`                      | Refuse to write the secret. See [`read_only`](#read-only).                                              |
 | `sync`          | table                           | none                         | Encrypted cache written by `fnox sync`.                                                                 |
 | `push`          | array of strings                | none                         | [Push targets](#push-targets) that `fnox push` copies the value into.                                   |
 
@@ -323,6 +324,29 @@ API_KEY = { provider = "kv", value = "api-key" }      # redacted
 DB_PASSWORD = { provider = "aws", value = "db-credentials", json_path = "credentials.password" }
 USERNAME = { provider = "pass", value = "master", line = 2 }
 ```
+
+### `read_only` {#read-only}
+
+Set `read_only = true` on a secret that something else manages, such as a parameter Terraform creates or a key a rotation job replaces. Secrets you manage with fnox can use the same provider:
+
+```toml
+[secrets]
+DATABASE_URL = { provider = "ps", value = "DATABASE_URL", read_only = true }
+LOG_LEVEL = { provider = "ps", value = "LOG_LEVEL" }
+```
+
+fnox reads, checks and injects a read-only secret like any other, but refuses to write it:
+
+- `fnox set` fails before asking for a value. This includes `--generate`, `--provider`, `--key-name` and `--source`. Changing only `--description`, `--url`, `--if-missing` or `--default` is allowed.
+- `fnox edit` refuses to change its value or provider, and `fnox import` refuses an input that contains it.
+- The MCP `request_secret` tool does not ask for it.
+- `fnox tui` marks it `ro` and does not open it for editing.
+
+`fnox sync`, `fnox reencrypt` and `fnox push` still work, because they do not change the value at its source. `fnox remove` still removes the entry from the config.
+
+An entry that overrides a read-only one in a [profile](/guide/profiles) or a later config file stays read-only, even when it changes the provider. Set `read_only = false` on the override to allow writes.
+
+This guards against mistakes; it is not access control. Anyone who can edit the config can remove it, and it does not stop another entry that points at the same item from writing it. Use your provider's permissions to enforce who can write.
 
 ### `sync`
 
