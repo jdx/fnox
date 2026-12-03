@@ -129,6 +129,8 @@ struct EditConfigs<'a> {
     opened: &'a Config,
     /// The edited file and its imports, with the providers needed to re-encrypt
     edited: &'a Config,
+    /// The profile the edited file's root secrets belong to
+    root_profile: &'a str,
 }
 
 impl EditCommand {
@@ -208,8 +210,13 @@ impl EditCommand {
                 .flatten();
         }
 
+        // The root secrets of a profile file such as `fnox.prod.toml` belong to
+        // that profile
+        let root_profile = crate::config::profile_name_from_file(&cli.config)
+            .unwrap_or_else(|| "default".to_string());
+
         // Step 4: Create temporary file with decrypted TOML
-        let temp_file = self.create_decrypted_temp_file(&doc, &all_secrets)?;
+        let temp_file = self.create_decrypted_temp_file(&doc, &root_profile, &all_secrets)?;
         let temp_path = temp_file.path().to_path_buf();
 
         // Step 5: Open editor on temp file
@@ -251,6 +258,7 @@ impl EditCommand {
             EditConfigs {
                 opened: &config,
                 edited: &modified_config,
+                root_profile: &root_profile,
             },
             &doc,
             &mut modified_doc,
@@ -640,6 +648,7 @@ impl EditCommand {
     fn create_decrypted_temp_file(
         &self,
         doc: &DocumentMut,
+        root_profile: &str,
         all_secrets: &[SecretEntry],
     ) -> Result<NamedTempFile> {
         let mut temp_file = tempfile::Builder::new()
@@ -677,7 +686,7 @@ impl EditCommand {
             .get_mut("secrets")
             .and_then(|item| item.as_table_mut())
         {
-            self.replace_secrets_in_table(secrets_table, "default", &secrets_map)?;
+            self.replace_secrets_in_table(secrets_table, root_profile, &secrets_map)?;
         }
 
         // Replace values in [profiles.*] sections
@@ -766,7 +775,7 @@ impl EditCommand {
                 configs,
                 file_doc.get("secrets").and_then(Item::as_table),
                 secrets_table,
-                "default",
+                configs.root_profile,
                 &secrets_map,
                 pending_sources,
             )

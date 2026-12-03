@@ -134,7 +134,7 @@ impl ImportCommand {
 
         let mut read_only = Vec::new();
         for key in secrets.keys() {
-            if merged_config.is_secret_read_only(std::slice::from_ref(&write_profile), key)? {
+            if merged_config.is_secret_write_protected(&profile, &write_profile, key)? {
                 read_only.push(key.as_str());
             }
         }

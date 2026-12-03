@@ -394,7 +394,7 @@ impl SetCommand {
 
         // Refuse a read-only secret before asking for its value. Only changes to
         // metadata, which leave the value and where it is stored alone, pass.
-        let read_only = config.is_secret_read_only(&write_profile_stack, self.key())?;
+        let read_only = config.is_secret_write_protected(profile, &write_profile, self.key())?;
         let writes_value = !has_metadata
             || self.value.is_some()
             || self.generate

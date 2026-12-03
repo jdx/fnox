@@ -181,6 +181,59 @@ EOF2
 	assert_success
 }
 
+@test "a write profile cannot drop read_only set by an earlier active profile" {
+	cat >>fnox.toml <<'EOF2'
+
+[profiles.a.secrets]
+OTHER = { default = "a", read_only = true }
+
+[profiles.b.secrets]
+OTHER = { default = "b" }
+EOF2
+	cp fnox.toml fnox.toml.orig
+	run "$FNOX_BIN" -P a -P b --write-profile b set OTHER changed
+	assert_refused
+	printf 'OTHER=changed\n' >.env
+	run "$FNOX_BIN" -P a -P b --write-profile b import -i .env -p age --force
+	assert_refused
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
+@test "edit of a profile file keeps read_only inherited by its root secrets" {
+	"$FNOX_BIN" set SOURCE from-profile-file
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+		echo '[secrets]'
+		grep '^SOURCE' fnox.toml | sed 's/^SOURCE/OTHER/'
+	} >fnox.prod.toml
+	cp fnox.prod.toml fnox.prod.toml.orig
+	mkdir global
+	cat >global/config.toml <<'EOF2'
+[profiles.prod.secrets]
+OTHER = { default = "global", read_only = true }
+EOF2
+	export FNOX_CONFIG_DIR="$PWD/global"
+
+	EDITOR=true run "$FNOX_BIN" -c ./fnox.prod.toml edit
+	assert_success
+	run cmp fnox.prod.toml fnox.prod.toml.orig
+	assert_success
+
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed 's/from-profile-file/changed/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" -c ./fnox.prod.toml edit
+	assert_refused
+	run cmp fnox.prod.toml fnox.prod.toml.orig
+	assert_success
+}
+
 @test "read_only set between a parent config and a local override holds" {
 	mkdir project
 	cd project || exit 1

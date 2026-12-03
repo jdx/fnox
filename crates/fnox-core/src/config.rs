@@ -2746,6 +2746,24 @@ impl Config {
         self.is_secret_read_only_with_no_defaults(profiles, key, Settings::get().no_defaults)
     }
 
+    /// Whether writing `key` to `write_profile` must be refused: it is read-only
+    /// as the active profiles read it, or in a write profile other than the
+    /// last of them.
+    pub fn is_secret_write_protected(
+        &self,
+        active: &[String],
+        write_profile: &str,
+        key: &str,
+    ) -> Result<bool> {
+        if self.is_secret_read_only(active, key)? {
+            return Ok(true);
+        }
+        if active.last().is_some_and(|last| last == write_profile) {
+            return Ok(false);
+        }
+        self.is_secret_read_only(&[write_profile.to_string()], key)
+    }
+
     fn is_secret_read_only_with_no_defaults(
         &self,
         profiles: &[String],
