@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 use crate::tui::app::{App, EditState, Focus, Popup, SetField, SetState};
+use crate::tui::delete::DeletePlan;
 
 /// Color palette that respects --no-color flag
 struct Colors;
@@ -89,7 +90,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         Popup::Help => render_help_popup(frame),
         Popup::ProfilePicker => render_profile_picker(app, frame),
         Popup::SecretDetail(key) => render_secret_detail(app, frame, key),
-        Popup::ConfirmDelete(key) => render_confirm_delete(frame, key),
+        Popup::ConfirmDelete(plan) => render_confirm_delete(frame, plan),
         Popup::EditSecret(state) => render_edit_secret(frame, state),
         Popup::SetSecret(state) => render_set_secret(frame, state),
         Popup::None => {}
@@ -260,9 +261,14 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     // Build status text with optional status message
     let mut status_parts = Vec::new();
 
-    if let Some(key) = app.saving_key() {
+    if let Some((action, key)) = app.pending_write() {
+        let action = if action == "saving" {
+            "Saving"
+        } else {
+            "Deleting"
+        };
         status_parts.push(Span::styled(
-            format!("Saving {}... │ ", key),
+            format!("{action} {key}... │ "),
             Style::default()
                 .fg(Colors::yellow())
                 .add_modifier(Modifier::BOLD),
@@ -619,15 +625,15 @@ fn render_secret_detail(app: &App, frame: &mut Frame, secret_key: &str) {
     frame.render_widget(detail_block, area);
 }
 
-fn render_confirm_delete(frame: &mut Frame, secret_key: &str) {
-    let area = centered_rect(50, 25, frame.area());
+fn render_confirm_delete(frame: &mut Frame, plan: &DeletePlan) {
+    let area = centered_rect(60, 50, frame.area());
 
     let lines = vec![
         Line::from(""),
         Line::from(vec![
             Span::raw("  Delete secret "),
             Span::styled(
-                secret_key,
+                &plan.key,
                 Style::default()
                     .add_modifier(Modifier::BOLD)
                     .fg(Colors::yellow()),
@@ -635,7 +641,12 @@ fn render_confirm_delete(frame: &mut Frame, secret_key: &str) {
             Span::raw("?"),
         ]),
         Line::from(""),
-        Line::from("  This will remove the secret from your config file."),
+        Line::from(format!(
+            "  Removes it from {} (profile {}).",
+            plan.target.display(),
+            plan.write_profile
+        )),
+        Line::from("  A value stored at a remote provider is kept."),
         Line::from(""),
         Line::from(vec![
             Span::raw("  Press "),
@@ -663,7 +674,7 @@ fn render_confirm_delete(frame: &mut Frame, secret_key: &str) {
         ]),
     ];
 
-    let confirm_block = Paragraph::new(lines).block(
+    let confirm_block = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::default()
             .title(" Confirm Delete ")
             .borders(Borders::ALL)

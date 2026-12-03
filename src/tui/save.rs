@@ -219,7 +219,7 @@ pub(super) fn describe(error: &FnoxError) -> String {
 /// Whether the entry `write_profile` reads for `key` is that profile's own,
 /// rather than one it inherits from top-level `[secrets]` or another profile.
 /// Writing the profile's table in a lower file would not override its own.
-fn in_write_layer(config: &Config, write_profile: &str, key: &str) -> bool {
+pub(super) fn in_write_layer(config: &Config, write_profile: &str, key: &str) -> bool {
     write_profile == "default"
         || config
             .profiles
@@ -248,15 +248,25 @@ fn can_update(
 /// Whether `source` and `target` are config files of one directory and `source`
 /// takes precedence
 fn overrides(source: &Path, target: &Path, profiles: &[String]) -> bool {
+    matches!(ranks(source, target, profiles), (Some(s), Some(t)) if s > t)
+}
+
+/// Where `source` and `target` come in the load order of the config files of
+/// `target`'s directory; `None` for a file that is not one of them
+pub(super) fn ranks(
+    source: &Path,
+    target: &Path,
+    profiles: &[String],
+) -> (Option<usize>, Option<usize>) {
     let Some(mut dir) = target.parent() else {
-        return false;
+        return (None, None);
     };
     if dir.ends_with(".config") {
         dir = dir.parent().unwrap_or(dir);
     }
     let names = config::all_config_filenames(profiles);
     let rank = |path: &Path| names.iter().position(|name| dir.join(name) == path);
-    matches!((rank(source), rank(target)), (Some(s), Some(t)) if s > t)
+    (rank(source), rank(target))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

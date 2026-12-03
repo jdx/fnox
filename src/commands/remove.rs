@@ -1,4 +1,7 @@
+use std::path::Path;
+
 use crate::commands::Cli;
+use crate::commands::set::local_target_path;
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 
@@ -68,53 +71,17 @@ impl RemoveCommand {
         let target_path = if self.global {
             Config::global_config_path()
         } else {
-            let current_dir = std::env::current_dir().map_err(|e| {
-                FnoxError::Config(format!("Failed to get current directory: {}", e))
-            })?;
-            // Match set.rs: use find_local_config when --config is the default,
-            // so profile-specific files (fnox.<profile>.toml) are found.
-            if cli.config == std::path::Path::new(crate::config::DEFAULT_CONFIG_FILENAME) {
-                crate::commands::set::find_default_config(
-                    &current_dir,
-                    &profile,
-                    &write_profile,
-                    cli.walk_up,
-                )
-            } else {
-                current_dir.join(&cli.config)
-            }
+            // The file `fnox set` would write to
+            local_target_path(
+                &cli.config,
+                &profile,
+                cli.write_profile.as_deref(),
+                cli.walk_up,
+            )?
         };
-
-        // Load the target config file directly (not the merged config)
-        if !target_path.exists() {
-            return Err(FnoxError::ConfigFileNotFound {
-                path: target_path.clone(),
-            });
-        }
-
-        let config = Config::load(&target_path)?;
-
-        // Config::load scopes top-level entries from fnox.<profile>.toml into
-        // that profile, so named-profile lookups always use the profile map.
-        let found = if write_profile != "default" {
-            config
-                .profiles
-                .get(&write_profile)
-                .is_some_and(|p| p.secrets.contains_key(self.key()))
-        } else {
-            config.secrets.contains_key(self.key())
-        };
-
-        if !found {
-            return Err(FnoxError::SecretNotFound {
-                key: self.key().to_string(),
-                profile: write_profile.clone(),
-                config_path: Some(target_path),
-                suggestion: None,
-            });
-        }
 
         if self.dry_run {
+            check_target(self.key(), &write_profile, &target_path)?;
             let dry_run_label = console::style("[dry-run]").yellow().bold();
             let styled_key = console::style(self.key()).cyan();
             let styled_profile = console::style(&write_profile).magenta();
@@ -130,17 +97,7 @@ impl RemoveCommand {
                 );
             }
         } else {
-            // Remove secret directly from the TOML document, preserving comments
-            let removed =
-                Config::remove_secret_from_source(self.key(), &write_profile, &target_path)?;
-            if !removed {
-                return Err(FnoxError::SecretNotFound {
-                    key: self.key().to_string(),
-                    profile: Config::display_profiles(&profile),
-                    config_path: Some(target_path),
-                    suggestion: None,
-                });
-            }
+            remove_at(self.key(), &write_profile, &target_path)?;
             let check = console::style("✓").green();
             let styled_key = console::style(self.key()).cyan();
             let styled_profile = console::style(&write_profile).magenta();
@@ -155,5 +112,54 @@ impl RemoveCommand {
         }
 
         Ok(())
+    }
+}
+
+/// Check that `target`, read on its own, defines `key` for `write_profile`
+pub(crate) fn check_target(key: &str, write_profile: &str, target: &Path) -> Result<()> {
+    // Load the target config file directly (not the merged config)
+    if !target.exists() {
+        return Err(FnoxError::ConfigFileNotFound {
+            path: target.to_path_buf(),
+        });
+    }
+
+    let config = Config::load(target)?;
+
+    // Config::load scopes top-level entries from fnox.<profile>.toml into
+    // that profile, so named-profile lookups always use the profile map.
+    let found = if write_profile != "default" {
+        config
+            .profiles
+            .get(write_profile)
+            .is_some_and(|p| p.secrets.contains_key(key))
+    } else {
+        config.secrets.contains_key(key)
+    };
+
+    if found {
+        Ok(())
+    } else {
+        Err(not_found(key, write_profile, target))
+    }
+}
+
+/// Delete `key` of `write_profile` from `target`, as `fnox remove` does
+pub(crate) fn remove_at(key: &str, write_profile: &str, target: &Path) -> Result<()> {
+    check_target(key, write_profile, target)?;
+    // Remove secret directly from the TOML document, preserving comments
+    if Config::remove_secret_from_source(key, write_profile, target)? {
+        Ok(())
+    } else {
+        Err(not_found(key, write_profile, target))
+    }
+}
+
+fn not_found(key: &str, write_profile: &str, target: &Path) -> FnoxError {
+    FnoxError::SecretNotFound {
+        key: key.to_string(),
+        profile: write_profile.to_string(),
+        config_path: Some(target.to_path_buf()),
+        suggestion: None,
     }
 }

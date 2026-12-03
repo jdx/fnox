@@ -22,9 +22,9 @@ impl Drop for TerminalGuard {
 /// Browse secrets in an interactive terminal dashboard
 ///
 /// Opens a full-screen view of the active profile's secrets and providers, where
-/// you can filter, switch profiles, reveal values, copy them, and edit or add
-/// secrets. Edits are saved the way `fnox set` saves them; use `fnox remove` to
-/// delete a secret. Providers that need a touch or PIN are skipped.
+/// you can filter, switch profiles, reveal values, copy them, and edit, add or
+/// delete secrets. Edits are saved the way `fnox set` saves them, and deletes
+/// work like `fnox remove`. Providers that need a touch or PIN are skipped.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox tui", header = "Open the dashboard"),

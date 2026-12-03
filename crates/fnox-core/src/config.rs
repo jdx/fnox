@@ -265,6 +265,39 @@ pub fn find_local_config_walk_up(dir: &Path, active: &[String], write_profile: &
     find_local_config(dir, &write)
 }
 
+/// Whether `secret_name` of `profile` is, or would be, in the top-level
+/// `[secrets]` of `target_file` rather than in `[profiles.<profile>.secrets]`
+fn uses_root_secrets(
+    doc: &toml_edit::DocumentMut,
+    secret_name: &str,
+    profile: &str,
+    target_file: &Path,
+) -> bool {
+    // A profile file's top-level `[secrets]` belongs to that file's own
+    // profile; any other profile lives under `[profiles.<name>.secrets]`.
+    let own_secrets = match profile_name_from_file(target_file) {
+        Some(file_profile) => file_profile == profile,
+        None => profile == "default",
+    };
+    // A profile file may also declare its own profile under
+    // `[profiles.<name>.secrets]`; use the root table unless only the
+    // nested one has the secret.
+    own_secrets
+        && (profile_name_from_file(target_file).is_none()
+            || doc
+                .get("secrets")
+                .and_then(|s| s.as_table_like())
+                .is_some_and(|t| t.contains_key(secret_name))
+            || !doc
+                .get("profiles")
+                .and_then(|p| p.as_table_like())
+                .and_then(|p| p.get(profile))
+                .and_then(|p| p.as_table_like())
+                .and_then(|p| p.get("secrets"))
+                .and_then(|s| s.as_table_like())
+                .is_some_and(|t| t.contains_key(secret_name)))
+}
+
 /// Check whether a file is a profile-specific config file (e.g.
 /// `fnox.prod.toml` or `.fnox.prod.toml`). Such files use top-level
 /// `[secrets]` to represent the profile's secrets, rather than nesting
@@ -2137,21 +2170,18 @@ impl Config {
         })?;
 
         // Navigate to the secrets table
-        let removed = if profile == "default" || is_profile_file(target_file) {
+        let secrets_item = if uses_root_secrets(&doc, secret_name, profile, target_file) {
             doc.get_mut("secrets")
-                .and_then(|s| s.as_table_mut())
-                .map(|t| t.remove(secret_name).is_some())
-                .unwrap_or(false)
         } else {
             doc.get_mut("profiles")
-                .and_then(|p| p.as_table_mut())
+                .and_then(|p| p.as_table_like_mut())
                 .and_then(|p| p.get_mut(profile))
-                .and_then(|p| p.as_table_mut())
+                .and_then(|p| p.as_table_like_mut())
                 .and_then(|p| p.get_mut("secrets"))
-                .and_then(|s| s.as_table_mut())
-                .map(|t| t.remove(secret_name).is_some())
-                .unwrap_or(false)
         };
+        let removed = secrets_item
+            .and_then(|s| s.as_table_like_mut())
+            .is_some_and(|t| t.remove(secret_name).is_some());
 
         if removed {
             fs::write(target_file, doc.to_string()).map_err(|source| {
@@ -2190,29 +2220,7 @@ impl Config {
             ))
         })?;
 
-        // A profile file's top-level `[secrets]` belongs to that file's own
-        // profile; any other profile lives under `[profiles.<name>.secrets]`.
-        let own_secrets = match profile_name_from_file(target_file) {
-            Some(file_profile) => file_profile == profile,
-            None => profile == "default",
-        };
-        // A profile file may also declare its own profile under
-        // `[profiles.<name>.secrets]`; use the root table unless only the
-        // nested one has the secret.
-        let use_root = own_secrets
-            && (profile_name_from_file(target_file).is_none()
-                || doc
-                    .get("secrets")
-                    .and_then(|s| s.as_table_like())
-                    .is_some_and(|t| t.contains_key(old_name))
-                || !doc
-                    .get("profiles")
-                    .and_then(|p| p.as_table_like())
-                    .and_then(|p| p.get(profile))
-                    .and_then(|p| p.as_table_like())
-                    .and_then(|p| p.get("secrets"))
-                    .and_then(|s| s.as_table_like())
-                    .is_some_and(|t| t.contains_key(old_name)));
+        let use_root = uses_root_secrets(&doc, old_name, profile, target_file);
         let secrets_item: Option<&mut toml_edit::Item> = if use_root {
             doc.get_mut("secrets")
         } else {
@@ -4069,6 +4077,28 @@ mod tests {
                 "expected {invalid:?} to be invalid"
             );
         }
+    }
+
+    #[test]
+    fn removing_from_a_profile_file_uses_the_table_of_the_requested_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.prod.toml");
+        fs::write(
+            &path,
+            r#"[secrets]
+TOKEN = { default = "prod" }
+
+[profiles.staging.secrets]
+TOKEN = { default = "staging" }
+"#,
+        )
+        .unwrap();
+
+        assert!(Config::remove_secret_from_source("TOKEN", "staging", &path).unwrap());
+
+        let config = Config::load(&path).unwrap();
+        assert!(config.profiles["prod"].secrets.contains_key("TOKEN"));
+        assert!(config.profiles["staging"].secrets.is_empty());
     }
 
     #[test]
