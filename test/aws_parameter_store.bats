@@ -6,7 +6,7 @@
 # using LocalStack for mock AWS services.
 #
 # Prerequisites:
-#   1. Start LocalStack: docker run -d -p 4566:4566 -e SERVICES=ssm localstack/localstack
+#   1. Start LocalStack: docker run -d -p 4566:4566 -e SERVICES=ssm,kms localstack/localstack:4
 #   2. Set LOCALSTACK_ENDPOINT=http://localhost:4566
 #   3. Run tests: mise run test:bats -- test/aws_parameter_store.bats
 #
