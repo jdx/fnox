@@ -512,15 +512,15 @@ pub struct SecretConfig {
 
     /// Whether the secret is managed outside fnox (default: false). fnox still
     /// reads it, but `fnox set`, `fnox edit`, `fnox import` and MCP secret
-    /// requests refuse to write it. An entry that overrides this one in a
-    /// profile or a later config file keeps the setting unless it sets its own.
+    /// requests refuse to write it. Once any applicable entry sets `true`, an
+    /// override cannot lift it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
 
-    /// `read_only` of the entries this one replaced (not serialized, so saving
-    /// the entry never copies another file's setting into it)
+    /// Whether an entry this one replaced was read-only (not serialized, so
+    /// saving the entry never copies another file's setting into it)
     #[serde(skip)]
-    inherited_read_only: Option<bool>,
+    inherited_read_only: bool,
 
     /// Cached sync data (provider + encrypted value from `fnox sync`)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -561,18 +561,15 @@ pub struct SecretConfig {
 }
 
 /// Replace entries of `secrets` with those of a higher-precedence layer. Each
-/// entry is replaced whole, except that one without `read_only` keeps the
-/// replaced entry's, so an override cannot drop the protection by omission.
+/// entry is replaced whole, except that it stays read-only if the replaced one
+/// was.
 fn overlay_secrets(
     secrets: &mut IndexMap<String, SecretConfig>,
     overlay: IndexMap<String, SecretConfig>,
 ) {
     for (name, mut secret) in overlay {
         if let Some(replaced) = secrets.get(&name) {
-            // The incoming entry may already have inherited from layers above
-            // the replaced one, which win
-            secret.inherited_read_only =
-                secret.inherited_read_only.or(replaced.read_only_setting());
+            secret.inherited_read_only |= replaced.is_read_only();
         }
         secrets.insert(name, secret);
     }
@@ -2739,29 +2736,23 @@ impl Config {
         Ok(self.secrets.get(key))
     }
 
-    /// Whether `key` is read-only for the active profile stack. Unlike
-    /// [`Self::get_secret`], this sees `read_only` set by a lower-precedence
-    /// entry that the effective one replaces.
+    /// Whether any entry for `key` that applies to the profile stack is
+    /// read-only. Unlike [`Self::get_secret`], this also sees the entries that
+    /// the effective one replaces.
     pub fn is_secret_read_only(&self, profiles: &[String], key: &str) -> Result<bool> {
         self.is_secret_read_only_with_no_defaults(profiles, key, Settings::get().no_defaults)
     }
 
     /// Whether writing `key` to `write_profile` must be refused: it is read-only
-    /// as the active profiles read it, or in a write profile other than the
-    /// last of them.
+    /// as the active profiles read it, or in the profile being written.
     pub fn is_secret_write_protected(
         &self,
         active: &[String],
         write_profile: &str,
         key: &str,
     ) -> Result<bool> {
-        if self.is_secret_read_only(active, key)? {
-            return Ok(true);
-        }
-        if active.last().is_some_and(|last| last == write_profile) {
-            return Ok(false);
-        }
-        self.is_secret_read_only(&[write_profile.to_string()], key)
+        Ok(self.is_secret_read_only(active, key)?
+            || self.is_secret_read_only(&[write_profile.to_string()], key)?)
     }
 
     fn is_secret_read_only_with_no_defaults(
@@ -2772,19 +2763,21 @@ impl Config {
     ) -> Result<bool> {
         let profiles = self.resolve_profiles(profiles)?;
         let has_non_default = profiles.iter().any(|p| p != "default");
-        let base = (!has_non_default || !no_defaults)
-            .then(|| self.secrets.get(key))
-            .flatten();
+        let include_base = !has_non_default || !no_defaults;
+        Ok(self.is_read_only_in_layers(&profiles, key, include_base))
+    }
+
+    /// Whether this config marks `key` read-only in the top-level secrets (with
+    /// `include_base`) or in those of `profiles`, already resolved
+    fn is_read_only_in_layers(&self, profiles: &[String], key: &str, include_base: bool) -> bool {
+        let base = include_base.then(|| self.secrets.get(key)).flatten();
         let overrides = profiles
             .iter()
             .filter(|p| *p != "default")
             .filter_map(|p| self.profiles.get(p)?.secrets.get(key));
-        Ok(base
-            .into_iter()
+        base.into_iter()
             .chain(overrides)
-            .filter_map(SecretConfig::read_only_setting)
-            .next_back()
-            .unwrap_or(false))
+            .any(SecretConfig::is_read_only)
     }
 
     /// The config in `target`, a file about to be written, without the other
@@ -2807,10 +2800,10 @@ impl Config {
         profile_name_from_file(target).unwrap_or_else(|| write_profile.to_string())
     }
 
-    /// Whether `target` itself marks `key` read-only for `write_profile`, even
-    /// if a file that overrides it lifts that. `target`'s own `inherits` counts
-    /// where it sets one; otherwise inheritance is read from `self`, since
-    /// other files may declare it.
+    /// Whether `target` marks `key` read-only for the profile a write to it
+    /// changes. The active config can miss this: `target` may be a profile file
+    /// that is not loaded or belongs to another profile, and other files may
+    /// replace its `inherits`.
     pub fn target_protects_secret(
         &self,
         target: &Path,
@@ -2820,34 +2813,13 @@ impl Config {
         let Some(config) = Self::load_write_target(target)? else {
             return Ok(false);
         };
-        let profile = Self::target_profile(target, write_profile);
-        let own_inherits = config
-            .profiles
-            .get(&profile)
-            .is_some_and(|p| p.inherits.is_some());
-        let stack = std::slice::from_ref(&profile);
-        // The inherited profiles may be declared only in other files
-        let profiles = match own_inherits.then(|| config.resolve_profiles(stack)) {
-            Some(Ok(profiles)) => profiles,
-            _ => self.resolve_profiles(stack)?,
-        };
-        Ok(config.is_read_only_in_layers(&profiles, key))
-    }
-
-    /// `read_only` of `key` from the top-level secrets and those of `profiles`,
-    /// already resolved, as far as this config declares them
-    fn is_read_only_in_layers(&self, profiles: &[String], key: &str) -> bool {
-        let overrides = profiles
-            .iter()
-            .filter(|p| *p != "default")
-            .filter_map(|p| self.profiles.get(p)?.secrets.get(key));
-        self.secrets
-            .get(key)
-            .into_iter()
-            .chain(overrides)
-            .filter_map(SecretConfig::read_only_setting)
-            .next_back()
-            .unwrap_or(false)
+        let stack = [Self::target_profile(target, write_profile)];
+        // Profiles may be inherited as declared here or by other files
+        let as_loaded = self.resolve_profiles(&stack)?;
+        Ok(config.is_read_only_in_layers(&as_loaded, key, true)
+            || config
+                .resolve_profiles(&stack)
+                .is_ok_and(|own| config.is_read_only_in_layers(&own, key, true)))
     }
 
     /// The entry for `key` that a write to `target` for `write_profile` replaces
@@ -3441,7 +3413,7 @@ impl SecretConfig {
             json_path: None,
             line: None,
             read_only: None,
-            inherited_read_only: None,
+            inherited_read_only: false,
             sync: None,
             push: Vec::new(),
             source_path: None,
@@ -3678,12 +3650,7 @@ impl SecretConfig {
 
     /// Whether fnox must not write this secret.
     pub fn is_read_only(&self) -> bool {
-        self.read_only_setting().unwrap_or(false)
-    }
-
-    /// This entry's `read_only`, or else that of the entries it replaced
-    fn read_only_setting(&self) -> Option<bool> {
-        self.read_only.or(self.inherited_read_only)
+        self.read_only == Some(true) || self.inherited_read_only
     }
 
     /// Get the provider name, if set.
@@ -5476,24 +5443,26 @@ placeholder = "ghp_placeholder"
     }
 
     #[test]
-    fn test_read_only_survives_overrides_until_lifted() {
+    fn test_read_only_cannot_be_lifted_by_an_override() {
         let base: Config = toml_edit::de::from_str(
             r#"
 [secrets]
 MANAGED = { default = "a", read_only = true }
+OWN = { default = "a" }
 
 [profiles.prod.secrets]
-MANAGED = { default = "b" }
+OWN = { default = "b", read_only = true }
 
 [profiles.dev.secrets]
 MANAGED = { default = "c", read_only = false }
+OWN = { default = "c" }
 "#,
         )
         .unwrap();
         let overlay: Config = toml_edit::de::from_str(
             r#"
 [secrets]
-MANAGED = { default = "local" }
+MANAGED = { default = "local", read_only = false }
 "#,
         )
         .unwrap();
@@ -5504,26 +5473,33 @@ MANAGED = { default = "local" }
         let secret = &merged.secrets["MANAGED"];
         assert_eq!(secret.default.as_deref(), Some("local"));
         assert!(secret.is_read_only());
-        assert!(!secret.to_inline_table().contains_key("read_only"));
+        assert_eq!(secret.read_only, Some(false));
 
-        for (profile, expected) in [("default", true), ("prod", true), ("dev", false)] {
+        // A profile's setting applies to that profile alone
+        for (profile, key, expected) in [
+            ("default", "MANAGED", true),
+            ("dev", "MANAGED", true),
+            ("default", "OWN", false),
+            ("dev", "OWN", false),
+            ("prod", "OWN", true),
+        ] {
             let profiles = [profile.to_string()];
             let effective = merged
                 .get_secrets_with_no_defaults(&profiles, false)
                 .unwrap();
-            assert_eq!(effective["MANAGED"].is_read_only(), expected, "{profile}");
+            assert_eq!(effective[key].is_read_only(), expected, "{profile} {key}");
             assert_eq!(
                 merged
-                    .is_secret_read_only_with_no_defaults(&profiles, "MANAGED", false)
+                    .is_secret_read_only_with_no_defaults(&profiles, key, false)
                     .unwrap(),
                 expected,
-                "{profile}"
+                "{profile} {key}"
             );
         }
         // Without the defaults there is nothing to inherit from
         assert!(
             !merged
-                .is_secret_read_only_with_no_defaults(&["prod".to_string()], "MANAGED", true)
+                .is_secret_read_only_with_no_defaults(&["dev".to_string()], "MANAGED", true)
                 .unwrap()
         );
     }

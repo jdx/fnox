@@ -741,12 +741,6 @@ impl SetCommand {
             }
         }
 
-        // An entry seeded from another file must not change what this one says
-        // about writing it
-        if let Some(target_secret) = &target_secret {
-            secret_config.read_only = target_secret.read_only;
-        }
-
         let secret_config = profile_secrets.get(self.key()).unwrap().clone();
         let _ = profile_secrets; // Release the mutable borrow
 

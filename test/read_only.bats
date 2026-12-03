@@ -70,7 +70,7 @@ assert_refused() {
 	assert_output --partial 'from terraform'
 }
 
-@test "a profile override keeps read_only unless it lifts it" {
+@test "a profile override cannot lift read_only" {
 	run "$FNOX_BIN" -P prod set MANAGED changed
 	assert_refused
 
@@ -85,6 +85,21 @@ EOF2
 	run "$FNOX_BIN" -P prod set MANAGED changed
 	assert_refused
 	run "$FNOX_BIN" -P dev set MANAGED changed
+	assert_refused
+}
+
+@test "read_only in one profile leaves other profiles writable" {
+	cat >>fnox.toml <<'EOF2'
+
+[profiles.prod.secrets]
+OTHER = { default = "prod-value", read_only = true }
+
+[profiles.dev.secrets]
+OTHER = { default = "dev-value" }
+EOF2
+	run "$FNOX_BIN" -P prod set OTHER changed
+	assert_refused
+	run "$FNOX_BIN" -P dev set OTHER changed
 	assert_success
 }
 
@@ -315,17 +330,17 @@ EOF2
 	assert_success
 }
 
-@test "a profile inheriting one that lifts read_only can write" {
+@test "a profile keeps read_only set by one it inherits" {
 	cat >>fnox.toml <<'EOF2'
 
-[profiles.dev.secrets]
-MANAGED = { default = "dev", read_only = false }
+[profiles.locked.secrets]
+OTHER = { default = "locked", read_only = true }
 
 [profiles.app]
-inherits = ["dev"]
+inherits = ["locked"]
 EOF2
-	run "$FNOX_BIN" -P app set MANAGED changed
-	assert_success
+	run "$FNOX_BIN" -P app set OTHER changed
+	assert_refused
 }
 
 @test "writing a profile file by path respects read_only at its top level" {

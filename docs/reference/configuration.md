@@ -43,14 +43,14 @@ FNOX_CONFIG_DIR=/nonexistent fnox -c ./ci.toml get MY_SECRET
 
 ### Merge rules
 
-| Field                                                                 | When a later file sets it                                                                                   |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `providers.<name>`                                                    | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.               |
-| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                   | Replaces the earlier entry of that name as a whole. Only a secret's [`read_only`](#read-only) carries over. |
-| `profiles.<name>`                                                     | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced.             |
-| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec` | Replaced.                                                                                                   |
-| `daemon`, `mcp`                                                       | Merged field by field. `mcp.secrets` is replaced as a whole.                                                |
-| `proxy`                                                               | Replaced as a whole, including every rule.                                                                  |
+| Field                                                                 | When a later file sets it                                                                       |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `providers.<name>`                                                    | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.   |
+| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                   | Replaces the earlier entry of that name as a whole. A secret stays [`read_only`](#read-only).   |
+| `profiles.<name>`                                                     | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
+| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec` | Replaced.                                                                                       |
+| `daemon`, `mcp`                                                       | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
+| `proxy`                                                               | Replaced as a whole, including every rule.                                                      |
 
 ### Path values
 
@@ -344,7 +344,15 @@ fnox reads, checks and injects a read-only secret like any other, but refuses to
 
 `fnox sync`, `fnox reencrypt` and `fnox push` still work, because they do not change the value at its source. `fnox remove` still removes the entry from the config.
 
-An entry that overrides a read-only one in a [profile](/guide/profiles) or a later config file stays read-only, even when it changes the provider. Set `read_only = false` on the override to allow writes to it. A write that would change a file that itself marks the secret read-only, such as `fnox set --global`, is still refused.
+Once set, `read_only` stays set: an entry that overrides a read-only one in a [profile](/guide/profiles) or a later config file is read-only too, even when it changes the provider or sets `read_only = false`. A setting in a profile applies only when that profile, or one that inherits it, is active or being written. To manage a secret yourself in one environment and not another, set `read_only` on the profile entries rather than the top-level one:
+
+```toml
+[profiles.prod.secrets]
+DATABASE_URL = { provider = "ps", value = "/prod/db", read_only = true }
+
+[profiles.dev.secrets]
+DATABASE_URL = { provider = "ps", value = "/dev/db" }
+```
 
 This guards against mistakes; it is not access control. Anyone who can edit the config can remove it, and it does not stop another entry that points at the same item from writing it. Use your provider's permissions to enforce who can write.
 

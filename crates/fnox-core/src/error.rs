@@ -163,7 +163,7 @@ pub enum FnoxError {
     #[diagnostic(
         code(fnox::secret::read_only),
         help(
-            "Its config sets `read_only = true` because the value is managed outside fnox. Change it there, or set `read_only = false` to let fnox write it"
+            "A config entry sets `read_only = true` because the value is managed outside fnox. Change it there, or remove that setting to let fnox write it"
         ),
         url("https://fnox.jdx.dev/reference/configuration#read-only")
     )]

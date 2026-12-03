@@ -904,41 +904,20 @@ impl EditCommand {
                 )));
             }
 
-            // `read_only` is judged on the config as it was when the editor
-            // opened; an entry added to this file may set its own. This comes
-            // before entries without a value are skipped, since dropping the
-            // value or changing the provider writes the secret too.
+            // `read_only` holds if the config as opened sets it, which covers
+            // other files, or if the edited file does. This comes before entries
+            // without a value are skipped, since dropping the value or changing
+            // the provider writes the secret too.
             //
             // Compare with and restore from the entry in the edited file:
             // `original_config` may be another file's entry that overrides it.
             let file_entry = file_table
                 .and_then(|t| t.get(&key_str))
                 .and_then(Item::as_table_like);
-            let managed_externally = match file_entry {
-                Some(_) => {
-                    config.is_secret_read_only(&profile_stack, &key_str)?
-                        // Another file may protect the key in a lower layer
-                        || configs.opened.is_secret_read_only(&profile_stack, &key_str)?
-                        || secrets_map
-                            .get(&lookup_key)
-                            .is_some_and(|e| e.original_config.is_read_only())
-                }
-                None => value
-                    .as_table_like()
-                    .and_then(|t| t.get("read_only"))
-                    .and_then(|v| v.as_bool())
-                    // The opened config knows what other files set; the edited
-                    // one has what the editor added to this file
-                    .map_or_else(
-                        || -> Result<bool> {
-                            Ok(configs
-                                .opened
-                                .is_secret_read_only(&profile_stack, &key_str)?
-                                || config.is_secret_read_only(&profile_stack, &key_str)?)
-                        },
-                        Ok,
-                    )?,
-            };
+            let managed_externally = configs
+                .opened
+                .is_secret_read_only(&profile_stack, &key_str)?
+                || config.is_secret_read_only(&profile_stack, &key_str)?;
             if managed_externally {
                 let Some(file_entry) = file_entry else {
                     // A new entry may declare the secret, but not store a value
