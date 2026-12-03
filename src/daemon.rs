@@ -411,7 +411,7 @@ pub async fn resolve_batch_with_context(
             }
             Ok(values)
         }
-        Response::Error { message } => Err(FnoxError::Config(message)),
+        Response::Error { message } => Err(FnoxError::Daemon(message)),
         _ => Err(FnoxError::Config(
             "Invalid daemon response for ResolveBatch".to_string(),
         )),
@@ -547,7 +547,7 @@ pub async fn resolve_one_with_context(
             }
             Ok(value)
         }
-        Response::Error { message } => Err(FnoxError::Config(message)),
+        Response::Error { message } => Err(FnoxError::Daemon(message)),
         _ => Err(FnoxError::Config(
             "Invalid daemon response for ResolveOne".to_string(),
         )),
@@ -1992,15 +1992,12 @@ async fn resolve_with_cache_tracking(
             // The client gets only the error's text, so it carries the
             // warnings for the other secrets too.
             Err(error) if !problems.is_empty() => {
-                let mut message = match error {
-                    FnoxError::Config(message) => message,
-                    error => error.to_string(),
-                };
+                let mut message = error.to_string();
                 for problem in &problems {
                     message.push_str("\nWarning: ");
                     message.push_str(&problem.message);
                 }
-                return Err(FnoxError::Config(message));
+                return Err(FnoxError::Daemon(message));
             }
             Err(error) => return Err(error),
         };
