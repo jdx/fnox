@@ -447,6 +447,7 @@ impl SecretSession {
             if_missing: None,
             length: None,
             show: false,
+            sensitive: None,
             source: None,
         };
         set.store_at(

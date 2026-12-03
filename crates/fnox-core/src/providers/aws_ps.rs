@@ -1,6 +1,8 @@
 use crate::error::{FnoxError, Result};
+use crate::providers::WriteOptions;
 use async_trait::async_trait;
 use aws_sdk_ssm::Client;
+use aws_sdk_ssm::types::ParameterType;
 use std::collections::HashMap;
 
 pub fn env_dependencies() -> &'static [&'static str] {
@@ -28,6 +30,15 @@ where
                     provider: "AWS Parameter Store".to_string(),
                     secret: param_name.to_string(),
                     hint: "Check that the parameter exists in AWS Parameter Store".to_string(),
+                    url: URL.to_string(),
+                }
+            } else if err_str.contains("HierarchyTypeMismatch") {
+                FnoxError::ProviderApiError {
+                    provider: "AWS Parameter Store".to_string(),
+                    details: err_str,
+                    hint: format!(
+                        "Parameter Store refused to change the type of '{param_name}'. Delete the parameter, then store it again"
+                    ),
                     url: URL.to_string(),
                 }
             } else if err_str.contains("AccessDenied") || err_str.contains("UnauthorizedAccess") {
@@ -122,6 +133,7 @@ pub struct AwsParameterStoreProvider {
     role_arn: Option<String>,
     prefix: Option<String>,
     endpoint: Option<String>,
+    non_sensitive_as_string: bool,
 }
 
 impl AwsParameterStoreProvider {
@@ -130,6 +142,7 @@ impl AwsParameterStoreProvider {
         profile: Option<String>,
         role_arn: Option<String>,
         prefix: Option<String>,
+        non_sensitive_as_string: bool,
         endpoint: Option<String>,
     ) -> Result<Self> {
         Ok(Self {
@@ -138,6 +151,7 @@ impl AwsParameterStoreProvider {
             role_arn,
             prefix,
             endpoint,
+            non_sensitive_as_string,
         })
     }
 
@@ -145,6 +159,15 @@ impl AwsParameterStoreProvider {
         match &self.prefix {
             Some(prefix) => format!("{}{}", prefix, key),
             None => key.to_string(),
+        }
+    }
+
+    /// The parameter type to write for a secret declared with `sensitive`
+    fn parameter_type(&self, sensitive: bool) -> ParameterType {
+        if self.non_sensitive_as_string && !sensitive {
+            ParameterType::String
+        } else {
+            ParameterType::SecureString
         }
     }
 
@@ -300,14 +323,19 @@ impl AwsParameterStoreProvider {
     }
 
     /// Create or update a parameter in AWS Systems Manager Parameter Store
-    pub async fn put_parameter(&self, parameter_name: &str, parameter_value: &str) -> Result<()> {
+    async fn put_parameter(
+        &self,
+        parameter_name: &str,
+        parameter_value: &str,
+        parameter_type: ParameterType,
+    ) -> Result<()> {
         let client = self.create_client().await?;
 
         client
             .put_parameter()
             .name(parameter_name)
             .value(parameter_value)
-            .r#type(aws_sdk_ssm::types::ParameterType::SecureString)
+            .r#type(parameter_type)
             .overwrite(true) // Overwrite if exists
             .send()
             .await
@@ -407,9 +435,54 @@ impl crate::providers::Provider for AwsParameterStoreProvider {
     }
 
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
+        // Without the secret's declaration, treat the value as sensitive
+        self.put_secret_with_options(key, value, WriteOptions { sensitive: true })
+            .await
+    }
+
+    async fn put_secret_with_options(
+        &self,
+        key: &str,
+        value: &str,
+        options: WriteOptions,
+    ) -> Result<String> {
         let parameter_name = self.get_parameter_name(key);
-        self.put_parameter(&parameter_name, value).await?;
+        self.put_parameter(
+            &parameter_name,
+            value,
+            self.parameter_type(options.sensitive),
+        )
+        .await?;
         // Return the key name (without prefix) to store in config
         Ok(key.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(non_sensitive_as_string: bool) -> AwsParameterStoreProvider {
+        AwsParameterStoreProvider::new(
+            "us-east-1".to_string(),
+            None,
+            None,
+            None,
+            non_sensitive_as_string,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn writes_secure_string_unless_opted_in_and_not_sensitive() {
+        for (opted_in, sensitive, expected) in [
+            (false, true, ParameterType::SecureString),
+            (false, false, ParameterType::SecureString),
+            (true, true, ParameterType::SecureString),
+            (true, false, ParameterType::String),
+        ] {
+            assert_eq!(provider(opted_in).parameter_type(sensitive), expected);
+        }
     }
 }
