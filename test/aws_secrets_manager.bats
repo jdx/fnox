@@ -84,6 +84,14 @@ setup() {
 }
 
 teardown() {
+	# Delete secrets created by a test, even when it failed
+	if [ -n "$TEST_SECRET_NAME" ] && [ -n "$LOCALSTACK_ENDPOINT" ]; then
+		aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager delete-secret \
+			--secret-id "$TEST_SECRET_NAME" \
+			--force-delete-without-recovery \
+			--region "$SM_REGION" >/dev/null 2>&1 || true
+	fi
+
 	_common_teardown
 }
 
@@ -290,6 +298,7 @@ EOF
 @test "fnox set creates a new secret in AWS Secrets Manager, then updates it" {
 	create_sm_config
 	local name="SET_NEW_$$_$RANDOM"
+	export TEST_SECRET_NAME="fnox-test/$name"
 
 	run "$FNOX_BIN" set "$name" "first-value" --provider sm
 	assert_success
@@ -304,11 +313,6 @@ EOF
 	run "$FNOX_BIN" get "$name"
 	assert_success
 	assert_output "second-value"
-
-	aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager delete-secret \
-		--secret-id "fnox-test/$name" \
-		--force-delete-without-recovery \
-		--region "$SM_REGION" >/dev/null 2>&1 || true
 }
 
 @test "fnox set creates a secret under kms_key_id" {
