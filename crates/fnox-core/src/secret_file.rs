@@ -53,8 +53,12 @@ impl SecretFileFormat {
         let is_export = matches!(map.get("secrets"), Some(serde_json::Value::Object(_)))
             && map.keys().all(|k| k == "secrets" || k == "metadata");
         let entries = if is_export {
-            self.deserialize::<ExportDocument>(input, source_name)?
-                .secrets
+            let mut sections =
+                self.deserialize::<IndexMap<String, ExportSection>>(input, source_name)?;
+            match sections.swap_remove("secrets") {
+                Some(ExportSection::Entries(entries)) => entries,
+                _ => IndexMap::new(),
+            }
         } else {
             self.deserialize(input, source_name)?
         };
@@ -72,10 +76,15 @@ impl SecretFileFormat {
     }
 }
 
-/// The secrets of a document written by `fnox export`
+/// A top-level value of a document written by `fnox export`.
+///
+/// Read through a map rather than a struct so that a repeated JSON `secrets`
+/// key takes its last value instead of being rejected as a duplicate field.
 #[derive(Deserialize)]
-struct ExportDocument {
-    secrets: IndexMap<String, serde_json::Value>,
+#[serde(untagged)]
+enum ExportSection {
+    Entries(IndexMap<String, serde_json::Value>),
+    Other(serde::de::IgnoredAny),
 }
 
 fn parse_env(input: &str) -> Result<IndexMap<String, String>> {
@@ -604,6 +613,19 @@ mod tests {
             let secrets = format.parse(&input, "test").unwrap();
             assert!(secrets.keys().eq(names), "{format}: {:?}", secrets.keys());
         }
+    }
+
+    #[test]
+    fn repeated_json_export_sections_take_the_last_value() {
+        let input = r#"{
+            "secrets": 1,
+            "secrets": {"A": "1"},
+            "metadata": 2,
+            "secrets": {"C": 12345678901234567890, "B": 1.50}
+        }"#;
+        let secrets = SecretFileFormat::Json.parse(input, "test").unwrap();
+        assert!(secrets.keys().eq(["C", "B"]));
+        assert_eq!(secrets["C"], "12345678901234567890");
     }
 
     #[test]
