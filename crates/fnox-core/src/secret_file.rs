@@ -5,6 +5,8 @@
 use crate::error::{FnoxError, Result};
 use indexmap::IndexMap;
 use miette::{NamedSource, SourceSpan};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use strum::{Display, EnumString, VariantNames};
 
@@ -35,11 +37,44 @@ impl SecretFileFormat {
         match self {
             Self::Env => parse_env(input),
             Self::Shell => parse_shell(input),
+            Self::Json | Self::Yaml | Self::Toml => self.parse_structured(input, source_name),
+        }
+    }
+
+    fn parse_structured(self, input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
+        let serde_json::Value::Object(map) = self.deserialize(input, source_name)? else {
+            return Ok(IndexMap::new());
+        };
+
+        // `serde_json::Value` objects only keep input order in builds that happen
+        // to enable `preserve_order`, so read the entries again into an `IndexMap`.
+        // Unwrap the document written by `fnox export`.
+        let is_export = matches!(map.get("secrets"), Some(serde_json::Value::Object(_)))
+            && map.keys().all(|k| k == "secrets" || k == "metadata");
+        let entries = if is_export {
+            self.deserialize::<ExportDocument>(input, source_name)?
+                .secrets
+        } else {
+            self.deserialize(input, source_name)?
+        };
+
+        Ok(extract_string_values(entries))
+    }
+
+    fn deserialize<T: DeserializeOwned>(self, input: &str, source_name: &str) -> Result<T> {
+        match self {
             Self::Json => parse_json(input, source_name),
             Self::Yaml => parse_yaml(input, source_name),
             Self::Toml => parse_toml(input, source_name),
+            Self::Env | Self::Shell => unreachable!("{self} is not a structured format"),
         }
     }
+}
+
+/// The secrets of a document written by `fnox export`
+#[derive(Deserialize)]
+struct ExportDocument {
+    secrets: IndexMap<String, serde_json::Value>,
 }
 
 fn parse_env(input: &str) -> Result<IndexMap<String, String>> {
@@ -159,8 +194,8 @@ fn parse_shell(input: &str) -> Result<IndexMap<String, String>> {
     Ok(secrets)
 }
 
-fn parse_json(input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
-    let data: serde_json::Value = serde_json::from_str(input).map_err(|e| {
+fn parse_json<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> {
+    serde_json::from_str(input).map_err(|e| {
         let offset = json_error_offset(input, e.line(), e.column());
         FnoxError::ImportParseErrorWithSource {
             format: "JSON".to_string(),
@@ -168,12 +203,11 @@ fn parse_json(input: &str, source_name: &str) -> Result<IndexMap<String, String>
             src: Arc::new(NamedSource::new(source_name, Arc::new(input.to_string()))),
             span: SourceSpan::new(offset.into(), 1usize),
         }
-    })?;
-    extract_string_values(&data)
+    })
 }
 
-fn parse_yaml(input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
-    let data: serde_yaml::Value = serde_yaml::from_str(input).map_err(|e| {
+fn parse_yaml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> {
+    serde_yaml::from_str(input).map_err(|e| {
         if let Some(loc) = e.location() {
             // serde_yaml reports the byte index of the error
             let offset = loc.index().min(input.len());
@@ -186,12 +220,11 @@ fn parse_yaml(input: &str, source_name: &str) -> Result<IndexMap<String, String>
         } else {
             FnoxError::Config(format!("Failed to parse YAML: {}", e))
         }
-    })?;
-    extract_string_values(&data)
+    })
 }
 
-fn parse_toml(input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
-    let data: serde_json::Value = toml_edit::de::from_str(input).map_err(|e| {
+fn parse_toml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> {
+    toml_edit::de::from_str(input).map_err(|e| {
         // toml_edit provides span via e.span()
         if let Some(span) = e.span() {
             FnoxError::ImportParseErrorWithSource {
@@ -203,8 +236,7 @@ fn parse_toml(input: &str, source_name: &str) -> Result<IndexMap<String, String>
         } else {
             FnoxError::Config(format!("Failed to parse TOML: {}", e))
         }
-    })?;
-    extract_string_values(&data)
+    })
 }
 
 /// Convert a serde_json error position to a byte offset for miette source spans.
@@ -234,41 +266,22 @@ fn json_error_offset(input: &str, line: usize, column: usize) -> usize {
     offset
 }
 
-fn extract_string_values<V>(data: &V) -> Result<IndexMap<String, String>>
-where
-    V: serde::Serialize,
-{
-    let json_value = serde_json::to_value(data)?;
-
+fn extract_string_values(entries: IndexMap<String, serde_json::Value>) -> IndexMap<String, String> {
     let mut secrets = IndexMap::new();
-
-    if let serde_json::Value::Object(mut map) = json_value {
-        // Unwrap the document written by `fnox export`
-        if matches!(map.get("secrets"), Some(serde_json::Value::Object(_)))
-            && map.keys().all(|k| k == "secrets" || k == "metadata")
-            && let Some(serde_json::Value::Object(inner)) = map.remove("secrets")
-        {
-            map = inner;
-        }
-
-        for (key, value) in map {
-            match value {
-                serde_json::Value::String(s) => {
-                    secrets.insert(key, s);
-                }
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_) => {
-                    secrets.insert(key, value.to_string());
-                }
-                _ => {
-                    tracing::warn!("Skipping non-string value for key '{}'", key);
-                }
+    for (key, value) in entries {
+        match value {
+            serde_json::Value::String(s) => {
+                secrets.insert(key, s);
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                secrets.insert(key, value.to_string());
+            }
+            _ => {
+                tracing::warn!("Skipping non-string value for key '{}'", key);
             }
         }
     }
-
-    Ok(secrets)
+    secrets
 }
 
 fn has_unclosed_single_quoted_value(line: &str) -> bool {
