@@ -1143,3 +1143,118 @@ EOT
 	assert_success
 	assert_output "new value"
 }
+
+# A root config whose secrets a no-op `fnox edit` must leave alone
+write_plain_config() {
+	cat >fnox.toml <<'EOT'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+EOT
+	cat >>fnox.toml
+}
+
+assert_edit_leaves_file_unchanged() {
+	cp fnox.toml fnox.toml.orig
+	EDITOR=true run fnox edit "$@"
+	assert_success
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}
+
+@test "edit keeps the stored value of a secret that a local file gives only a default" {
+	write_plain_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+EOT
+	printf '[secrets]\nTOKEN = { default = "local-default" }\n' >fnox.local.toml
+
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit keeps stored values that a local file overrides, in every profile" {
+	write_plain_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+
+[secrets.TABLE]
+provider = "plain"
+value = "stored-table"
+
+[profiles.prod.secrets]
+TOKEN = { provider = "plain", value = "stored-prod" }
+EOT
+	cat >fnox.local.toml <<'EOT'
+[secrets]
+TOKEN = { provider = "plain", value = "local" }
+TABLE = { default = "local-default" }
+
+[profiles.prod.secrets]
+TOKEN = { provider = "plain", value = "local-prod" }
+EOT
+
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit shows and re-encrypts the file's own value of an overridden secret" {
+	cat >fnox.local.toml <<'EOT'
+[secrets]
+TEST_SECRET = { default = "local-default" }
+EOT
+	cat >"$TEST_DIR/editor.sh" <<'EOT'
+#!/bin/sh
+grep -q 'value = "secret123"' "$1" || exit 1
+sed 's/"secret123"/"changed789"/' "$1" >"$1.new" && cat "$1.new" >"$1"
+rm "$1.new"
+EOT
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run grep changed789 fnox.toml
+	assert_failure
+
+	rm fnox.local.toml
+	run fnox get TEST_SECRET
+	assert_success
+	assert_output "changed789"
+}
+
+@test "edit does not store the default of a secret without a value" {
+	write_plain_config <<'EOT'
+ONLY_DEFAULT = { default = "fallback" }
+WITH_PROVIDER = { provider = "plain", default = "other" }
+
+[secrets.TABLE]
+default = "table-default"
+EOT
+
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit stores a value added to a secret that only had a default" {
+	write_plain_config <<'EOT'
+ONLY_DEFAULT = { default = "fallback" }
+EOT
+	cat >"$TEST_DIR/editor.sh" <<'EOT'
+#!/bin/sh
+sed 's/default = "fallback"/default = "fallback", provider = "plain", value = "added"/' "$1" >"$1.new" && cat "$1.new" >"$1"
+rm "$1.new"
+EOT
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run fnox get ONLY_DEFAULT
+	assert_success
+	assert_output "added"
+}
+
+@test "edit leaves a stored value that does not resolve under --if-missing warn" {
+	write_plain_config <<'EOT'
+BROKEN = { provider = "missing", value = "stored" }
+EOT
+
+	assert_edit_leaves_file_unchanged --if-missing warn
+}
