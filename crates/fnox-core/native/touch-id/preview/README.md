@@ -28,6 +28,7 @@ These optional environment variables configure the preview process:
 | `FNOX_PREVIEW_EXECUTABLE`        | Displayed sample executable path; default `/usr/local/bin/example-command`.                |
 | `FNOX_PREVIEW_COMMAND`           | Displayed sample command; default `fnox exec -- ./example.sh`.                             |
 | `FNOX_PREVIEW_PROJECT_DIRECTORY` | Displayed sample project directory; default `/workspace/example`.                          |
+| `FNOX_PREVIEW_NEEDED_FOR`        | Displayed secrets the read is for; default `EXAMPLE_API_TOKEN`.                            |
 
 The metadata variables only change synthetic display values; the preview never reads Fnox configuration or credentials.
 

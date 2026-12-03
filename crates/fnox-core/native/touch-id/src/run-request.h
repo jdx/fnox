@@ -15,6 +15,7 @@ struct RunOptions {
   ExecutablePath executable;
   std::string invoking_command;
   std::string project_directory;
+  std::string needed_for;
   std::string credential_source;
   std::string credential_scope;
   bool credential_access = false;

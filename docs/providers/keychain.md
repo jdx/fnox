@@ -38,7 +38,18 @@ service = "fnox"
 touch_id = true
 ```
 
-Protected items use a separate `service.touch-id` Keychain service. For each read, Fnox shows the full invoking command, project path, and secret name in its approval window, then asks macOS to verify Touch ID. The same authentication context authorizes the read. Canceling or failing authentication blocks access; there is no password fallback. Touch ID is macOS-only and prompts for every protected read.
+Protected items use a separate `service.touch-id` Keychain service. For each read, Fnox shows the invoking command, project path, and secret name in its approval window, then asks macOS to verify Touch ID. Long values are shortened: **Details** shows up to 80 characters of each, its copy buttons give the full command and project path, and the secret name stays shortened. The same authentication context authorizes the read.
+
+When the item is read in order to resolve other secrets, **Details** also names them under **Needed for**. With an [age identity stored in the Keychain](/providers/age), for example, the secret shown is the identity entry and **Needed for** is the secret being decrypted:
+
+```toml
+[providers.age]
+type = "age"
+recipients = ["age1..."]
+identity = { provider = "keychain", value = "age-key" }
+```
+
+Secrets encrypted together with a shared batch key, or stored with the same ciphertext, are opened by one read, so they are listed together. **Needed for** shows up to 320 characters; its copy button gives the longer list, which counts rather than names whatever exceeds 16 KiB. Like the command and project, the names come from the calling process and are marked unverified. This needs both the CLI and `Fnox.app` to be new enough; with an older one of either, the row is not shown. Canceling or failing authentication blocks access; there is no password fallback. Touch ID is macOS-only and prompts for every protected read.
 
 Building fnox from source on macOS requires Node.js 22.18.0 or later (Node.js 23 requires 23.6.0 or later) and the macOS 26 SDK (Xcode 26+) to generate and compile the approval UI. Node.js 26 LTS is recommended as the current LTS release, but is not a strict requirement. The CLI and its Touch ID helper must be signed by the same Apple Developer ID team and use the same signing identifier. The helper uses `dev.jdx.fnox` by default; its identifier must also be the CLI's code-signing identifier. For a different explicit App ID, set `FNOX_TOUCH_ID_HELPER_IDENTIFIER` to that identifier when building the CLI and packaging the helper, and pass the same value to `codesign --identifier` when signing the CLI binary.
 

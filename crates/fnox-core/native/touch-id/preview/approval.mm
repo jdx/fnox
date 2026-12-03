@@ -150,6 +150,7 @@ int main() {
     fnox::RunOptions options;
     NSString* projectDirectory =
         PreviewValue(@"FNOX_PREVIEW_PROJECT_DIRECTORY", @"/workspace/example");
+    NSString* neededFor = PreviewValue(@"FNOX_PREVIEW_NEEDED_FOR", @"EXAMPLE_API_TOKEN");
     NSString* credentialName =
         PreviewValue(@"FNOX_PREVIEW_CREDENTIAL_NAME", @"EXAMPLE_SECRET");
     NSString* projectName = projectDirectory.lastPathComponent;
@@ -164,6 +165,7 @@ int main() {
     options.invoking_command =
         PreviewString(PreviewValue(@"FNOX_PREVIEW_COMMAND", @"fnox exec -- ./example.sh"));
     options.project_directory = PreviewString(projectDirectory);
+    options.needed_for = PreviewString(neededFor);
     fnox::TouchIdAuthorization context;
     fnox::TouchIdError error;
     const bool approved = fnox::ShowApprovalPrompt(options, std::string(64, 'a'), context,
