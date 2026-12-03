@@ -253,6 +253,19 @@ impl AgeEncryptionProvider {
         value.split_once(':')
     }
 
+    /// Names of the secrets that decrypting `ciphertext` opens: those storing
+    /// it as their value, or wrapping their batch key in it.
+    fn names_opened_by(secrets: &[(String, String)], ciphertext: &str) -> Vec<String> {
+        secrets
+            .iter()
+            .filter(|(_, value)| {
+                Self::parse_batch_value(value).map_or(value.as_str(), |(wrapped, _)| wrapped)
+                    == ciphertext
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     async fn decrypt_batch_key(&self, wrapped_key: &str) -> Result<Vec<u8>> {
         use base64::Engine;
 
@@ -528,19 +541,12 @@ impl crate::providers::Provider for AgeEncryptionProvider {
         let mut results = HashMap::with_capacity(secrets.len());
         let mut batch_keys: HashMap<String, Result<Vec<u8>>> = HashMap::new();
 
-        // An identity fetched during a decrypt is needed for the secrets that
-        // decrypt opens: one, or all of those sharing a batch key.
+        // An identity fetched during a decrypt is needed for every secret that
+        // decrypt opens, since the others reuse its result.
         for (key, value) in secrets {
             let result = if let Some((wrapped_key, ciphertext)) = Self::parse_batch_value(value) {
                 if !batch_keys.contains_key(wrapped_key) {
-                    let sharing = secrets
-                        .iter()
-                        .filter(|(_, other)| {
-                            Self::parse_batch_value(other)
-                                .is_some_and(|(other_key, _)| other_key == wrapped_key)
-                        })
-                        .map(|(name, _)| name.clone())
-                        .collect();
+                    let sharing = Self::names_opened_by(secrets, wrapped_key);
                     let decrypt = self.decrypt_batch_key(wrapped_key);
                     batch_keys.insert(
                         wrapped_key.to_string(),
@@ -560,8 +566,8 @@ impl crate::providers::Provider for AgeEncryptionProvider {
                     })),
                 }
             } else {
-                let decrypt = self.decrypt_age_value(value);
-                super::unlocking::for_secrets(vec![key.clone()], decrypt).await
+                let sharing = Self::names_opened_by(secrets, value);
+                super::unlocking::for_secrets(sharing, self.decrypt_age_value(value)).await
             };
             results.insert(key.clone(), result);
         }
@@ -1201,6 +1207,22 @@ mod tests {
 
         let message = provider.encrypt("plaintext").await.unwrap_err().to_string();
         assert!(message.contains("post-quantum recipients"), "{message}");
+    }
+
+    #[test]
+    fn names_every_secret_a_decrypt_opens() {
+        let batch = |ciphertext: &str| format!("{BATCH_VALUE_PREFIX}wrapped:{ciphertext}");
+        let secrets = [
+            ("A".to_string(), "same".to_string()),
+            ("B".to_string(), "other".to_string()),
+            ("C".to_string(), "same".to_string()),
+            ("D".to_string(), batch("d")),
+            ("E".to_string(), batch("e")),
+        ];
+        let names = |ciphertext| AgeEncryptionProvider::names_opened_by(&secrets, ciphertext);
+        assert_eq!(names("same"), ["A", "C"]);
+        assert_eq!(names("other"), ["B"]);
+        assert_eq!(names("wrapped"), ["D", "E"]);
     }
 
     #[tokio::test]
