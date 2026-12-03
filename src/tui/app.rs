@@ -122,6 +122,9 @@ pub struct App {
     /// be reloaded, so resolving with the old config must not show them
     stale_keys: HashSet<String>,
 
+    /// Resolve without the daemon, since the last write could not clear it
+    bypass_daemon: bool,
+
     /// The save or delete in progress, if any; only one runs at a time
     pending_save: Option<PendingSave>,
 
@@ -211,6 +214,7 @@ impl App {
             write_profile: None,
             walk_up: false,
             stale_keys: HashSet::new(),
+            bypass_daemon: false,
             pending_save: None,
             available_profiles,
             profile_picker_index: 0,
@@ -325,7 +329,7 @@ impl App {
         self.loading_secrets = self.secrets.keys().cloned().collect();
 
         let config = self.config.clone();
-        let daemon_context = self.daemon_context.clone();
+        let daemon_context = self.resolve_context();
         let profile_stack = self.profile_stack.clone();
         let secrets = self.secrets.clone();
 
@@ -354,6 +358,13 @@ impl App {
                 }
             }
         });
+    }
+
+    /// How to resolve secrets now
+    fn resolve_context(&self) -> ResolveContext {
+        let mut context = self.daemon_context.clone();
+        context.no_daemon |= self.bypass_daemon;
+        context
     }
 
     /// Handle an incoming message
@@ -989,6 +1000,9 @@ impl App {
             }
         };
 
+        // A later write that clears every daemon makes them safe to use again
+        self.bypass_daemon = saved.daemon_stale;
+
         let Some(config) = saved.config.take() else {
             self.mark_values_stale(pending.key);
             self.error_message = saved.warning;
@@ -1025,6 +1039,8 @@ impl App {
                 return;
             }
         };
+
+        self.bypass_daemon = deleted.daemon_stale;
 
         let Some(config) = deleted.config.take() else {
             self.mark_values_stale(pending.key);
@@ -1535,6 +1551,46 @@ OTHER = { default = "before" }
         let error = app.error_message.clone().unwrap();
         assert!(error.contains("profile prod"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_could_not_be_cleared_is_not_resolved_through() {
+        let (_dir, path) = write_config("[secrets]\nKEY = { default = \"old\" }\n");
+        let (mut app, _rx) = app(&path, "default");
+        app.daemon_context.no_daemon = false;
+
+        for daemon_stale in [true, false] {
+            app.pending_save = Some(PendingSave {
+                key: "KEY".to_string(),
+                action: "saving",
+                draft: Popup::None,
+                quit_requested: false,
+            });
+            app.handle_message(Message::SecretSaved(Box::new(Ok(Saved {
+                config: Some(Config::load_smart(&path).unwrap()),
+                summary: String::new(),
+                warning: None,
+                daemon_stale,
+            }))));
+            assert_eq!(app.resolve_context().no_daemon, daemon_stale);
+            // Later saves still try to clear it
+            assert!(!app.daemon_context.no_daemon);
+        }
+
+        // A delete that could not clear a daemon bypasses it too
+        app.pending_save = Some(PendingSave {
+            key: "KEY".to_string(),
+            action: "deleting",
+            draft: Popup::None,
+            quit_requested: false,
+        });
+        app.handle_message(Message::SecretDeleted(Box::new(Ok(Deleted {
+            config: Some(Config::load_smart(&path).unwrap()),
+            summary: String::new(),
+            warning: None,
+            daemon_stale: true,
+        }))));
+        assert!(app.resolve_context().no_daemon);
     }
 
     #[tokio::test]

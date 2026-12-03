@@ -38,6 +38,8 @@ pub struct Deleted {
     /// Set when the entry was deleted but something still needs attention,
     /// such as another entry that now applies
     pub warning: Option<String>,
+    /// A daemon could not be cleared, so its cache may predate this delete
+    pub daemon_stale: bool,
 }
 
 impl DeleteRequest {
@@ -163,6 +165,7 @@ impl DeleteRequest {
         let mut deleted = self.read_back(&plan).unwrap_or_else(|e| Deleted {
             config: None,
             summary: String::new(),
+            daemon_stale: false,
             warning: Some(format!(
                 "Deleted {} from {}, but failed to reload the config: {}",
                 plan.key,
@@ -170,6 +173,7 @@ impl DeleteRequest {
                 describe(&e)
             )),
         });
+        deleted.daemon_stale = cleared.is_some();
         let warnings: Vec<String> = cleared.into_iter().chain(deleted.warning.take()).collect();
         deleted.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         Ok(deleted)
@@ -198,6 +202,7 @@ impl DeleteRequest {
             config: Some(config),
             summary,
             warning,
+            daemon_stale: false,
         })
     }
 }
