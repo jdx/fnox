@@ -832,3 +832,50 @@ EOF
 	assert_success
 	assert_output "second-directory"
 }
+
+@test "daemon get fails on a provider error whatever if_missing" {
+	cat >broken.lua <<'LUA'
+return {
+  get = function(ctx, ref) error("store is unreachable") end,
+}
+LUA
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.broken]
+type = "lua"
+plugin = "./broken.lua"
+
+[secrets]
+IGNORED = { provider = "broken", value = "a", if_missing = "ignore" }
+WARNED = { provider = "broken", value = "b", if_missing = "warn" }
+FALLBACK = { provider = "broken", value = "c", default = "fallback", if_missing = "ignore" }
+UNSET = { if_missing = "ignore" }
+EOF2
+
+	# Non-interactive reads are resolved by the daemon rather than the client
+	for key in IGNORED WARNED; do
+		run "$FNOX_BIN" --non-interactive get "$key"
+		assert_failure
+		assert_output --partial "unreachable"
+	done
+
+	run "$FNOX_BIN" --non-interactive get FALLBACK
+	assert_success
+	assert_output --partial "fallback"
+
+	run "$FNOX_BIN" --non-interactive get UNSET
+	assert_success
+	assert_output ""
+
+	# Reads of many secrets still apply if_missing
+	run "$FNOX_BIN" --non-interactive exec -- sh -c 'echo "ran with $FALLBACK"'
+	assert_success
+	assert_output --partial "ran with fallback"
+
+	run "$FNOX_BIN" daemon status
+	assert_output --partial "fnox daemon running"
+}

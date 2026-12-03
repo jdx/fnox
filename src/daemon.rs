@@ -1524,9 +1524,15 @@ async fn process_request(
                     epoch: Some(foreground.epoch),
                 });
             }
-            let (values, cached, warnings) =
-                resolve_with_cache_tracking(&config, &req.profile, secrets.clone(), &req, state)
-                    .await?;
+            let (values, cached, warnings) = resolve_with_cache_tracking(
+                &config,
+                &req.profile,
+                secrets.clone(),
+                &req,
+                state,
+                ReadKind::Batch,
+            )
+            .await?;
             audit_reads(
                 &config,
                 &req.profile,
@@ -1596,6 +1602,7 @@ async fn process_request(
                 secrets.clone(),
                 &batch_req,
                 state,
+                ReadKind::Single,
             )
             .await?;
             audit_reads(
@@ -1889,10 +1896,20 @@ async fn resolve_with_cache(
     state: std::sync::Arc<Mutex<DaemonState>>,
 ) -> Result<IndexMap<String, Option<String>>> {
     Ok(
-        resolve_with_cache_tracking(config, profile, secrets, req, state)
+        resolve_with_cache_tracking(config, profile, secrets, req, state, ReadKind::Batch)
             .await?
             .0,
     )
+}
+
+/// How the daemon resolves what its cache does not hold.
+#[derive(Clone, Copy)]
+enum ReadKind {
+    /// Many secrets, where `if_missing` covers a provider failure.
+    Batch,
+    /// One secret, where a provider failure is an error whatever its
+    /// `if_missing`, as in a read without the daemon.
+    Single,
 }
 
 /// As [`resolve_with_cache`], also returning the names served from the cache.
@@ -1902,6 +1919,7 @@ async fn resolve_with_cache_tracking(
     secrets: IndexMap<String, SecretConfig>,
     req: &ResolveBatchRequest,
     state: std::sync::Arc<Mutex<DaemonState>>,
+    kind: ReadKind,
 ) -> Result<(
     IndexMap<String, Option<String>>,
     HashSet<String>,
@@ -1948,11 +1966,25 @@ async fn resolve_with_cache_tracking(
     if !misses.is_empty() {
         // The daemon's stderr is not the user's, so the warnings resolution
         // would print go back to the client instead.
-        let (resolved, problems) = crate::secret_resolver::collect_problems(
-            false,
-            resolve_secrets_batch_with_pre_resolved(config, profile, &misses, &results),
-        )
-        .await;
+        let resolve = async {
+            match kind {
+                ReadKind::Batch => {
+                    resolve_secrets_batch_with_pre_resolved(config, profile, &misses, &results)
+                        .await
+                }
+                ReadKind::Single => {
+                    let mut resolved = IndexMap::new();
+                    for (key, secret) in &misses {
+                        let value =
+                            crate::secret_resolver::resolve_secret(config, profile, key, secret)
+                                .await?;
+                        resolved.insert(key.clone(), value);
+                    }
+                    Ok(resolved)
+                }
+            }
+        };
+        let (resolved, problems) = crate::secret_resolver::collect_problems(false, resolve).await;
         let resolved = match resolved {
             Ok(resolved) => resolved,
             // The client gets only the error's text, so it carries the
