@@ -197,6 +197,14 @@ pub use generated::providers_config::{ProviderConfig, ResolvedProviderConfig};
 pub use generated::providers_instantiate::get_provider_from_resolved;
 pub use generated::providers_wizard::ALL_WIZARD_INFO;
 
+/// How a secret being stored is declared, for
+/// [`Provider::put_secret_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct WriteOptions {
+    /// The secret's `sensitive` setting; true unless the config sets `false`.
+    pub sensitive: bool,
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Discover item metadata without reading secret fields. Unsupported
@@ -277,6 +285,17 @@ pub trait Provider: Send + Sync {
                 "This provider does not support storing secrets".to_string(),
             ))
         }
+    }
+
+    /// [`Provider::put_secret`] for a caller that knows how the secret is
+    /// declared. Only providers whose storage depends on that override it.
+    async fn put_secret_with_options(
+        &self,
+        key: &str,
+        value: &str,
+        _options: WriteOptions,
+    ) -> Result<String> {
+        self.put_secret(key, value).await
     }
 
     /// Get the capabilities of this provider

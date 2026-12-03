@@ -1,6 +1,7 @@
 use crate::error::{FnoxError, Result};
 use crate::secret_file::SecretFileFormat;
 use async_trait::async_trait;
+use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -37,7 +38,7 @@ struct SecretFile {
     /// Parsed contents (or the read/parse failure), read on first use and
     /// shared by every lookup made through this instance, so a batch reads the
     /// file once.
-    secrets: OnceCell<Result<HashMap<String, String>>>,
+    secrets: OnceCell<Result<IndexMap<String, String>>>,
 }
 
 impl PlainProvider {
@@ -74,7 +75,7 @@ impl PlainProvider {
 }
 
 impl SecretFile {
-    async fn secrets(&self) -> Result<&HashMap<String, String>> {
+    async fn secrets(&self) -> Result<&IndexMap<String, String>> {
         self.secrets
             .get_or_init(|| async {
                 let input = tokio::fs::read_to_string(&self.path).await.map_err(|e| {

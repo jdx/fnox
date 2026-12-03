@@ -2,7 +2,7 @@ use crate::commands::Cli;
 use crate::config::{self, Config, IfMissing};
 use crate::error::{FnoxError, Result};
 use crate::generate::{self, GenerateKind};
-use crate::providers::ProviderCapability;
+use crate::providers::{ProviderCapability, WriteOptions};
 use std::io::IsTerminal;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -256,6 +256,13 @@ pub struct SetCommand {
     )]
     pub open: bool,
 
+    /// Whether redacted output hides this secret: `true` or `false`
+    ///
+    /// Recorded with the secret. With `non_sensitive_as_string` on an `aws-ps`
+    /// provider, `false` also stores the next value as a `String` parameter.
+    #[usage(long)]
+    pub sensitive: Option<bool>,
+
     /// Print the generated value after storing it
     #[usage(long, requires = "generate")]
     pub show: bool,
@@ -290,6 +297,7 @@ impl SetCommand {
             ("--default", self.default.is_some()),
             ("--if-missing", self.if_missing.is_some()),
             ("--url", self.url.is_some()),
+            ("--sensitive", self.sensitive.is_some()),
             ("--open", self.open),
         ];
         if let Some((flag, _)) = unsupported.iter().find(|(_, set)| *set) {
@@ -381,6 +389,7 @@ impl SetCommand {
         let has_metadata = self.description.is_some()
             || self.url.is_some()
             || self.if_missing.is_some()
+            || self.sensitive.is_some()
             || self.default.is_some();
         if let Some(url) = &self.url {
             config::validate_secret_url(url).map_err(FnoxError::Config)?;
@@ -580,7 +589,16 @@ impl SetCommand {
                             (None, Some(key_name.to_string()))
                         } else {
                             // Use the already-resolved provider to store the secret
-                            let stored_key = provider.put_secret(key_name, value).await?;
+                            let options = WriteOptions {
+                                sensitive: self.sensitive.unwrap_or_else(|| {
+                                    effective_secret
+                                        .as_ref()
+                                        .is_none_or(config::SecretConfig::is_sensitive)
+                                }),
+                            };
+                            let stored_key = provider
+                                .put_secret_with_options(key_name, value, options)
+                                .await?;
 
                             // Store just the key name (without prefix) in config
                             (None, Some(stored_key))
@@ -646,6 +664,10 @@ impl SetCommand {
 
         if let Some(if_missing) = self.if_missing {
             secret_config.if_missing = Some(if_missing);
+        }
+
+        if let Some(sensitive) = self.sensitive {
+            secret_config.sensitive = Some(sensitive);
         }
 
         if let Some(ref default) = self.default {

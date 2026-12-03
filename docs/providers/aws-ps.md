@@ -4,7 +4,7 @@ description: "Read and write AWS Systems Manager Parameter Store values with fno
 
 # AWS Parameter Store
 
-Store values in AWS Systems Manager Parameter Store and keep only their names in `fnox.toml`. The provider reads and writes: `fnox set` stores the value as a `SecureString` parameter.
+Store values in AWS Systems Manager Parameter Store and keep only their names in `fnox.toml`. The provider reads and writes: `fnox set` stores the value as a `SecureString` parameter, unless you [opt in to `String` parameters](#string-parameters).
 
 |                     |                                                   |
 | ------------------- | ------------------------------------------------- |
@@ -59,16 +59,41 @@ prefix = "/myapp/prod/"    # optional
 kms_key_id = "alias/myapp" # optional
 ```
 
-| Field        | Required | Default       | Description                                                                                      |
-| ------------ | -------- | ------------- | ------------------------------------------------------------------------------------------------ |
-| `region`     | Yes      |               | AWS region for all requests.                                                                     |
-| `profile`    | No       | Default chain | Profile from `~/.aws/config`. Pins the provider to one account without relying on `AWS_PROFILE`. |
-| `role_arn`   | No       |               | IAM role to assume before every request. See [Assume a role](#assume-a-role).                    |
-| `prefix`     | No       |               | Prepended to every parameter name, for reads and for `fnox set`.                                 |
-| `endpoint`   | No       | AWS endpoint  | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                             |
-| `kms_key_id` | No       | `aws/ssm`     | KMS key ID, ARN or alias that `fnox set` encrypts with. See [Choose the KMS key](#kms-key).      |
+| Field                     | Required | Default       | Description                                                                                      |
+| ------------------------- | -------- | ------------- | ------------------------------------------------------------------------------------------------ |
+| `region`                  | Yes      |               | AWS region for all requests.                                                                     |
+| `profile`                 | No       | Default chain | Profile from `~/.aws/config`. Pins the provider to one account without relying on `AWS_PROFILE`. |
+| `role_arn`                | No       |               | IAM role to assume before every request. See [Assume a role](#assume-a-role).                    |
+| `prefix`                  | No       |               | Prepended to every parameter name, for reads and for `fnox set`.                                 |
+| `endpoint`                | No       | AWS endpoint  | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                             |
+| `non_sensitive_as_string` | No       | `false`       | Write secrets declared with `sensitive = false` as [`String` parameters](#string-parameters).    |
+| `kms_key_id`              | No       | `aws/ssm`     | KMS key ID, ARN or alias that `fnox set` encrypts with. See [Choose the KMS key](#kms-key).      |
 
-Every field accepts `{ secret = "NAME" }` to take its value from another fnox secret. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
+The string fields accept `{ secret = "NAME" }` to take their value from another fnox secret; `non_sensitive_as_string` takes only `true` or `false`. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
+
+## `String` parameters
+
+Plain configuration, such as a log level or a public endpoint, can be stored as a `String` parameter, which is readable without `kms:Decrypt` and usable where CloudFormation does not accept a `SecureString`. Opt in on the provider, then mark each such secret with [`sensitive = false`](/reference/configuration#sensitive):
+
+```toml
+[providers.ps]
+type = "aws-ps"
+region = "us-east-1"
+prefix = "/myapp/prod/"
+non_sensitive_as_string = true
+```
+
+```sh
+fnox set LOG_LEVEL info --provider ps --sensitive=false # String
+fnox set DATABASE_URL --provider ps                     # SecureString
+```
+
+The type follows the secret's declaration at the time a value is written:
+
+- Every other secret, including one that does not set `sensitive`, is written as a `SecureString`. So are [files](/reference/configuration#files).
+- Changing `sensitive` or `non_sensitive_as_string` does not touch parameters already stored. The next value written uses the new type.
+- AWS documents that Parameter Store [cannot change the type of a parameter in a hierarchy](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html). If a write fails for that reason, delete the parameter, [wait at least 30 seconds](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DeleteParameter.html), and run `fnox set` again. fnox never deletes it for you. Deleting a parameter also removes its version history, so first save any value you still need and check for references to a specific version, such as `/myapp/prod/LOG_LEVEL:3`.
+- `sensitive = false` also leaves the value readable in redacted output.
 
 ## Reference formats
 
@@ -135,7 +160,7 @@ A read-only policy for parameters under `/myapp/`:
 
 `ssm:DescribeParameters` cannot be scoped to parameter ARNs, so it needs `"Resource": "*"`. To let `fnox set` write, add `ssm:PutParameter` to the second statement.
 
-`fnox set` writes a `SecureString` and overwrites an existing parameter of the same name. With a customer managed KMS key, reading also needs `kms:Decrypt` on that key. Writing needs `kms:Encrypt` for standard parameters, or `kms:GenerateDataKey` for advanced parameters.
+`fnox set` writes a `SecureString` (or a [`String`](#string-parameters), if you opted in) and overwrites an existing parameter of the same name. With a customer managed KMS key, reading also needs `kms:Decrypt` on that key. Writing needs `kms:Encrypt` for standard parameters, or `kms:GenerateDataKey` for advanced parameters.
 
 ## Choose the KMS key {#kms-key}
 
@@ -149,9 +174,9 @@ prefix = "/myapp/prod/"
 kms_key_id = "alias/myapp-prod-ssm"
 ```
 
-fnox sends the key with every write, so overwriting a parameter moves it to this key. Without `kms_key_id`, fnox sends no key and AWS uses the account's default, `aws/ssm`. That includes overwrites, so leave it unset only if parameters you overwrite may use the default key. To use different keys, define one provider per key.
+fnox sends the key with every `SecureString` write, so overwriting a parameter moves it to this key. Without `kms_key_id`, fnox sends no key and AWS uses the account's default, `aws/ssm`. That includes overwrites, so leave it unset only if parameters you overwrite may use the default key. To use different keys, define one provider per key.
 
-Reads don't use this field: AWS knows which key encrypted each parameter.
+[`String` parameters](#string-parameters) are not encrypted, so fnox sends no key for them. Reads don't use this field: AWS knows which key encrypted each parameter.
 
 ## Batch reads
 

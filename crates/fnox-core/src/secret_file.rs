@@ -3,8 +3,11 @@
 //! Shared by `fnox import` and the `plain` provider's `file` option.
 
 use crate::error::{FnoxError, Result};
+use indexmap::IndexMap;
 use miette::{NamedSource, SourceSpan};
-use std::collections::HashMap;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use strum::{Display, EnumString, VariantNames};
 
@@ -25,24 +28,100 @@ pub enum SecretFileFormat {
 }
 
 impl SecretFileFormat {
-    /// Parse `input` into a map of secret names to values.
+    /// Parse `input` into a map of secret names to values, in the order the
+    /// names first appear. A repeated name takes its last value.
     ///
     /// Structured formats accept either a flat mapping of names to values or the
     /// `{ secrets = {...}, metadata = {...} }` document written by `fnox export`.
     /// `source_name` labels parse errors.
-    pub fn parse(self, input: &str, source_name: &str) -> Result<HashMap<String, String>> {
+    pub fn parse(self, input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
         match self {
             Self::Env => parse_env(input),
             Self::Shell => parse_shell(input),
+            Self::Json | Self::Yaml | Self::Toml => self.parse_structured(input, source_name),
+        }
+    }
+
+    fn parse_structured(self, input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
+        let serde_json::Value::Object(map) = self.deserialize(input, source_name)? else {
+            return Ok(IndexMap::new());
+        };
+
+        // `serde_json::Value` objects only keep input order in builds that happen
+        // to enable `preserve_order`, so read the entries again into an `IndexMap`.
+        // Unwrap the document written by `fnox export`.
+        let is_export = matches!(map.get("secrets"), Some(serde_json::Value::Object(_)))
+            && map.keys().all(|k| k == "secrets" || k == "metadata");
+        let entries = if is_export {
+            self.export_entries(input, source_name)?
+        } else {
+            self.deserialize(input, source_name)?
+        };
+
+        Ok(extract_string_values(entries))
+    }
+
+    /// The `secrets` entries of a document written by `fnox export`, in order.
+    fn export_entries(
+        self,
+        input: &str,
+        source_name: &str,
+    ) -> Result<IndexMap<String, serde_json::Value>> {
+        if self != Self::Json {
+            return Ok(self
+                .deserialize::<ExportDocument>(input, source_name)?
+                .secrets);
+        }
+
+        // Only JSON lets `secrets` repeat. Reading a map rather than a struct
+        // takes its last value instead of rejecting a duplicate field. YAML
+        // cannot be read this way: the untagged enum loses the text of keys
+        // such as `true` or `1`.
+        let mut sections =
+            self.deserialize::<IndexMap<String, ExportSection>>(input, source_name)?;
+        Ok(match sections.swap_remove("secrets") {
+            Some(ExportSection::Entries(entries)) => entries,
+            _ => IndexMap::new(),
+        })
+    }
+
+    fn deserialize<T: DeserializeOwned>(self, input: &str, source_name: &str) -> Result<T> {
+        match self {
             Self::Json => parse_json(input, source_name),
             Self::Yaml => parse_yaml(input, source_name),
             Self::Toml => parse_toml(input, source_name),
+            Self::Env | Self::Shell => unreachable!("{self} is not a structured format"),
         }
     }
 }
 
-fn parse_env(input: &str) -> Result<HashMap<String, String>> {
-    let mut secrets = HashMap::new();
+/// The secrets of a document written by `fnox export`
+#[derive(Deserialize)]
+struct ExportDocument {
+    secrets: IndexMap<String, serde_json::Value>,
+}
+
+/// A top-level value of a JSON document written by `fnox export`
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ExportSection {
+    Entries(IndexMap<String, serde_json::Value>),
+    Other(serde::de::IgnoredAny),
+}
+
+fn parse_env(input: &str) -> Result<IndexMap<String, String>> {
+    Ok(parse_env_with_references(input)?.0)
+}
+
+/// Parse dotenv `input`, also naming the keys whose values hold a `${NAME}`
+/// reference that Docker Compose would expand.
+///
+/// References are not expanded: the returned values keep them as written.
+pub fn parse_env_with_references(
+    input: &str,
+) -> Result<(IndexMap<String, String>, BTreeSet<String>)> {
+    let mut secrets = IndexMap::new();
+    let mut references = BTreeSet::new();
     let mut lines = input.lines();
 
     while let Some(line) = lines.next() {
@@ -66,50 +145,88 @@ fn parse_env(input: &str) -> Result<HashMap<String, String>> {
         }
 
         // Parse export statements and simple KEY=VALUE
-        if let Some(export_key_value) = line.strip_prefix("export ") {
-            parse_key_value(export_key_value, &mut secrets);
-        } else {
-            parse_key_value(&line, &mut secrets);
+        let assignment = line.strip_prefix("export ").unwrap_or(&line);
+        if let Some((key, value)) = assignment.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() {
+                let (value, has_reference) = parse_env_value(value.trim());
+                // A repeated key takes its last assignment
+                if has_reference {
+                    references.insert(key.to_string());
+                } else {
+                    references.remove(key);
+                }
+                secrets.insert(key.to_string(), value);
+            }
         }
     }
 
-    Ok(secrets)
+    Ok((secrets, references))
 }
 
-fn parse_key_value(line: &str, secrets: &mut HashMap<String, String>) {
-    if let Some((key, value)) = line.split_once('=') {
-        let key = key.trim();
-        if !key.is_empty() {
-            secrets.insert(key.to_string(), parse_env_value(value.trim()));
-        }
-    }
-}
-
-/// Decode a dotenv value, dropping any inline comment.
+/// Decode a dotenv value, dropping any inline comment, and report whether it
+/// holds a `${NAME}` reference.
 ///
 /// Follows Docker Compose: a comment may follow a quoted value, while in an
 /// unquoted value `#` only starts a comment when preceded by whitespace.
-fn parse_env_value(value: &str) -> String {
-    for (quote, unescape) in [
-        ('"', unescape_double_quoted_env_value as fn(&str) -> String),
-        ('\'', unescape_single_quoted_env_value),
-    ] {
+fn parse_env_value(value: &str) -> (String, bool) {
+    for quote in ['"', '\''] {
         if let Some(rest) = value.strip_prefix(quote) {
             return match closing_quote(rest, quote) {
-                Some(end) if is_comment_or_empty(&rest[end + 1..]) => unescape(&rest[..end]),
+                Some(end) if is_comment_or_empty(&rest[end + 1..]) => {
+                    let body = &rest[..end];
+                    if quote == '"' {
+                        (
+                            unescape_double_quoted_env_value(body),
+                            has_reference(body, true),
+                        )
+                    } else {
+                        // Single-quoted values are literal in Docker Compose
+                        (unescape_single_quoted_env_value(body), false)
+                    }
+                }
                 // Not a well-formed quoted value; keep it as written
-                _ => value.to_string(),
+                _ => (value.to_string(), has_reference(value, false)),
             };
         }
     }
 
-    match value
+    let value = match value
         .char_indices()
         .find(|&(i, c)| c == '#' && value[..i].ends_with(char::is_whitespace))
     {
-        Some((i, _)) => value[..i].trim_end().to_string(),
-        None => value.to_string(),
+        Some((i, _)) => value[..i].trim_end(),
+        None => value,
+    };
+    (value.to_string(), has_reference(value, false))
+}
+
+/// Whether the still-escaped `value` holds a `${NAME}` reference, including
+/// forms with a modifier such as `${NAME:-fallback}`.
+///
+/// `$$` is a literal dollar sign, as is `\$` where backslash escapes apply.
+fn has_reference(value: &str, backslash_escapes: bool) -> bool {
+    let mut chars = value.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if backslash_escapes => {
+                chars.next();
+            }
+            '$' => {
+                let rest = &value[i + 1..];
+                if rest.starts_with('$') {
+                    chars.next();
+                } else if let Some(name) = rest.strip_prefix('{')
+                    && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && name.contains('}')
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
     }
+    false
 }
 
 /// Byte offset of the first `quote` not escaped by a backslash.
@@ -133,12 +250,12 @@ fn is_comment_or_empty(rest: &str) -> bool {
 ///
 /// Only assignments are supported; values are taken literally, without
 /// parameter expansion or command substitution.
-fn parse_shell(input: &str) -> Result<HashMap<String, String>> {
+fn parse_shell(input: &str) -> Result<IndexMap<String, String>> {
     let words = shlex::split(input).ok_or_else(|| {
         FnoxError::Config("Failed to parse shell input: unterminated quote or escape".to_string())
     })?;
 
-    let mut secrets = HashMap::new();
+    let mut secrets = IndexMap::new();
     for word in words {
         if word == "export" {
             continue;
@@ -158,8 +275,8 @@ fn parse_shell(input: &str) -> Result<HashMap<String, String>> {
     Ok(secrets)
 }
 
-fn parse_json(input: &str, source_name: &str) -> Result<HashMap<String, String>> {
-    let data: serde_json::Value = serde_json::from_str(input).map_err(|e| {
+fn parse_json<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> {
+    serde_json::from_str(input).map_err(|e| {
         let offset = json_error_offset(input, e.line(), e.column());
         FnoxError::ImportParseErrorWithSource {
             format: "JSON".to_string(),
@@ -167,12 +284,11 @@ fn parse_json(input: &str, source_name: &str) -> Result<HashMap<String, String>>
             src: Arc::new(NamedSource::new(source_name, Arc::new(input.to_string()))),
             span: SourceSpan::new(offset.into(), 1usize),
         }
-    })?;
-    extract_string_values(&data)
+    })
 }
 
-fn parse_yaml(input: &str, source_name: &str) -> Result<HashMap<String, String>> {
-    let data: serde_yaml::Value = serde_yaml::from_str(input).map_err(|e| {
+fn parse_yaml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> {
+    serde_yaml::from_str(input).map_err(|e| {
         if let Some(loc) = e.location() {
             // serde_yaml reports the byte index of the error
             let offset = loc.index().min(input.len());
@@ -185,12 +301,11 @@ fn parse_yaml(input: &str, source_name: &str) -> Result<HashMap<String, String>>
         } else {
             FnoxError::Config(format!("Failed to parse YAML: {}", e))
         }
-    })?;
-    extract_string_values(&data)
+    })
 }
 
-fn parse_toml(input: &str, source_name: &str) -> Result<HashMap<String, String>> {
-    let data: serde_json::Value = toml_edit::de::from_str(input).map_err(|e| {
+fn parse_toml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> {
+    toml_edit::de::from_str(input).map_err(|e| {
         // toml_edit provides span via e.span()
         if let Some(span) = e.span() {
             FnoxError::ImportParseErrorWithSource {
@@ -202,8 +317,7 @@ fn parse_toml(input: &str, source_name: &str) -> Result<HashMap<String, String>>
         } else {
             FnoxError::Config(format!("Failed to parse TOML: {}", e))
         }
-    })?;
-    extract_string_values(&data)
+    })
 }
 
 /// Convert a serde_json error position to a byte offset for miette source spans.
@@ -233,41 +347,22 @@ fn json_error_offset(input: &str, line: usize, column: usize) -> usize {
     offset
 }
 
-fn extract_string_values<V>(data: &V) -> Result<HashMap<String, String>>
-where
-    V: serde::Serialize,
-{
-    let json_value = serde_json::to_value(data)?;
-
-    let mut secrets = HashMap::new();
-
-    if let serde_json::Value::Object(mut map) = json_value {
-        // Unwrap the document written by `fnox export`
-        if matches!(map.get("secrets"), Some(serde_json::Value::Object(_)))
-            && map.keys().all(|k| k == "secrets" || k == "metadata")
-            && let Some(serde_json::Value::Object(inner)) = map.remove("secrets")
-        {
-            map = inner;
-        }
-
-        for (key, value) in map {
-            match value {
-                serde_json::Value::String(s) => {
-                    secrets.insert(key, s);
-                }
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_) => {
-                    secrets.insert(key, value.to_string());
-                }
-                _ => {
-                    tracing::warn!("Skipping non-string value for key '{}'", key);
-                }
+fn extract_string_values(entries: IndexMap<String, serde_json::Value>) -> IndexMap<String, String> {
+    let mut secrets = IndexMap::new();
+    for (key, value) in entries {
+        match value {
+            serde_json::Value::String(s) => {
+                secrets.insert(key, s);
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                secrets.insert(key, value.to_string());
+            }
+            _ => {
+                tracing::warn!("Skipping non-string value for key '{}'", key);
             }
         }
     }
-
-    Ok(secrets)
+    secrets
 }
 
 fn has_unclosed_single_quoted_value(line: &str) -> bool {
@@ -365,6 +460,33 @@ mod tests {
         assert_eq!(secrets["NOT_A_COMMENT"], "val#ue");
         assert_eq!(secrets["HASH_IN_QUOTES"], "a # b");
         assert_eq!(secrets["TRAILING_TEXT"], "\"a\" b");
+    }
+
+    #[test]
+    fn parse_env_keeps_and_names_references() {
+        let (secrets, references) = parse_env_with_references(concat!(
+            "UNQUOTED=postgres://${USER}@db\n",
+            "export DOUBLE=\"${USER}\" # comment\n",
+            "FALLBACK=${USER:-app}\n",
+            "AFTER_DOLLARS=$$${USER}\n",
+            "SINGLE='${USER}'\n",
+            "ESCAPED=\"\\${USER}\"\n",
+            "DOUBLED=$${USER}\n",
+            "BARE=$USER\n",
+            "UNCLOSED=${USER\n",
+            "NOT_A_NAME=${1}\n",
+            "IN_COMMENT=x # ${USER}\n",
+            "REPLACED=${USER}\n",
+            "REPLACED=plain\n",
+        ))
+        .unwrap();
+
+        assert_eq!(secrets["UNQUOTED"], "postgres://${USER}@db");
+        assert_eq!(secrets["DOUBLE"], "${USER}");
+        assert_eq!(
+            references.into_iter().collect::<Vec<_>>(),
+            ["AFTER_DOLLARS", "DOUBLE", "FALLBACK", "UNQUOTED"]
+        );
     }
 
     #[test]
@@ -489,5 +611,62 @@ mod tests {
             .unwrap();
         assert_eq!(secrets.len(), 1);
         assert_eq!(secrets["B"], "2");
+    }
+
+    #[test]
+    fn all_formats_keep_input_order() {
+        let names = [
+            "ZULU", "ALPHA", "MIKE", "BRAVO", "YANKEE", "CHARLIE", "XRAY", "DELTA",
+        ];
+        let lines = |line: fn(&str) -> String| names.map(line).join("\n");
+        let json = format!("{{{}}}", names.map(|n| format!("\"{n}\": \"v\"")).join(","));
+        let toml = lines(|n| format!("{n} = \"v\""));
+        let cases = [
+            (SecretFileFormat::Env, lines(|n| format!("{n}=v"))),
+            (SecretFileFormat::Shell, lines(|n| format!("export {n}=v"))),
+            (SecretFileFormat::Json, json.clone()),
+            (SecretFileFormat::Json, format!("{{\"secrets\": {json}}}")),
+            (SecretFileFormat::Yaml, lines(|n| format!("{n}: v"))),
+            (SecretFileFormat::Toml, toml.clone()),
+            (SecretFileFormat::Toml, format!("[secrets]\n{toml}")),
+        ];
+
+        for (format, input) in cases {
+            let secrets = format.parse(&input, "test").unwrap();
+            assert!(secrets.keys().eq(names), "{format} keys out of order");
+        }
+    }
+
+    #[test]
+    fn repeated_json_export_sections_take_the_last_value() {
+        let input = r#"{
+            "secrets": 1,
+            "secrets": {"A": "1"},
+            "metadata": 2,
+            "secrets": {"C": 12345678901234567890, "B": 1.50}
+        }"#;
+        let secrets = SecretFileFormat::Json.parse(input, "test").unwrap();
+        assert!(secrets.keys().eq(["C", "B"]));
+        assert_eq!(secrets["C"], "12345678901234567890");
+    }
+
+    #[test]
+    fn yaml_keys_that_look_like_other_types_are_read_as_names() {
+        for input in [
+            "secrets:\n  true: a\n  1: b\n  A: c\nmetadata: null\n",
+            "true: a\n1: b\nA: c\n",
+        ] {
+            let secrets = SecretFileFormat::Yaml.parse(input, "test").unwrap();
+            assert!(secrets.keys().eq(["true", "1", "A"]));
+        }
+    }
+
+    #[test]
+    fn repeated_names_keep_first_position_and_last_value() {
+        let secrets = parse_env("B=1\nA=2\nB=3\n").unwrap();
+        assert!(secrets.iter().eq([
+            (&"B".to_string(), &"3".to_string()),
+            (&"A".to_string(), &"2".to_string()),
+        ]));
     }
 }

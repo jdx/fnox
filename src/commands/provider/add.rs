@@ -189,6 +189,7 @@ impl AddCommand {
                 profile: OptionStringOrSecretRef::none(),
                 role_arn: OptionStringOrSecretRef::none(),
                 prefix: OptionStringOrSecretRef::literal("/myapp/prod/"),
+                non_sensitive_as_string: false,
                 endpoint: OptionStringOrSecretRef::none(),
                 kms_key_id: OptionStringOrSecretRef::none(),
                 auth_command: None,

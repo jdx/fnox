@@ -379,3 +379,44 @@ EOF
 	assert_success
 	assert_output "new-value"
 }
+
+@test "fnox set writes String parameters for sensitive = false when opted in" {
+	create_ps_config "$PS_REGION"
+	sed -i.bak 's/^type = "aws-ps"$/type = "aws-ps"\nnon_sensitive_as_string = true/' "${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	local key
+	key="PLAIN_$(date +%s)_$$"
+	TEST_PARAM_NAME="/fnox-test/$key"
+
+	run "$FNOX_BIN" set "$key" info --provider ps --sensitive=false
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" ssm get-parameter \
+		--name "$TEST_PARAM_NAME" --region "$PS_REGION" \
+		--query Parameter.Type --output text
+	assert_success
+	assert_output "String"
+
+	run "$FNOX_BIN" get "$key"
+	assert_success
+	assert_output "info"
+}
+
+@test "fnox set sends no kms_key_id when writing a String parameter" {
+	create_ps_kms_config "alias/fnox-missing-key"
+	local with_option
+	with_option="$(awk '{ print } /^type = "aws-ps"$/ { print "non_sensitive_as_string = true" }' "${FNOX_CONFIG_FILE:-fnox.toml}")"
+	printf '%s\n' "$with_option" >"${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	local key="KMS_PLAIN_$$_$RANDOM"
+	TEST_PARAM_NAME="/fnox-test/$key"
+
+	run "$FNOX_BIN" set "$key" info --provider ps --sensitive=false
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" ssm describe-parameters \
+		--parameter-filters "Key=Name,Values=$TEST_PARAM_NAME" \
+		--region "$PS_REGION" --query 'Parameters[0].[Type,KeyId]' --output text
+	assert_success
+	assert_output "String	None"
+}

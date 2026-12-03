@@ -35,6 +35,10 @@ placeholder = "/myapp/prod/"
 label = "Parameter path prefix (optional):"
 wizard = true
 
+[fields.non_sensitive_as_string]
+type = "bool"
+label = "Store sensitive = false secrets as String parameters:"
+
 [fields.endpoint]
 type = "optional"
 placeholder = "http://localhost:4566"
