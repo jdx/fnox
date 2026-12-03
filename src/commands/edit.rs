@@ -127,7 +127,7 @@ struct SecretEntry {
     /// stored value as written
     is_overridden: bool,
     /// For an overridden entry, the `default_provider` the edited file itself
-    /// declares for it
+    /// declares for it, as saved
     own_default_provider: Option<String>,
 }
 
@@ -165,7 +165,6 @@ impl EditCommand {
             &config,
             &path,
             "default",
-            &file_config,
             &file_config.secrets,
             &mut all_secrets,
         )
@@ -175,7 +174,6 @@ impl EditCommand {
                 &config,
                 &path,
                 profile_name,
-                &file_config,
                 &profile_config.secrets,
                 &mut all_secrets,
             )
@@ -219,6 +217,12 @@ impl EditCommand {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_default();
         let mut modified_config = edited_config.with_imports(&config_dir)?;
+        // What the file itself says, as saved, before taking anything from
+        // other files such as the one that overrides an entry
+        for entry in all_secrets.iter_mut().filter(|e| e.is_overridden) {
+            entry.own_default_provider =
+                Self::declared_default_provider(&modified_config, &entry.profile);
+        }
         // Providers that other files declare or add fields to are still needed to
         // re-encrypt secrets, so take them from the config as it will be saved
         modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
@@ -563,7 +567,6 @@ impl EditCommand {
         config: &Config,
         path: &Path,
         profile: &str,
-        file_config: &Config,
         secrets: &IndexMap<String, SecretConfig>,
         all_secrets: &mut Vec<SecretEntry>,
     ) -> Result<()> {
@@ -580,12 +583,7 @@ impl EditCommand {
                     is_read_only: false,
                     provider_name: secret_config.provider().map(String::from),
                     is_overridden: true,
-                    own_default_provider: file_config
-                        .profiles
-                        .get(profile)
-                        .and_then(|p| p.default_provider())
-                        .or_else(|| file_config.default_provider())
-                        .map(String::from),
+                    own_default_provider: None,
                 });
                 continue;
             }
@@ -690,6 +688,20 @@ impl EditCommand {
                 .flatten();
         }
         Ok(())
+    }
+
+    /// The `default_provider` that `config` names for `profile`, following the
+    /// profiles it inherits. None if it names none, or if it does not hold the
+    /// whole chain, so the default cannot be known from it.
+    fn declared_default_provider(config: &Config, profile: &str) -> Option<String> {
+        let stack = config.resolve_profiles(&[profile.to_string()]).ok()?;
+        stack
+            .iter()
+            .filter(|name| *name != "default")
+            .filter_map(|name| config.profiles.get(name)?.default_provider())
+            .next_back()
+            .or_else(|| config.default_provider())
+            .map(String::from)
     }
 
     /// Whether a provider with these capabilities can only be read
