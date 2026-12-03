@@ -1,0 +1,212 @@
+#!/usr/bin/env bats
+#
+# `fnox forward serve` and a host reading from it through FNOX_FORWARD_SOCK.
+# The two hosts are two directories; the socket stands in for `ssh -R`.
+
+setup() {
+	load 'test_helper/common_setup'
+	_common_setup
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR" laptop remote
+	# Socket paths are limited to about 100 characters
+	SOCKET_DIR="$(mktemp -d /tmp/fnox-fwd.XXXXXX)"
+	SOCKET="$SOCKET_DIR/forward.sock"
+	SERVER_PID=""
+	write_configs
+}
+
+teardown() {
+	stop_server
+	(cd "$TEST_TEMP_DIR/laptop" && "$FNOX_BIN" daemon stop >/dev/null 2>&1) || true
+	rm -rf "$SOCKET_DIR"
+	_common_teardown
+}
+
+write_configs() {
+	cat >laptop/fnox.toml <<'EOF'
+root = true
+
+[forward]
+secrets = ["TOKEN", "NESTED", "BROKEN"]
+
+[providers.vault]
+type = "plain"
+
+[secrets]
+TOKEN = { provider = "vault", value = "laptop-token" }
+NESTED = { provider = "vault", value = '{"inner":{"key":"{\"key\":\"wrong\"}"}}', json_path = "inner.key" }
+BROKEN = { provider = "missing", value = "x", if_missing = "error" }
+PRIVATE = { provider = "vault", value = "laptop-private" }
+EOF
+	# The remote has no password manager: asking its provider would fail
+	cat >remote/fnox.toml <<'EOF'
+root = true
+
+[forward]
+secrets = ["TOKEN", "NESTED", "PRIVATE", "BROKEN"]
+
+[providers.vault]
+type = "1password"
+vault = "Engineering"
+
+[providers.local]
+type = "plain"
+
+[secrets]
+TOKEN = { provider = "vault", value = "item/token", if_missing = "error" }
+NESTED = { provider = "vault", value = "item/nested", json_path = "inner.key", if_missing = "error" }
+PRIVATE = { provider = "vault", value = "item/private" }
+BROKEN = { provider = "vault", value = "item/broken" }
+LOCAL = { provider = "local", value = "remote-local" }
+EOF
+}
+
+start_server() {
+	(cd laptop && exec "$FNOX_BIN" forward serve --socket "$SOCKET" >"$TEST_TEMP_DIR/server.log" 2>&1 3>&-) &
+	SERVER_PID=$!
+	for _ in $(seq 100); do
+		[[ -S $SOCKET ]] && return 0
+		sleep 0.1
+	done
+	cat "$TEST_TEMP_DIR/server.log"
+	return 1
+}
+
+stop_server() {
+	[[ -n $SERVER_PID ]] || return 0
+	kill "$SERVER_PID" 2>/dev/null || true
+	wait "$SERVER_PID" 2>/dev/null || true
+	SERVER_PID=""
+}
+
+# Error messages are wrapped to the terminal width
+unwrap() {
+	output="$(printf '%s' "$output" | sed 's/│//g' | tr -s ' \n' ' ')"
+}
+
+remote() {
+	(cd "$TEST_TEMP_DIR/remote" && FNOX_FORWARD_SOCK="$SOCKET" "$FNOX_BIN" "$@")
+}
+
+@test "forward: the remote reads a listed secret from the serving host" {
+	start_server
+
+	run remote get TOKEN
+	assert_success
+	assert_output "laptop-token"
+	run cat server.log
+	assert_output --partial "Forwarding TOKEN"
+	refute_output --partial "laptop-token"
+}
+
+@test "forward: exec mixes forwarded and local secrets" {
+	start_server
+
+	run remote exec -- sh -c 'echo "$TOKEN $NESTED $LOCAL"'
+	assert_success
+	# NESTED was extracted once, by the serving host
+	assert_output --partial 'laptop-token {"key":"wrong"} remote-local'
+}
+
+@test "forward: a name the serving host does not list is refused" {
+	start_server
+
+	run remote --if-missing error get PRIVATE
+	assert_failure
+	unwrap
+	assert_output --partial "is not in [forward] secrets on the forwarding host"
+	refute_output --partial "laptop-private"
+	run cat server.log
+	assert_output --partial 'Refused "PRIVATE"'
+}
+
+@test "forward: provider errors stay on the serving host" {
+	start_server
+
+	run remote --if-missing error get BROKEN
+	assert_failure
+	unwrap
+	assert_output --partial "see the terminal running"
+	refute_output --partial "'missing'"
+	run cat server.log
+	assert_output --partial "missing"
+}
+
+@test "forward: without a server, forwarded secrets fail and local ones work" {
+	start_server
+	stop_server
+	[[ ! -e $SOCKET ]]
+
+	run remote get TOKEN
+	assert_failure
+	unwrap
+	assert_output --partial "Cannot read from the forwarding host"
+
+	run remote get LOCAL
+	assert_success
+	assert_output "remote-local"
+}
+
+@test "forward: one broken secret does not take the others with it" {
+	start_server
+
+	run remote exec -- sh -c 'echo "got:$TOKEN"'
+	assert_success
+	assert_output --partial "got:laptop-token"
+}
+
+@test "forward: a default covers a missing server" {
+	sed -i.bak 's/^TOKEN = .*/TOKEN = { provider = "vault", value = "item\/token", default = "offline" }/' remote/fnox.toml
+
+	run remote get TOKEN
+	assert_success
+	assert_output --partial "offline"
+}
+
+@test "forward: the remote daemon does not keep forwarded values" {
+	printf '\n[daemon]\nenabled = true\n' >>remote/fnox.toml
+	start_server
+
+	run remote get TOKEN
+	assert_success
+	assert_output "laptop-token"
+	stop_server
+
+	run remote get TOKEN
+	assert_failure
+	refute_output --partial "laptop-token"
+}
+
+@test "forward: the serving host resolves through its own daemon" {
+	printf '\n[daemon]\nenabled = true\n' >>laptop/fnox.toml
+	start_server
+
+	run remote get TOKEN
+	assert_success
+	assert_output "laptop-token"
+
+	cd laptop
+	run "$FNOX_BIN" daemon status --verbose
+	assert_success
+	assert_output --partial "forward"
+}
+
+@test "forward: serve needs a list of secrets" {
+	sed -i.bak '/^\[forward\]/,/^secrets/d' laptop/fnox.toml
+
+	cd laptop
+	run "$FNOX_BIN" forward serve --socket "$SOCKET"
+	assert_failure
+	assert_output --partial "Nothing to forward"
+}
+
+@test "forward: serve refuses to replace a file that is not a socket" {
+	echo keep >"$SOCKET"
+
+	cd laptop
+	run "$FNOX_BIN" forward serve --socket "$SOCKET"
+	assert_failure
+	unwrap
+	assert_output --partial "is not a socket"
+	assert_file_contains "$SOCKET" keep
+}

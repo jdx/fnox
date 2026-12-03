@@ -18,6 +18,7 @@ pub mod env;
 pub mod exec;
 pub mod export;
 pub mod files;
+pub mod forward;
 pub mod get;
 pub mod git_credential;
 pub mod hook_env;
@@ -55,7 +56,7 @@ pub mod version;
 ///  - Read and run: get, list, exec, env, export, check
 ///  - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files
 ///  - Configure: init, provider, plugin, profiles, config-files
-///  - Shell and tools: activate, deactivate, completion, tui, mcp
+///  - Shell and tools: activate, deactivate, completion, tui, mcp, forward
 ///  - Diagnose: doctor, scan
 ///  - Cache and broker: daemon, lease, proxy
 ///
@@ -182,6 +183,8 @@ pub enum Commands {
     Export(export::ExportCommand),
 
     Files(files::FilesCommand),
+
+    Forward(forward::ForwardCommand),
 
     Get(get::GetCommand),
 
@@ -348,7 +351,7 @@ impl Commands {
         match self {
             Commands::Daemon(cmd) => cmd.serves_connections(),
             Commands::Proxy(cmd) => cmd.serves_connections(),
-            Commands::SandboxBridge(_) => true,
+            Commands::Forward(_) | Commands::SandboxBridge(_) => true,
             _ => false,
         }
     }
@@ -395,6 +398,7 @@ impl Commands {
             Commands::Edit(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Export(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Files(cmd) => cmd.run(cli, self.load_config(cli)?).await,
+            Commands::Forward(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Get(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::GitCredential(cmd) => cmd.run(cli).await,
             Commands::Import(cmd) => cmd.run(cli, self.load_config(cli)?).await,
@@ -474,6 +478,7 @@ mod tests {
 
         assert!(serves(&["proxy", "run", "--", "true"]));
         assert!(serves(&["daemon", "serve"]));
+        assert!(serves(&["forward", "serve"]));
         assert!(serves(&[
             "sandbox-bridge",
             "--port",

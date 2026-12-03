@@ -1539,6 +1539,115 @@
         ],
         "headings": []
       },
+      "forward": {
+        "full_cmd": ["forward"],
+        "usage": "forward <SUBCOMMAND>",
+        "subcommands": {
+          "serve": {
+            "full_cmd": ["forward", "serve"],
+            "usage": "forward serve [--socket <SOCKET>]",
+            "subcommands": {},
+            "args": [],
+            "flags": [
+              {
+                "name": "socket",
+                "usage": "--socket <SOCKET>",
+                "help": "Socket to listen on; defaults to `forward.sock` in fnox's runtime directory",
+                "help_first_line": "Socket to listen on; defaults to `forward.sock` in fnox's runtime directory",
+                "short": [],
+                "long": ["socket"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "SOCKET",
+                  "usage": "<SOCKET>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "help",
+                "usage": "-h --help",
+                "help": "Print help",
+                "help_first_line": "Print help",
+                "short": ["h"],
+                "long": ["help"],
+                "hide": false,
+                "global": false,
+                "action": "help",
+                "builtin": true
+              }
+            ],
+            "mounts": [],
+            "unknown_flags": null,
+            "hide": false,
+            "args_override_self": true,
+            "help": "Answer reads from a forwarded socket until stopped",
+            "help_long": "Answer reads from a forwarded socket until stopped\n\nServes only the names in `[forward] secrets`, resolved with the config and profile this command started with. Provider prompts appear here, and each request is printed. Restart it to apply a changed list.",
+            "name": "serve",
+            "aliases": [],
+            "hidden_aliases": [],
+            "after_help_long": "See also:\n- Forwarding over SSH: https://fnox.jdx.dev/guide/forwarding",
+            "examples": [
+              {
+                "code": "fnox forward serve",
+                "header": "Listen on the default socket",
+                "help": null,
+                "lang": ""
+              },
+              {
+                "code": "fnox -P dev forward serve --socket ~/.fnox-forward.sock",
+                "header": "Serve a profile on a chosen socket",
+                "help": null,
+                "lang": ""
+              }
+            ],
+            "headings": [],
+            "complete": {
+              "socket": {
+                "name": "socket",
+                "type_": "path"
+              }
+            }
+          }
+        },
+        "args": [],
+        "flags": [
+          {
+            "name": "help",
+            "usage": "-h --help",
+            "help": "Print help",
+            "help_first_line": "Print help",
+            "short": ["h"],
+            "long": ["help"],
+            "hide": false,
+            "global": false,
+            "action": "help",
+            "builtin": true
+          }
+        ],
+        "mounts": [],
+        "unknown_flags": null,
+        "hide": false,
+        "subcommand_required": true,
+        "args_override_self": true,
+        "help": "Share chosen secrets with another host over SSH",
+        "help_long": "Share chosen secrets with another host over SSH\n\n`fnox forward serve` resolves secrets here, where your password manager and keys are, for a host that reaches it through a forwarded socket. Set `FNOX_FORWARD_SOCK` on that host to the forwarded socket, and fnox reads the secrets listed in `[forward] secrets` from this one. Unix only.",
+        "name": "forward",
+        "aliases": [],
+        "hidden_aliases": [],
+        "after_help_long": "See also:\n- Forwarding over SSH: https://fnox.jdx.dev/guide/forwarding",
+        "examples": [
+          {
+            "code": "fnox forward serve",
+            "header": "Serve the secrets in [forward]",
+            "help": null,
+            "lang": ""
+          }
+        ],
+        "headings": []
+      },
       "get": {
         "full_cmd": ["get"],
         "usage": "get [FLAGS] [KEY]",
@@ -5667,7 +5776,7 @@
     }
   },
   "about": "Load secrets from encrypted files, password managers, and cloud secret stores",
-  "about_long": "Load secrets from encrypted files, password managers, and cloud secret stores\n\nfnox reads `fnox.toml` from the current directory and its parents, resolves each secret through the provider it names, and hands the values to your shell or to the command you run.\n\nCommands by task:\n\n - Read and run: get, list, exec, env, export, check\n - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files\n - Configure: init, provider, plugin, profiles, config-files\n - Shell and tools: activate, deactivate, completion, tui, mcp\n - Diagnose: doctor, scan\n - Cache and broker: daemon, lease, proxy\n\nPut fnox options before the `--` that starts a child command, as in `fnox -P prod exec -- npm start`. Everything after `--` belongs to the child command.",
+  "about_long": "Load secrets from encrypted files, password managers, and cloud secret stores\n\nfnox reads `fnox.toml` from the current directory and its parents, resolves each secret through the provider it names, and hands the values to your shell or to the command you run.\n\nCommands by task:\n\n - Read and run: get, list, exec, env, export, check\n - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files\n - Configure: init, provider, plugin, profiles, config-files\n - Shell and tools: activate, deactivate, completion, tui, mcp, forward\n - Diagnose: doctor, scan\n - Cache and broker: daemon, lease, proxy\n\nPut fnox options before the `--` that starts a child command, as in `fnox -P prod exec -- npm start`. Everything after `--` belongs to the child command.",
   "after_help_long": "See also:\n- Quick start: https://fnox.jdx.dev/guide/quick-start\n- Configuration reference: https://fnox.jdx.dev/reference/configuration",
   "min_usage_version": "1.3",
   "examples": [

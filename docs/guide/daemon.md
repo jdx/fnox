@@ -158,6 +158,8 @@ When one value unlocks another, such as a provider `token = { secret = "..." }` 
 - It listens on a Unix domain socket (Linux, macOS, FreeBSD, OpenBSD) in a private runtime directory, or a named pipe on Windows that only your user can open. There is no network listener.
 - Both sides check that the other belongs to the same user before exchanging data.
 
+Don't forward the daemon socket to another host: its clients choose what the daemon runs with. To read secrets from a remote host, use [forwarding over SSH](/guide/forwarding).
+
 Anything running as your user can ask the daemon for cached values, just as it could run `fnox get`. If that's a concern for a secret, set `daemon_cache = false` on it.
 
 ## Other programs {#other-programs-mise}

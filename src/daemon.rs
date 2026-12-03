@@ -1197,6 +1197,8 @@ fn should_use_daemon(ctx: &ResolveContext, config: &Config) -> bool {
 /// `--no-daemon`: the platform supports it, and `FNOX_DAEMON` or `[daemon] enabled` says so.
 pub(crate) fn config_enables_daemon(config: &Config) -> bool {
     platform_supported()
+        // A value read from a forwarding host must not outlive the connection
+        && !fnox_core::forward::is_active(config)
         && daemon_enabled(config, daemon_env_override(&|k| crate::env::var(k).ok()))
 }
 
@@ -2343,7 +2345,7 @@ fn user_socket_path(runtime: &RuntimeEnv) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn prepare_socket_path(path: &Path) -> Result<()> {
+pub(crate) fn prepare_socket_path(path: &Path) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Err(FnoxError::Config("Invalid daemon socket path".to_string()));
     };
@@ -2435,7 +2437,7 @@ fn secure_runtime_component(path: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn set_socket_permissions(path: &Path) -> Result<()> {
+pub(crate) fn set_socket_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
         FnoxError::Config(format!(
