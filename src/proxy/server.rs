@@ -435,7 +435,7 @@ where
         policy.audit_refused(&request.method, domain, Some(path), reason);
         write_error(stream, 403, reason).await
     };
-    if has_ambiguous_path_encoding(&request.target) {
+    if has_rewritable_path(&request.target) {
         let path = request.target.split('?').next().unwrap_or_default();
         return refuse(stream, path, "request path contains an ambiguous encoding").await;
     }

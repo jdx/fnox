@@ -580,7 +580,7 @@ header = "private-token"
 | `rules[].header`      | string                     | `"authorization"`        | Header, case-insensitive, in which the placeholder is replaced. Not allowed with `query`.                                                                                      |
 | `rules[].query`       | string                     | none                     | Query parameter in which the placeholder is replaced, instead of a header. Not allowed with `header`.                                                                          |
 | `rules[].methods`     | array of strings           | every method             | Allowed HTTP methods.                                                                                                                                                          |
-| `rules[].paths`       | array of globs             | every path               | Allowed URL paths.                                                                                                                                                             |
+| `rules[].paths`       | array of globs             | every path               | Allowed URL paths. Setting it also [refuses encoded slashes](/guide/proxy#encoded-slashes-in-paths).                                                                           |
 | `rules[].placeholder` | string                     | generated                | Placeholder value given to the command.                                                                                                                                        |
 
 A later config file that sets `[proxy]` replaces the whole table, so it must restate every rule it allows. See [credential proxy](/guide/proxy).

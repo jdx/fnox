@@ -96,12 +96,19 @@ pub(super) struct PreparedRule {
 }
 
 impl PreparedRule {
+    pub(super) fn method_matches(&self, method: &str) -> bool {
+        self.methods.is_empty() || self.methods.contains(method)
+    }
+
+    /// `paths` globs are matched against the path as written, but a server
+    /// may decode `%2F` and the like into separators and route the request
+    /// elsewhere, so a rule with `paths` never matches such a path.
     pub(super) fn route_matches(&self, method: &str, path: &str) -> bool {
-        (self.methods.is_empty() || self.methods.contains(method))
+        self.method_matches(method)
             && self
                 .paths
                 .as_ref()
-                .is_none_or(|patterns| patterns.is_match(path))
+                .is_none_or(|patterns| !has_encoded_separator(path) && patterns.is_match(path))
     }
 }
 
@@ -478,10 +485,19 @@ impl ProxyPolicy {
             )));
         }
 
+        let encoded = has_encoded_separator(&path);
+        let ambiguous = || {
+            proxy_error(
+                "request path contains an ambiguous encoding, which rules with `paths` refuse",
+            )
+        };
         if !domain_rules
             .iter()
             .any(|rule| rule.route_matches(method, &path))
         {
+            if encoded && domain_rules.iter().any(|rule| rule.method_matches(method)) {
+                return Err(ambiguous());
+            }
             return Err(proxy_error(format!(
                 "{method} {domain}{path} does not match an allowed route"
             )));
@@ -511,6 +527,15 @@ impl ProxyPolicy {
             }
 
             let outside = || {
+                let refused_for_encoding = encoded
+                    && domain_rules.iter().any(|candidate| {
+                        candidate.placeholder == rule.placeholder
+                            && candidate.method_matches(method)
+                            && candidate.paths.is_some()
+                    });
+                if refused_for_encoding {
+                    return ambiguous();
+                }
                 proxy_error(format!(
                     "placeholder for '{}' appeared outside its allowed route or target",
                     rule.source.name()
@@ -657,20 +682,35 @@ impl QuerySegments {
     }
 }
 
-pub(super) fn has_ambiguous_path_encoding(target: &str) -> bool {
-    let path = target
+/// The path of a request target, lowercased so percent escapes compare in
+/// either hex case
+fn lowercase_path(target: &str) -> String {
+    target
         .split('?')
         .next()
         .unwrap_or(target)
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+/// Whether URL parsing could rewrite the path into a different one, through a
+/// dot segment, written plainly or as `%2E`, or a backslash. No request with
+/// such a path is forwarded.
+pub(super) fn has_rewritable_path(target: &str) -> bool {
+    let path = lowercase_path(target);
     path.contains('\\')
         || path.contains("%2e")
-        || path.contains("%2f")
-        || path.contains("%5c")
-        || path.contains("%25")
         || path
             .split('/')
             .any(|segment| segment == "." || segment == "..")
+}
+
+/// Whether the path holds an escaped `/`, `\` or `%`. fnox forwards these as
+/// written, but a server may decode them, once or twice, into a different path.
+pub(super) fn has_encoded_separator(target: &str) -> bool {
+    let path = lowercase_path(target);
+    ["%2f", "%5c", "%25"]
+        .iter()
+        .any(|escape| path.contains(escape))
 }
 
 #[cfg(test)]
