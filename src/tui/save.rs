@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
+
 use crate::commands::set::{SetCommand, local_target_path};
 use crate::config::{self, Config, ProviderConfig, SecretConfig};
 use crate::daemon::ResolveContext;
@@ -106,7 +108,13 @@ impl SaveRequest {
         let before = config.clone();
         let stored = SetCommand::with_value(&key, value.clone())
             .store_at(config, &profile_stack, Some(&write_profile), &target, false)
-            .await?;
+            .await;
+        let stored = match stored {
+            Err(error) if !matches!(error, FnoxError::RemoteWriteNotRecorded { .. }) => {
+                return Err(error);
+            }
+            stored => stored,
+        };
 
         // The value is stored from here on, so later failures are warnings: an
         // error would invite saving it again
@@ -114,6 +122,33 @@ impl SaveRequest {
             .await
             .err()
             .map(|e| format!("Saved {key}, but a daemon may serve the old value: {e}"));
+        let stored = match stored {
+            Ok(stored) => stored,
+            // The provider has the value, so this is not a failure to retry
+            // blindly
+            Err(error) => {
+                let failed = match &error {
+                    FnoxError::RemoteWriteNotRecorded {
+                        provider, source, ..
+                    } => format!(
+                        "Stored {key} in provider {provider}, but failed to update the config: {}",
+                        describe(source)
+                    ),
+                    error => describe(error),
+                };
+                return Ok(Saved {
+                    config: None,
+                    summary: String::new(),
+                    daemon_stale: cleared.is_some(),
+                    warning: Some(
+                        std::iter::once(failed)
+                            .chain(cleared)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                });
+            }
+        };
         let written = Written {
             key,
             profile_stack,
@@ -160,16 +195,36 @@ impl Written {
         } = self;
         let config = Config::load_smart_for_profiles(&context.config, profile_stack)?;
 
+        let write_stack = std::slice::from_ref(write_profile);
         let effective = config.get_secrets(profile_stack)?.shift_remove(key);
+        let own = config.get_secret(write_stack, key)?;
         let in_use = effective.as_ref().filter(|secret| {
             secret
                 .source_path
                 .as_ref()
                 .is_some_and(|source| same_file(source, target))
+                // Not another profile's entry in the same file
+                && own.is_some_and(|own| {
+                    own.source_is_profile == secret.source_is_profile
+                        && own.source_profile == secret.source_profile
+                })
                 && secret.value() == written.value()
                 && secret.provider() == written.provider()
         });
-        let warning = in_use.is_none().then(|| {
+        let writer = config.get_providers(write_stack)?;
+        let provider = written.provider();
+        // Active profiles may define the provider differently, and so read from
+        // somewhere the value was not written
+        let redefined = match provider {
+            Some(name) => {
+                let definition = |providers: &IndexMap<String, ProviderConfig>| {
+                    providers.get(name).map(serde_json::to_value).transpose()
+                };
+                definition(&writer)? != definition(&config.get_providers(profile_stack)?)?
+            }
+            None => false,
+        };
+        let mut warning = in_use.is_none().then(|| {
             let reader = match effective
                 .as_ref()
                 .and_then(|secret| secret.source_path.as_ref())
@@ -183,13 +238,18 @@ impl Written {
             )
         });
 
-        let plain_text = match written.provider() {
-            Some(name) => matches!(
-                config
-                    .get_providers(std::slice::from_ref(write_profile))?
-                    .get(name),
-                Some(ProviderConfig::Plain { .. })
-            ),
+        if warning.is_none()
+            && redefined
+            && let Some(name) = provider
+        {
+            warning = Some(format!(
+                "Saved {key} to {} (profile {write_profile}), but the active profiles define provider {name} differently",
+                target.display()
+            ));
+        }
+
+        let plain_text = match provider {
+            Some(name) => matches!(writer.get(name), Some(ProviderConfig::Plain { .. })),
             None => true,
         };
         let mut summary = format!("Saved {key} to {}", target.display());

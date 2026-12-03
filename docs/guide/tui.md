@@ -43,7 +43,7 @@ Saving works like [`fnox set KEY VALUE`](/cli/set) with the profile shown in the
 - A save into another profile's file, such as `-c fnox.prod.toml` under `-P staging`, is refused, since it would change that profile.
 - If the secret is defined in a file that overrides that one, such as `fnox.local.toml` in the same directory, the dashboard writes to that file instead.
 
-One save runs at a time, and until it finishes you cannot open popups or switch profiles. If it fails, the dashboard shows the error and reopens the popup with what you typed. Saving an unchanged value writes nothing.
+One save runs at a time, and until it finishes you cannot open popups or switch profiles. If it fails, the dashboard shows the error and reopens the popup with what you typed. If a remote provider took the value but the config could not be updated, it says so and leaves the popup closed. Saving an unchanged value writes nothing.
 
 `e` is not available for a secret whose value could not be read; press `s` to replace what is stored. It is also not available for secrets with `json_path` or `line`, because the dashboard shows only the extracted part. Press `s`, enter the secret's name and the whole stored value, or use `fnox set`.
 

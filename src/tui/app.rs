@@ -1252,6 +1252,86 @@ DB = { provider = "store", value = "prod/db", description = "database", sensitiv
     }
 
     #[tokio::test]
+    async fn a_remote_write_the_config_could_not_record_is_not_offered_again() {
+        let (dir, path) = write_config(
+            r#"[providers.store]
+type = "lua"
+plugin = "./store.lua"
+"#,
+        );
+        // The provider takes the value, then the config can no longer be parsed
+        std::fs::write(
+            dir.path().join("store.lua"),
+            format!(
+                r#"return {{
+  get = function(ctx, ref) return nil end,
+  put = function(ctx, key, value)
+    local file = assert(io.open([[{}]], "w"))
+    file:write("not toml [")
+    file:close()
+    return key
+  end,
+}}"#,
+                path.display()
+            ),
+        )
+        .unwrap();
+        let (mut app, mut rx) = app(&path, "default");
+
+        set_new(&mut app, "TOKEN", "abc");
+        finish_save(&mut app, &mut rx).await;
+
+        let message = app.error_message.as_deref().unwrap();
+        assert!(
+            message.starts_with("Stored TOKEN in provider store, but failed to update the config"),
+            "{message}"
+        );
+        assert!(matches!(app.popup, Popup::None));
+    }
+
+    #[tokio::test]
+    async fn a_provider_the_active_profiles_redefine_is_warned_about() {
+        let (_dir, path) = write_config(
+            r#"[providers.store]
+type = "plain"
+
+[profiles.prod.secrets]
+TOKEN = { provider = "store", value = "old" }
+
+[profiles.staging.providers.store]
+type = "plain"
+auth_command = "true"
+"#,
+        );
+        let context = ResolveContext {
+            config: path.clone(),
+            profile: vec!["prod".to_string(), "staging".to_string()],
+            age_key_file: None,
+            if_missing: None,
+            no_defaults: false,
+            non_interactive: true,
+            no_daemon: true,
+        };
+        let saved = SaveRequest {
+            profile_stack: context.profile.clone(),
+            context,
+            write_profile: Some("prod".to_string()),
+            walk_up: false,
+            key: "TOKEN".to_string(),
+            value: "new".to_string(),
+        }
+        .run()
+        .await
+        .unwrap();
+
+        let warning = saved.warning.unwrap();
+        assert!(
+            warning.contains("define provider store differently"),
+            "{warning}"
+        );
+    }
+
+    #[tokio::test]
     async fn without_a_default_provider_the_value_is_saved_in_plain_text_and_said_so() {
         // With one provider fnox would pick it; with two and no default, none
         let (_dir, path) = write_config(
