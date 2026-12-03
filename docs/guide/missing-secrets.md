@@ -20,7 +20,9 @@ DATABASE_URL = { provider = "aws", value = "database-url" }                     
 SENTRY_DSN = { provider = "aws", value = "sentry-dsn", if_missing = "ignore" }    # optional
 ```
 
-The policy applies to commands that resolve many secrets at once: `exec`, `export`, `check`, and shell integration. `fnox get KEY` always reports an error if it can't produce that one value.
+The policy applies to commands that resolve many secrets at once: `exec`, `export`, `check`, and shell integration.
+
+`fnox get KEY` is stricter. A provider error for that one secret, such as a missing item or a failed login, makes `get` fail whatever the policy, unless the secret has a `default`. The policy decides only what `get` does when there is nothing to read (no provider value, `default` or environment variable): `"error"` fails, while `"warn"` and `"ignore"` print nothing to stdout and exit 0.
 
 `if_missing` is about a missing value, not a provider that can't be set up. If a provider's own settings don't resolve, for example `endpoint = { secret = "APPCFG_ENDPOINT" }` with `APPCFG_ENDPOINT` unset, `exec`, `export` and `get` fail whatever the secret's `if_missing`, unless the secret has a `default` to fall back on. `fnox check` reports the same problem as an error when the secret is `"error"` and as a warning otherwise; `fnox check --strict` turns those warnings into a failing exit code, which suits CI.
 

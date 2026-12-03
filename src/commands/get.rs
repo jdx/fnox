@@ -14,9 +14,12 @@ use std::io::Write;
 /// secret with `as_file = true` prints the path of a temporary file that holds
 /// the value instead.
 ///
-/// When the secret cannot be resolved, `if_missing` decides the outcome: with
-/// `warn` or `ignore`, fnox prints nothing to stdout and exits 0. To check that
-/// secrets resolve without printing them, use `fnox check`.
+/// A provider error, such as a missing item or a failed login, makes `get` fail
+/// whatever the secret's `if_missing`, unless the secret has a `default` to fall
+/// back on. `if_missing` applies when there is nothing to read (no provider value,
+/// `default` or environment variable): `error` fails, while `warn` and `ignore`
+/// print nothing to stdout and exit 0. To check that secrets resolve without
+/// printing them, use `fnox check`.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox get DATABASE_URL", header = "Print a secret"),
