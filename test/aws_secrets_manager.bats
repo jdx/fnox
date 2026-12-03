@@ -315,7 +315,7 @@ EOF
 	assert_output "second-value"
 }
 
-@test "fnox set creates a secret under kms_key_id" {
+@test "fnox set applies kms_key_id on create, and updates keep the original key" {
 	create_sm_config
 	local key_id
 	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
@@ -336,4 +336,23 @@ EOF
 	run "$FNOX_BIN" get "$name"
 	assert_success
 	assert_output "kms-value"
+
+	# Point the provider at another key, then update the existing secret
+	local other_key_id
+	other_key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
+		--region "$SM_REGION" --query KeyMetadata.KeyId --output text)"
+	sed -i.bak "s|$key_id|$other_key_id|" "$FNOX_CONFIG_FILE"
+
+	run "$FNOX_BIN" set "$name" "updated-value" --provider sm
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager describe-secret \
+		--secret-id "fnox-test/$name" \
+		--region "$SM_REGION" --query KmsKeyId --output text
+	assert_success
+	assert_output "$key_id"
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "updated-value"
 }
