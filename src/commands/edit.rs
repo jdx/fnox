@@ -129,7 +129,8 @@ struct EditConfigs<'a> {
     opened: &'a Config,
     /// The edited file and its imports, with the providers needed to re-encrypt
     edited: &'a Config,
-    /// `edited` with its root secrets in `root_profile`, for read-only checks
+    /// The edited file and its imports as loading would read them, for
+    /// read-only checks
     saved_view: &'a Config,
     /// The profile the edited file's root secrets belong to
     root_profile: &'a str,
@@ -250,16 +251,18 @@ impl EditCommand {
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_default();
+        // The read-only checks read the saved file as loading it would: a
+        // profile file's own root secrets join its profile before the imports
+        // are layered underneath
+        let mut saved_view = edited_config.clone();
+        if root_profile != "default" {
+            saved_view.scope_root_secrets_to_profile(root_profile.clone());
+        }
+        let saved_view = saved_view.with_imports(&config_dir)?;
         let mut modified_config = edited_config.with_imports(&config_dir)?;
         // Providers that other files declare or add fields to are still needed to
         // re-encrypt secrets, so take them from the config as it will be saved
         modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
-
-        // The read-only checks read the saved file as loading it would
-        let mut saved_view = modified_config.clone();
-        if root_profile != "default" {
-            saved_view.scope_root_secrets_to_profile(root_profile.clone());
-        }
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(

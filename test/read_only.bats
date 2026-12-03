@@ -440,6 +440,41 @@ EOF2
 	assert_success
 }
 
+@test "edit of a profile file leaves imported top-level read_only at the top level" {
+	"$FNOX_BIN" set SOURCE writable
+	mkdir global
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+	} >global/config.toml
+	printf '[secrets]\nTOKEN = { default = "shared", read_only = true }\n' >shared.toml
+	{
+		echo 'import = ["shared.toml"]'
+		cat global/config.toml
+		echo '[secrets]'
+		grep '^SOURCE' fnox.toml | sed 's/^SOURCE/TOKEN/'
+	} >fnox.prod.toml
+	cp fnox.prod.toml fnox.prod.toml.orig
+	export FNOX_CONFIG_DIR="$PWD/global"
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed 's/writable/changed/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" -c ./fnox.prod.toml -P prod edit
+	assert_refused
+	run cmp fnox.prod.toml fnox.prod.toml.orig
+	assert_success
+
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" --no-defaults -c ./fnox.prod.toml -P prod edit
+	assert_success
+	run "$FNOX_BIN" --no-defaults -c ./fnox.prod.toml -P prod get TOKEN
+	assert_output "changed"
+}
+
 @test "writing a profile file by path respects read_only at its top level" {
 	{
 		echo '[providers.age]'
