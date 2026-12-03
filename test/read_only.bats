@@ -495,6 +495,28 @@ EOF2
 	assert_output "changed"
 }
 
+@test "edit honors read_only inherited through a profile added in the editor" {
+	"$FNOX_BIN" set SOURCE writable
+	mkdir global
+	printf '[profiles.locked.secrets]\nTOKEN = { default = "global", read_only = true }\n' >global/config.toml
+	export FNOX_CONFIG_DIR="$PWD/global"
+	local entry
+	entry=$(grep '^SOURCE' fnox.toml | sed 's/^SOURCE/TOKEN/')
+	printf '[profiles.dev.secrets]\n%s\n' "$entry" >>fnox.toml
+	cp fnox.toml fnox.toml.orig
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+awk '$0 == "[profiles.dev.secrets]" { print "[profiles.dev]"; print "inherits = [\"locked\"]" }
+{ sub(/writable/, "changed"); print }' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" edit
+	assert_refused
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
 @test "writing a profile file by path respects read_only at its top level" {
 	{
 		echo '[providers.age]'

@@ -121,18 +121,22 @@ fn read_config_file(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// The parts of a config file that decide which providers loading it gives.
-/// Secrets are left out: in `fnox edit` they still hold plaintext
-fn provider_settings(content: &str) -> Result<String> {
+/// The parts of a config file that decide which providers and write
+/// protections loading it gives. Of each secret only `read_only` is kept: in
+/// `fnox edit` the rest still holds plaintext
+fn saved_settings(content: &str) -> Result<String> {
     let mut document = content
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| FnoxError::Config(format!("Invalid TOML after edit: {e}")))?;
     document.retain(|key, _| {
         matches!(
             key,
-            "root" | "import" | "providers" | "default_provider" | "profiles"
+            "root" | "import" | "providers" | "default_provider" | "profiles" | "secrets"
         )
     });
+    if let Some(secrets) = document.get_mut("secrets") {
+        keep_only_read_only(secrets);
+    }
     if let Some(profiles) = document
         .get_mut("profiles")
         .and_then(|item| item.as_table_like_mut())
@@ -145,11 +149,17 @@ fn provider_settings(content: &str) -> Result<String> {
             let Some(profile) = profile.as_table_like_mut() else {
                 continue;
             };
+            if let Some(secrets) = profile.get_mut("secrets") {
+                keep_only_read_only(secrets);
+            }
             let others: Vec<String> = profile
                 .iter()
                 .map(|(key, _)| key.to_string())
                 .filter(|key| {
-                    !matches!(key.as_str(), "inherits" | "providers" | "default_provider")
+                    !matches!(
+                        key.as_str(),
+                        "inherits" | "providers" | "default_provider" | "secrets"
+                    )
                 })
                 .collect();
             for key in others {
@@ -158,6 +168,26 @@ fn provider_settings(content: &str) -> Result<String> {
         }
     }
     Ok(document.to_string())
+}
+
+/// Reduce every entry of a secrets table to its `read_only` setting
+fn keep_only_read_only(secrets: &mut toml_edit::Item) {
+    let Some(entries) = secrets.as_table_like() else {
+        return;
+    };
+    let mut kept = toml_edit::Table::new();
+    for (key, entry) in entries.iter() {
+        let mut settings = toml_edit::InlineTable::new();
+        if let Some(read_only) = entry
+            .as_table_like()
+            .and_then(|entry| entry.get("read_only"))
+            .and_then(toml_edit::Item::as_value)
+        {
+            settings.insert("read_only", read_only.clone());
+        }
+        kept.insert(key, toml_edit::value(settings));
+    }
+    *secrets = toml_edit::Item::Table(kept);
 }
 
 /// Returns the local override filename for a supported config basename.
@@ -1202,11 +1232,15 @@ impl Config {
     /// `path`, the providers that loading it would give once saved: those only
     /// other files declare, and those combined with other files' entries. An
     /// entry that another file would replace stays as this config has it.
-    pub fn adopt_saved_providers(&mut self, path: &Path, content: &str) -> Result<()> {
+    ///
+    /// Returns the config as loading would give it once saved, in which the
+    /// edited file's secrets have nothing but their `read_only` settings.
+    pub fn adopt_saved_providers(&mut self, path: &Path, content: &str) -> Result<Self> {
         let saved = {
-            let _replacement = Replacement::new(path, provider_settings(content)?);
+            let _replacement = Replacement::new(path, saved_settings(content)?);
             Self::load_smart(path)?
         };
+        let adopted = saved.clone();
         Providers {
             entries: &mut self.providers,
             sources: &mut self.provider_sources,
@@ -1239,7 +1273,7 @@ impl Config {
                 profile.default_provider = saved.default_provider;
             }
         }
-        Ok(())
+        Ok(adopted)
     }
 
     /// Load configuration from a file
@@ -1352,13 +1386,6 @@ impl Config {
             profile.provider_layers = layers(document.get("profiles").and_then(|p| p.get(name)));
         }
         Ok(())
-    }
-
-    /// Move the top-level secrets into `profile_name`, as loading a profile
-    /// file does, leaving providers and other tables where they are
-    pub fn scope_root_secrets_to_profile(&mut self, profile_name: String) {
-        let profile = self.profiles.entry(profile_name).or_default();
-        overlay_secrets(&mut profile.secrets, std::mem::take(&mut self.secrets));
     }
 
     /// Treat top-level provider, secret, lease, and default-provider entries
