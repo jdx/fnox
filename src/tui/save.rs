@@ -110,9 +110,7 @@ impl SaveRequest {
             .store_at(config, &profile_stack, Some(&write_profile), &target, false)
             .await;
         let stored = match stored {
-            Err(error) if !matches!(error, FnoxError::RemoteWriteNotRecorded { .. }) => {
-                return Err(error);
-            }
+            Err(error) if !changed_something(&error) => return Err(error),
             stored => stored,
         };
 
@@ -124,8 +122,7 @@ impl SaveRequest {
             .map(|e| format!("Saved {key}, but a daemon may serve the old value: {e}"));
         let stored = match stored {
             Ok(stored) => stored,
-            // The provider has the value, so this is not a failure to retry
-            // blindly
+            // The value may be stored, so this is not a failure to retry blindly
             Err(error) => {
                 let failed = match &error {
                     FnoxError::RemoteWriteNotRecorded {
@@ -134,7 +131,7 @@ impl SaveRequest {
                         "Stored {key} in provider {provider}, but failed to update the config: {}",
                         describe(source)
                     ),
-                    error => describe(error),
+                    error => format!("Failed to save {key} cleanly: {}", describe(error)),
                 };
                 return Ok(Saved {
                     config: None,
@@ -172,6 +169,14 @@ impl SaveRequest {
         saved.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         Ok(saved)
     }
+}
+
+/// Whether a failed write left the new value somewhere
+fn changed_something(error: &FnoxError) -> bool {
+    matches!(
+        error,
+        FnoxError::RemoteWriteNotRecorded { .. } | FnoxError::SourceNotRestored { .. }
+    )
 }
 
 /// What [`SaveRequest::run`] wrote
