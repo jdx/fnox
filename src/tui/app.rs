@@ -1006,16 +1006,20 @@ impl App {
             .collect()
     }
 
-    /// The providers of `profiles`, for spotting changes
+    /// The providers of `profiles` and which one is the default, for
+    /// spotting changes
     fn provider_settings(
         config: &Config,
         profiles: &[String],
-    ) -> Option<std::collections::BTreeMap<String, String>> {
-        let providers = config.get_providers(profiles).ok()?;
-        providers
+    ) -> Option<(Option<String>, std::collections::BTreeMap<String, String>)> {
+        let default = config.get_default_provider(profiles).ok()?;
+        let providers = config
+            .get_providers(profiles)
+            .ok()?
             .iter()
             .map(|(name, provider)| Some((name.clone(), serde_json::to_string(provider).ok()?)))
-            .collect()
+            .collect::<Option<_>>()?;
+        Some((default, providers))
     }
 
     /// Handle keys in profile picker popup
@@ -1409,6 +1413,23 @@ OTHER = { default = "before" }
         let (_dir, path) = write_config(&config("before/"));
         let (mut app, mut rx) = app(&path, "default");
         std::fs::write(&path, config("after/")).unwrap();
+
+        set_new(&mut app, "NEW", "value");
+        finish_save(&mut app, &mut rx).await;
+
+        assert!(app.initial_loading);
+    }
+
+    #[tokio::test]
+    async fn secrets_are_resolved_again_when_the_default_provider_changed_on_disk() {
+        let config = |default: &str| {
+            format!(
+                "root = true\ndefault_provider = \"{default}\"\n\n[providers.one]\ntype = \"plain\"\n\n[providers.two]\ntype = \"plain\"\n"
+            )
+        };
+        let (_dir, path) = write_config(&config("one"));
+        let (mut app, mut rx) = app(&path, "default");
+        std::fs::write(&path, config("two")).unwrap();
 
         set_new(&mut app, "NEW", "value");
         finish_save(&mut app, &mut rx).await;
