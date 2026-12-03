@@ -27,6 +27,8 @@ Nothing is forwarded unless it is listed. Each side reads the list for itself:
 - the serving host answers only for the names in **its** list;
 - the remote asks the serving host for the names in **its** list, and resolves every other secret itself.
 
+The remote's config must still declare its providers, as a shared config does, even though forwarded secrets don't use them there.
+
 A listed secret needs a `value` (or a synced copy) on the remote. Secrets that only have a `default` or come from the environment stay local, and [lease](/guide/leases) credentials are not forwarded.
 
 ## Connect
