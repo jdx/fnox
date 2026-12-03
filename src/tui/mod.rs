@@ -3,6 +3,7 @@
 //! Provides an interactive dashboard for managing secrets.
 
 mod app;
+mod delete;
 mod event;
 mod save;
 pub mod terminal;

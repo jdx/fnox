@@ -1,10 +1,10 @@
 ---
-description: "Browse, search, copy, edit, and add secrets across profiles in the fnox terminal UI. Values stay masked unless you reveal them."
+description: "Browse, search, copy, edit, add, and delete secrets across profiles in the fnox terminal UI. Values stay masked unless you reveal them."
 ---
 
 # Terminal UI
 
-`fnox tui` opens an interactive view of the current project's providers and secrets. Use it to find a secret, compare profiles, change a value, or copy a value to the clipboard without printing it.
+`fnox tui` opens an interactive view of the current project's providers and secrets. Use it to find a secret, compare profiles, change or delete a secret, or copy a value to the clipboard without printing it.
 
 ```sh
 fnox tui
@@ -26,6 +26,7 @@ Values are masked by default. Press `V` to show truncated previews, or `c` to co
 | `P`                | Switch profile                                                                                             |
 | `r`                | Re-resolve secrets                                                                                         |
 | `e` / `s`          | Edit the selected value / add a secret (see below)                                                         |
+| `d`                | Delete the selected secret (see below)                                                                     |
 | `?`                | Help                                                                                                       |
 | `q` or `Esc`       | Close a popup, or quit                                                                                     |
 
@@ -43,11 +44,23 @@ Saving works like [`fnox set KEY VALUE`](/cli/set) with the profile shown in the
 - A save into another profile's file, such as `-c fnox.prod.toml` under `-P staging`, is refused, since it would change that profile.
 - If the secret is defined in a file that overrides that one, such as `fnox.local.toml` in the same directory, the dashboard writes to that file instead.
 
-One save runs at a time, and until it finishes you cannot open popups or switch profiles. If it fails, the dashboard shows the error and reopens the popup with what you typed. If a remote provider took the value but the config could not be updated, it says so and leaves the popup closed. Saving an unchanged value writes nothing.
+One save or delete runs at a time, and until it finishes you cannot open popups or switch profiles. If a save fails, the dashboard shows the error and reopens the popup with what you typed. If a remote provider took the value but the config could not be updated, it says so and leaves the popup closed. Saving an unchanged value writes nothing.
 
 `e` is not available for a secret whose value could not be read; press `s` to replace what is stored. It is also not available for secrets with `json_path` or `line`, because the dashboard shows only the extracted part. Press `s`, enter the secret's name and the whole stored value, or use `fnox set`.
 
-Deleting isn't supported; use `fnox remove`.
+## Delete secrets
+
+Press `d` to delete the selected secret. The confirmation names the file and profile the entry is in; press `y` to delete it, or `n` or `Esc` to keep it. If the files change in the meantime so that another entry is in use, nothing is deleted. If the terminal is too small to show the confirmation in full, enlarge it before pressing `y`.
+
+Deleting works like [`fnox remove KEY`](/cli/remove) with the profile shown in the header:
+
+- The entry is removed from the config file, keeping comments and formatting. A value stored at a remote provider is not deleted or revoked.
+- The config file is the one `fnox remove` picks: the current directory's, or the file given with `-c`. `--write-profile` applies too. With `--walk-up`, if the current directory has no config, the nearest parent directory that has one is picked instead, so its entries can be deleted.
+- If the profile's entry is in another config file of that directory, such as `fnox.local.toml`, the dashboard deletes it there.
+
+An inherited secret, one that comes from somewhere other than the picked file and the files described above, such as another parent directory, the global config, an imported file, or another profile, is not deleted. The dashboard says where it is defined; delete it there. To delete an entry of the `default` profile while viewing another one, switch to `default` with `P`.
+
+If another entry applies once yours is deleted, such as a `default` entry under a profile's override, the secret stays listed and the dashboard says where it now comes from.
 
 Secrets with [`read_only = true`](/reference/configuration#read-only) are marked `ro` in the list, and `e` and `s` refuse them.
 

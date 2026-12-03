@@ -32,7 +32,7 @@ async fn finish_save(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
 
 async fn wait_for_save(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
     // Switching profiles also sends resolution results; wait for the save
-    while app.saving_key().is_some() {
+    while app.pending_write().is_some() {
         let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
             .await
             .expect("the save should finish")

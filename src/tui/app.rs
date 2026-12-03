@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use crate::config::{Config, SecretConfig};
 use crate::daemon::{Purpose, ResolveContext};
 use crate::error::Result;
+use crate::tui::delete::{DeletePlan, DeleteRequest, Deleted};
 use crate::tui::event::Event;
 use crate::tui::save::{SaveRequest, Saved, describe};
 
@@ -26,8 +27,8 @@ pub enum Popup {
     None,
     Help,
     ProfilePicker,
-    SecretDetail(String),  // Secret key being viewed
-    ConfirmDelete(String), // Secret key to delete
+    SecretDetail(String), // Secret key being viewed
+    ConfirmDelete(DeletePlan),
     EditSecret(EditState), // Edit secret value
     SetSecret(SetState),   // Set new secret value
 }
@@ -69,15 +70,19 @@ pub enum Message {
     Error { resolution_id: u64, message: String },
     /// A save started from the edit or set popup has finished
     SecretSaved(Box<std::result::Result<Saved, String>>),
+    /// A confirmed delete has finished
+    SecretDeleted(Box<std::result::Result<Deleted, String>>),
 }
 
-/// A save that is still running
+/// A write to the config, a save or a delete, that is still running
 #[derive(Debug)]
 struct PendingSave {
     key: String,
-    /// The popup the value was entered in, reopened if the save fails
+    /// "saving" or "deleting"
+    action: &'static str,
+    /// The popup to reopen if the write fails, so typed values are not lost
     draft: Popup,
-    /// Whether quitting was already requested once during this save
+    /// Whether quitting was already requested once during this write
     quit_requested: bool,
 }
 
@@ -113,15 +118,19 @@ pub struct App {
     /// `--walk-up`
     walk_up: bool,
 
-    /// Keys whose values may be out of date after a save whose config could not
+    /// Keys whose values may be out of date after a write whose config could not
     /// be reloaded, so resolving with the old config must not show them
     stale_keys: HashSet<String>,
 
-    /// Resolve without the daemon, since the last save could not clear it
+    /// Resolve without the daemon, since the last write could not clear it
     bypass_daemon: bool,
 
-    /// The save in progress, if any; only one runs at a time
+    /// The save or delete in progress, if any; only one runs at a time
     pending_save: Option<PendingSave>,
+
+    /// Set by rendering when the delete confirmation does not fit, so `y`
+    /// cannot confirm something unseen
+    pub confirm_clipped: bool,
 
     /// Available profiles
     pub available_profiles: Vec<String>,
@@ -211,6 +220,7 @@ impl App {
             stale_keys: HashSet::new(),
             bypass_daemon: false,
             pending_save: None,
+            confirm_clipped: false,
             available_profiles,
             profile_picker_index: 0,
             providers,
@@ -241,9 +251,12 @@ impl App {
         self
     }
 
-    /// The secret being saved, if a save is running
-    pub fn saving_key(&self) -> Option<&str> {
-        self.pending_save.as_ref().map(|save| save.key.as_str())
+    /// What is being done ("saving" or "deleting") to which secret, while a
+    /// write is running
+    pub fn pending_write(&self) -> Option<(&'static str, &str)> {
+        self.pending_save
+            .as_ref()
+            .map(|save| (save.action, save.key.as_str()))
     }
 
     fn profile_choices(config: &Config) -> Vec<String> {
@@ -390,6 +403,7 @@ impl App {
                 self.initial_loading = false;
             }
             Message::SecretSaved(result) => self.finish_save(*result),
+            Message::SecretDeleted(result) => self.finish_delete(*result),
         }
     }
 
@@ -446,8 +460,8 @@ impl App {
                 }
                 return;
             }
-            Popup::ConfirmDelete(secret_key) => {
-                self.handle_confirm_delete_key(key, secret_key.clone());
+            Popup::ConfirmDelete(_) => {
+                self.handle_confirm_delete_key(key);
                 return;
             }
             Popup::EditSecret(_) => {
@@ -545,7 +559,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 // Refresh - reload secrets
-                self.refresh();
+                self.reload_stale_config_and_refresh();
             }
             KeyCode::Char('c') => {
                 // Copy secret value to clipboard
@@ -561,10 +575,8 @@ impl App {
             }
             KeyCode::Char('d') if !self.reject_while_saving() => {
                 // Delete secret (with confirmation)
-                if self.focus == Focus::Secrets
-                    && let Some(key) = self.selected_secret()
-                {
-                    self.popup = Popup::ConfirmDelete(key.clone());
+                if self.focus == Focus::Secrets {
+                    self.open_confirm_delete();
                 }
             }
             KeyCode::Char('e')
@@ -681,17 +693,34 @@ impl App {
         }
     }
 
+    /// Ask to confirm deleting the selected secret, or say why it can't be
+    /// deleted
+    fn open_confirm_delete(&mut self) {
+        let Some(key) = self.selected_secret().cloned() else {
+            return;
+        };
+        match self.delete_request(key.clone()).plan() {
+            Ok(plan) => {
+                self.confirm_clipped = false;
+                self.popup = Popup::ConfirmDelete(plan);
+            }
+            Err(e) => {
+                self.error_message = Some(format!("Failed to delete {key}: {}", describe(&e)));
+            }
+        }
+    }
+
     /// Handle keys in confirm delete popup
-    fn handle_confirm_delete_key(&mut self, key: KeyEvent, _secret_key: String) {
+    fn handle_confirm_delete_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
                 self.popup = Popup::None;
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
-                // Note: Actual deletion would require modifying the config file
-                // For now, we just show a message that this feature isn't implemented
-                self.error_message = Some("Delete not yet implemented in TUI".to_string());
-                self.popup = Popup::None;
+            KeyCode::Char('y') | KeyCode::Char('Y') if !self.confirm_clipped => {
+                if let Popup::ConfirmDelete(plan) = &self.popup {
+                    let plan = plan.clone();
+                    self.start_delete(plan);
+                }
             }
             _ => {}
         }
@@ -715,20 +744,20 @@ impl App {
             Some(save) if !save.quit_requested => {
                 save.quit_requested = true;
                 self.status_message = Some(format!(
-                    "Still saving {}; press q again to quit anyway",
-                    save.key
+                    "Still {} {}; press q again to quit anyway",
+                    save.action, save.key
                 ));
             }
             _ => self.running = false,
         }
     }
 
-    /// Whether a running save blocks starting another one
+    /// Whether a running save or delete blocks starting another one
     fn reject_while_saving(&mut self) -> bool {
         let Some(save) = &self.pending_save else {
             return false;
         };
-        self.status_message = Some(format!("Still saving {}", save.key));
+        self.status_message = Some(format!("Still {} {}", save.action, save.key));
         true
     }
 
@@ -904,39 +933,80 @@ impl App {
         }
     }
 
+    /// `--write-profile`, while the profiles it was given with are active
+    fn active_write_profile(&self) -> Option<String> {
+        self.write_profile
+            .clone()
+            .filter(|_| self.profile_stack == self.initial_profile_stack)
+    }
+
     /// Close the popup and store `value` in the background, since a provider
     /// can take a while
     fn start_save(&mut self, key: String, value: String) {
-        let Some(tx) = self.event_tx.clone() else {
-            self.error_message = Some("Cannot save: the event loop is not running".to_string());
-            return;
-        };
-        let draft = std::mem::replace(&mut self.popup, Popup::None);
-        let write_profile = self
-            .write_profile
-            .clone()
-            .filter(|_| self.profile_stack == self.initial_profile_stack);
         let request = SaveRequest {
             context: self.daemon_context.clone(),
             profile_stack: self.profile_stack.clone(),
-            write_profile,
+            write_profile: self.active_write_profile(),
             walk_up: self.walk_up,
             key: key.clone(),
             value,
         };
+        let draft = self.popup.clone();
+        self.start_write("saving", key, draft, request.run(), Message::SecretSaved);
+    }
+
+    fn delete_request(&self, key: String) -> DeleteRequest {
+        DeleteRequest {
+            context: self.daemon_context.clone(),
+            profile_stack: self.profile_stack.clone(),
+            write_profile: self.active_write_profile(),
+            walk_up: self.walk_up,
+            key,
+        }
+    }
+
+    /// Close the popup and delete the secret in the background
+    fn start_delete(&mut self, confirmed: DeletePlan) {
+        let key = confirmed.key.clone();
+        let request = self.delete_request(key.clone());
+        self.start_write(
+            "deleting",
+            key,
+            Popup::None,
+            request.run(confirmed),
+            Message::SecretDeleted,
+        );
+    }
+
+    /// Close the popup and run `write` in the background, reporting its outcome
+    /// as the message `done` makes
+    fn start_write<T: Send + 'static>(
+        &mut self,
+        action: &'static str,
+        key: String,
+        draft: Popup,
+        write: impl Future<Output = Result<T>> + Send + 'static,
+        done: fn(Box<std::result::Result<T, String>>) -> Message,
+    ) {
+        let Some(tx) = self.event_tx.clone() else {
+            self.error_message = Some("Cannot write: the event loop is not running".to_string());
+            return;
+        };
+        self.popup = Popup::None;
         self.pending_save = Some(PendingSave {
             key,
+            action,
             draft,
             quit_requested: false,
         });
         tokio::spawn(async move {
-            // A second task, so a panic is reported instead of leaving the save
+            // A second task, so a panic is reported instead of leaving the write
             // pending forever
-            let result = match tokio::spawn(request.run()).await {
+            let result = match tokio::spawn(write).await {
                 Ok(result) => result.map_err(|e| describe(&e)),
                 Err(e) => Err(e.to_string()),
             };
-            let _ = tx.send(Event::Message(Message::SecretSaved(Box::new(result))));
+            let _ = tx.send(Event::Message(done(Box::new(result))));
         });
     }
 
@@ -956,34 +1026,97 @@ impl App {
             }
         };
 
-        // A later save that clears every daemon makes them safe to use again
+        // A later write that clears every daemon makes them safe to use again
         self.bypass_daemon = saved.daemon_stale;
 
         let Some(config) = saved.config.take() else {
-            // The key's value is out of date, and so may be any built from it,
-            // including what a resolution with the old config still reports
-            self.stale_keys.extend(self.secrets.keys().cloned());
-            self.stale_keys.insert(pending.key);
-            for key in &self.stale_keys {
-                self.resolved_values.insert(key.clone(), None);
-            }
+            self.mark_values_stale(pending.key);
             self.error_message = saved.warning;
             return;
         };
 
-        let (secrets, providers) = match (
-            config.get_secrets(&self.profile_stack),
-            config.get_providers(&self.profile_stack),
-        ) {
-            (Ok(secrets), Ok(providers)) => (secrets, providers),
-            (Err(e), _) | (_, Err(e)) => {
-                self.error_message = Some(format!(
-                    "Saved {}, but failed to reload the config: {e}",
-                    pending.key
-                ));
+        if let Err(e) = self.adopt_config(config, &pending.key) {
+            self.error_message = Some(format!(
+                "Saved {}, but failed to reload the config: {e}",
+                pending.key
+            ));
+            return;
+        }
+
+        // Other values may be built from the saved one, or have changed on
+        // disk, so resolve everything again
+        self.refresh();
+
+        match saved.warning {
+            Some(warning) => self.error_message = Some(warning),
+            None => self.status_message = Some(saved.summary),
+        }
+    }
+
+    /// Show the outcome of a delete and pick up the config it wrote
+    fn finish_delete(&mut self, result: std::result::Result<Deleted, String>) {
+        let Some(pending) = self.pending_save.take() else {
+            return;
+        };
+        let mut deleted = match result {
+            Ok(deleted) => deleted,
+            Err(message) => {
+                self.show_delete_error(format!("Failed to delete {}: {message}", pending.key));
                 return;
             }
         };
+
+        self.bypass_daemon = deleted.daemon_stale;
+
+        let Some(config) = deleted.config.take() else {
+            self.mark_values_stale(pending.key);
+            if let Some(warning) = deleted.warning {
+                self.show_delete_error(warning);
+            }
+            return;
+        };
+        if let Err(e) = self.adopt_config(config, &pending.key) {
+            self.show_delete_error(format!(
+                "Deleted {}, but failed to reload the config: {e}",
+                pending.key
+            ));
+            return;
+        }
+
+        // Other values may be built from the deleted one, and another entry may
+        // apply now
+        self.refresh();
+
+        match deleted.warning {
+            Some(warning) => self.show_delete_error(warning),
+            None => self.status_message = Some(deleted.summary),
+        }
+    }
+
+    /// Show a problem with a finished delete. Leaves search mode, which may
+    /// have been entered while it ran and would keep keys from dismissing the
+    /// error
+    fn show_delete_error(&mut self, message: String) {
+        self.searching = false;
+        self.error_message = Some(message);
+    }
+
+    /// Hide the values after a write of `written` whose config could not be
+    /// reloaded: that key's value is out of date, and so may be any built from
+    /// it, including what a resolution with the old config still reports
+    fn mark_values_stale(&mut self, written: String) {
+        self.stale_keys.extend(self.secrets.keys().cloned());
+        self.stale_keys.insert(written);
+        for key in &self.stale_keys {
+            self.resolved_values.insert(key.clone(), None);
+        }
+    }
+
+    /// Show the config just written, selecting `written` if it is listed and
+    /// else keeping the selection
+    fn adopt_config(&mut self, config: Config, written: &str) -> Result<()> {
+        let secrets = config.get_secrets(&self.profile_stack)?;
+        let providers = config.get_providers(&self.profile_stack)?;
 
         let selected = self.selected_secret().cloned();
         self.stale_keys.clear();
@@ -995,27 +1128,15 @@ impl App {
             .provider_index
             .min(self.providers.len().saturating_sub(1));
 
-        // Select the saved secret if it is listed, else keep the selection
         let filtered = self.filtered_secrets();
-        let index = filtered
-            .iter()
-            .position(|key| **key == pending.key)
-            .or_else(|| {
-                filtered
-                    .iter()
-                    .position(|key| Some(*key) == selected.as_ref())
-            });
+        let index = filtered.iter().position(|key| *key == written).or_else(|| {
+            filtered
+                .iter()
+                .position(|key| Some(*key) == selected.as_ref())
+        });
         let last = filtered.len().saturating_sub(1);
         self.secret_index = index.unwrap_or_else(|| self.secret_index.min(last));
-
-        // Other values may be built from the saved one, or have changed on
-        // disk, so resolve everything again
-        self.refresh();
-
-        match saved.warning {
-            Some(warning) => self.error_message = Some(warning),
-            None => self.status_message = Some(saved.summary),
-        }
+        Ok(())
     }
 
     /// Handle keys in profile picker popup
@@ -1080,6 +1201,21 @@ impl App {
                 self.error_message = Some(format!("Failed to load profile: {}", describe(&e)));
             }
         }
+    }
+
+    /// Refresh, first loading the config again if that failed after a write.
+    /// The values stay hidden while it still fails.
+    fn reload_stale_config_and_refresh(&mut self) {
+        if !self.stale_keys.is_empty() {
+            let reloaded =
+                Config::load_smart_for_profiles(&self.daemon_context.config, &self.profile_stack)
+                    .and_then(|config| self.adopt_config(config, ""));
+            if let Err(e) = reloaded {
+                self.error_message = Some(format!("Failed to reload the config: {}", describe(&e)));
+                return;
+            }
+        }
+        self.refresh();
     }
 
     /// Refresh secrets by re-resolving them
@@ -1205,7 +1341,7 @@ recipients = ["{AGE_RECIPIENT}"]
         let (mut app, mut rx) = app(&path, "default");
 
         set_new(&mut app, "API_TOKEN", "hunter2");
-        assert_eq!(app.saving_key(), Some("API_TOKEN"));
+        assert_eq!(app.pending_write(), Some(("saving", "API_TOKEN")));
         finish_save(&mut app, &mut rx).await;
 
         assert_eq!(app.error_message, None);
@@ -1563,6 +1699,7 @@ OTHER = { default = "before" }
         for daemon_stale in [true, false] {
             app.pending_save = Some(PendingSave {
                 key: "KEY".to_string(),
+                action: "saving",
                 draft: Popup::None,
                 quit_requested: false,
             });
@@ -1576,6 +1713,21 @@ OTHER = { default = "before" }
             // Later saves still try to clear it
             assert!(!app.daemon_context.no_daemon);
         }
+
+        // A delete that could not clear a daemon bypasses it too
+        app.pending_save = Some(PendingSave {
+            key: "KEY".to_string(),
+            action: "deleting",
+            draft: Popup::None,
+            quit_requested: false,
+        });
+        app.handle_message(Message::SecretDeleted(Box::new(Ok(Deleted {
+            config: Some(Config::load_smart(&path).unwrap()),
+            summary: String::new(),
+            warning: None,
+            daemon_stale: true,
+        }))));
+        assert!(app.resolve_context().no_daemon);
     }
 
     #[tokio::test]
@@ -1610,7 +1762,7 @@ TOKEN = { default = "fallback" }
 
         edit_first(&mut app, "fallback", "");
 
-        assert_eq!(app.saving_key(), None);
+        assert_eq!(app.pending_write(), None);
         assert_eq!(app.popup, Popup::None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
@@ -1661,5 +1813,254 @@ USER = { default = '{"user":"a","password":"b"}', json_path = "user" }
         press(&mut app, KeyCode::Char('q'));
         assert!(!app.running);
         finish_save(&mut app, &mut rx).await;
+    }
+
+    fn delete_first(app: &mut App) {
+        press(app, KeyCode::Char('d'));
+        press(app, KeyCode::Char('y'));
+    }
+
+    #[tokio::test]
+    async fn deleted_secret_stays_gone_after_a_restart() {
+        let (_dir, path) = write_config(
+            r#"[secrets]
+# keep this comment
+KEPT = { default = "a" }
+GONE = { default = "b" }
+"#,
+        );
+        let (mut app, mut rx) = app(&path, "default");
+        app.secret_index = 1;
+
+        press(&mut app, KeyCode::Char('d'));
+        let Popup::ConfirmDelete(plan) = &app.popup else {
+            panic!("expected a confirmation: {:?}", app.error_message);
+        };
+        assert_eq!((plan.key.as_str(), plan.target.as_path()), ("GONE", &*path));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.pending_write(), Some(("deleting", "GONE")));
+        finish_save(&mut app, &mut rx).await;
+
+        assert_eq!(app.error_message, None);
+        assert_eq!(
+            app.status_message,
+            Some(format!("Deleted GONE from {}", path.display()))
+        );
+        assert_eq!(app.selected_secret().unwrap(), "KEPT");
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("# keep this comment"));
+        let restarted = Config::load_smart(&path).unwrap();
+        assert_eq!(restarted.secrets.keys().collect::<Vec<_>>(), ["KEPT"]);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_delete_writes_nothing() {
+        let original = "[secrets]\nTOKEN = { default = \"a\" }\n";
+        let (_dir, path) = write_config(original);
+        let (mut app, _rx) = app(&path, "default");
+
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('n'));
+
+        assert_eq!(app.popup, Popup::None);
+        assert_eq!(app.pending_write(), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_profile_entry_says_that_the_default_one_now_applies() {
+        let (_dir, path) = write_config(
+            r#"[secrets]
+TOKEN = { default = "base" }
+
+[profiles.staging.secrets]
+TOKEN = { default = "staging" }
+"#,
+        );
+        let (mut app, mut rx) = app(&path, "staging");
+
+        delete_first(&mut app);
+        finish_save(&mut app, &mut rx).await;
+
+        let warning = app.error_message.clone().unwrap();
+        assert!(warning.contains("still read it from"), "{warning}");
+        assert!(warning.contains("(profile default)"), "{warning}");
+        assert_eq!(app.secrets["TOKEN"].default.as_deref(), Some("base"));
+        let restarted = Config::load_smart(&path).unwrap();
+        assert_eq!(restarted.secrets["TOKEN"].default.as_deref(), Some("base"));
+        assert!(
+            restarted
+                .profiles
+                .get("staging")
+                .is_none_or(|profile| profile.secrets.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn entry_inherited_from_the_default_profile_is_not_deleted() {
+        let original = r#"[secrets]
+TOKEN = { default = "base" }
+
+[profiles.staging.secrets]
+OTHER = { default = "x" }
+"#;
+        let (_dir, path) = write_config(original);
+        let (mut app, _rx) = app(&path, "staging");
+
+        press(&mut app, KeyCode::Char('d'));
+
+        assert_eq!(app.popup, Popup::None);
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("TOKEN is inherited"), "{error}");
+        assert!(error.contains("(profile default)"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn imported_entry_is_not_deleted() {
+        let (dir, path) = write_config("import = [\"./shared.toml\"]\n");
+        let shared = dir.path().join("shared.toml");
+        let original = "[secrets]\nTOKEN = { default = \"a\" }\n";
+        std::fs::write(&shared, original).unwrap();
+        let (mut app, _rx) = app(&path, "default");
+
+        press(&mut app, KeyCode::Char('d'));
+
+        assert_eq!(app.popup, Popup::None);
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("shared.toml"), "{error}");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn delete_honors_the_write_profile_until_the_profile_is_switched() {
+        let (_dir, path) = write_config(
+            r#"[profiles.a.secrets]
+TOKEN = { default = "a" }
+
+[profiles.b.secrets]
+TOKEN = { default = "b" }
+"#,
+        );
+        let (app, mut rx) = app(&path, "a");
+        let mut app = app.with_write_options(Some("b".to_string()), false);
+
+        delete_first(&mut app);
+        finish_save(&mut app, &mut rx).await;
+
+        let restarted = Config::load_smart(&path).unwrap();
+        assert!(restarted.profiles["a"].secrets.contains_key("TOKEN"));
+        assert!(
+            restarted
+                .profiles
+                .get("b")
+                .is_none_or(|profile| profile.secrets.is_empty())
+        );
+
+        app.profile_stack = vec!["other".to_string()];
+        assert_eq!(app.active_write_profile(), None);
+    }
+
+    #[tokio::test]
+    async fn an_entry_other_than_the_confirmed_one_is_not_deleted() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, mut rx) = app(&path, "default");
+
+        press(&mut app, KeyCode::Char('d'));
+        let Popup::ConfirmDelete(plan) = &mut app.popup else {
+            panic!("expected a confirmation: {:?}", app.error_message);
+        };
+        // As if the files changed so that another entry is now in use
+        plan.target = path.with_file_name("confirmed.toml");
+        press(&mut app, KeyCode::Char('y'));
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("TOKEN"));
+    }
+
+    #[tokio::test]
+    async fn the_nested_entry_is_kept_when_the_confirmed_root_one_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.prod.toml");
+        let nested = "[profiles.prod.secrets]\nTOKEN = { default = \"nested\" }\n";
+        std::fs::write(
+            &path,
+            format!("[secrets]\nTOKEN = {{ default = \"root\" }}\n\n{nested}"),
+        )
+        .unwrap();
+        let (mut app, mut rx) = app(&path, "prod");
+
+        press(&mut app, KeyCode::Char('d'));
+        std::fs::write(&path, nested).unwrap();
+        press(&mut app, KeyCode::Char('y'));
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), nested);
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_that_does_not_fit_cannot_be_accepted() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, _rx) = app(&path, "default");
+        let draw = |app: &mut App, height| {
+            let backend = ratatui::backend::TestBackend::new(80, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| crate::tui::ui::render(app, frame))
+                .unwrap();
+        };
+
+        press(&mut app, KeyCode::Char('d'));
+        draw(&mut app, 8);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.pending_write(), None);
+        assert!(matches!(app.popup, Popup::ConfirmDelete(_)));
+
+        draw(&mut app, 30);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.pending_write(), Some(("deleting", "TOKEN")));
+    }
+
+    #[tokio::test]
+    async fn refresh_loads_the_config_that_failed_to_load_after_a_write() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, _rx) = app(&path, "default");
+        app.mark_values_stale("TOKEN".to_string());
+
+        std::fs::write(&path, "not toml [").unwrap();
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.error_message.is_some());
+        assert_eq!(app.resolved_values["TOKEN"], None);
+
+        std::fs::write(&path, "[secrets]\nOTHER = { default = \"b\" }\n").unwrap();
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.error_message, None);
+        assert_eq!(app.secrets.keys().collect::<Vec<_>>(), ["OTHER"]);
+        assert!(app.stale_keys.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_delete_shows_the_error() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, mut rx) = app(&path, "default");
+
+        press(&mut app, KeyCode::Char('d'));
+        // Removed elsewhere while the confirmation was open
+        std::fs::write(&path, "").unwrap();
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Char('/'));
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("Failed to delete TOKEN"), "{error}");
+        // Search started during the delete must not keep the error open
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.error_message, None);
+        assert_eq!(app.search_filter, "");
     }
 }
