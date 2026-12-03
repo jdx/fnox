@@ -90,7 +90,7 @@ The type follows the secret's declaration at the time a value is written:
 
 - Every other secret, including one that does not set `sensitive`, is written as a `SecureString`. So are [files](/reference/configuration#files).
 - Changing `sensitive` or `non_sensitive_as_string` does not touch parameters already stored. The next value written uses the new type.
-- AWS documents that Parameter Store [cannot change the type of a parameter in a hierarchy](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html). If a write fails for that reason, delete the parameter and run `fnox set` again. fnox never deletes it for you.
+- AWS documents that Parameter Store [cannot change the type of a parameter in a hierarchy](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html). If a write fails for that reason, delete the parameter, [wait at least 30 seconds](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DeleteParameter.html), and run `fnox set` again. fnox never deletes it for you.
 - `sensitive = false` also leaves the value readable in redacted output.
 
 ## Reference formats
