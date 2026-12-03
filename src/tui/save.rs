@@ -283,7 +283,7 @@ pub(super) fn ranks(
     (rank(source), rank(target))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || std::fs::canonicalize(a)
             .ok()

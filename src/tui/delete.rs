@@ -7,7 +7,7 @@ use crate::commands::set::local_target_path;
 use crate::config::{self, Config, SecretConfig};
 use crate::daemon::ResolveContext;
 use crate::error::{FnoxError, Result};
-use crate::tui::save::{describe, in_write_layer, ranks};
+use crate::tui::save::{describe, in_write_layer, ranks, same_file};
 
 /// A secret to delete, with what decides which entry that is
 pub(super) struct DeleteRequest {
@@ -78,11 +78,24 @@ impl DeleteRequest {
         }
 
         match check_target(key, &write_profile, &target) {
-            Ok(()) => Ok(DeletePlan {
-                key: key.clone(),
-                write_profile,
-                target,
-            }),
+            Ok(()) => {
+                // The target's entry may be hidden, such as by an import of a
+                // file that overrides it. Deleting it would remove a fallback
+                // and leave the entry in use.
+                if let Some((source, profile)) = self.overriding(config, &write_profile, &target)? {
+                    return Err(FnoxError::Config(format!(
+                        "{key} is inherited. {} It is defined in {} (profile {profile}), which overrides the entry in {}.",
+                        how_to_delete(key, &source, &profile),
+                        source.display(),
+                        target.display(),
+                    )));
+                }
+                Ok(DeletePlan {
+                    key: key.clone(),
+                    write_profile,
+                    target,
+                })
+            }
             Err(
                 error @ (FnoxError::SecretNotFound { .. } | FnoxError::ConfigFileNotFound { .. }),
             ) => {
@@ -102,6 +115,31 @@ impl DeleteRequest {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Where `write_profile` reads its own entry for the key, if that is not
+    /// `target`, which has an entry too
+    fn overriding(
+        &self,
+        config: &Config,
+        write_profile: &str,
+        target: &Path,
+    ) -> Result<Option<(PathBuf, String)>> {
+        let mut config = config.clone();
+        // A `--write-profile` outside the active ones may have a file of its own
+        if !self.profile_stack.iter().any(|p| p == write_profile) {
+            let mut profiles = self.profile_stack.clone();
+            profiles.push(write_profile.to_string());
+            config = Config::load_smart_for_profiles(&self.context.config, &profiles)?;
+        }
+        if !in_write_layer(&config, write_profile, &self.key) {
+            return Ok(None);
+        }
+        let secret = config.get_secret(&[write_profile.to_string()], &self.key)?;
+        Ok(secret
+            .and_then(origin)
+            .filter(|(source, _)| !same_file(source, target))
+            .map(|(source, profile)| (source.to_path_buf(), profile.to_string())))
     }
 
     /// Delete the `confirmed` entry as `fnox remove KEY` would, then load the

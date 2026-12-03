@@ -57,11 +57,16 @@ async fn deletes_remove_the_entry_the_active_profile_reads() {
 [profiles.other]
 [profiles.child]
 inherits = ["base"]
+
+[secrets]
+SHADOWED = { default = "hidden" }
 "#,
     );
     write(
         "fnox.local.toml",
-        r#"[secrets]
+        r#"import = ["./shared.toml"]
+
+[secrets]
 LOCAL = { default = "local" }
 
 [profiles.staging.secrets]
@@ -72,6 +77,12 @@ PERSONAL = { default = "personal" }
         "fnox.other.toml",
         r#"[secrets]
 OWN = { default = "own" }
+"#,
+    );
+    write(
+        "shared.toml",
+        r#"[secrets]
+SHADOWED = { default = "imported" }
 "#,
     );
     // Loaded only because `child` inherits `base`
@@ -120,6 +131,19 @@ NESTED = { default = "nested" }
     delete(&mut app, &mut rx, "LOCAL").await;
     assert_eq!(app.error_message, None);
     assert!(!reads("default", "LOCAL"));
+
+    // An import of a higher file hides the entry `fnox remove` would delete
+    app.secret_index = app
+        .filtered_secrets()
+        .iter()
+        .position(|name| *name == "SHADOWED")
+        .unwrap();
+    press(&mut app, KeyCode::Char('d'));
+    let error = app.error_message.clone().expect("d should be refused");
+    assert!(error.contains("shared.toml"), "{error}");
+    press(&mut app, KeyCode::Esc);
+    let main = std::fs::read_to_string("fnox.toml").unwrap();
+    assert!(main.contains("SHADOWED"));
 
     // A profile picked while running has its own file
     switch_profile(&mut app, "other");
