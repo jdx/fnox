@@ -53,17 +53,36 @@ impl SecretFileFormat {
         let is_export = matches!(map.get("secrets"), Some(serde_json::Value::Object(_)))
             && map.keys().all(|k| k == "secrets" || k == "metadata");
         let entries = if is_export {
-            let mut sections =
-                self.deserialize::<IndexMap<String, ExportSection>>(input, source_name)?;
-            match sections.swap_remove("secrets") {
-                Some(ExportSection::Entries(entries)) => entries,
-                _ => IndexMap::new(),
-            }
+            self.export_entries(input, source_name)?
         } else {
             self.deserialize(input, source_name)?
         };
 
         Ok(extract_string_values(entries))
+    }
+
+    /// The `secrets` entries of a document written by `fnox export`, in order.
+    fn export_entries(
+        self,
+        input: &str,
+        source_name: &str,
+    ) -> Result<IndexMap<String, serde_json::Value>> {
+        if self != Self::Json {
+            return Ok(self
+                .deserialize::<ExportDocument>(input, source_name)?
+                .secrets);
+        }
+
+        // Only JSON lets `secrets` repeat. Reading a map rather than a struct
+        // takes its last value instead of rejecting a duplicate field. YAML
+        // cannot be read this way: the untagged enum loses the text of keys
+        // such as `true` or `1`.
+        let mut sections =
+            self.deserialize::<IndexMap<String, ExportSection>>(input, source_name)?;
+        Ok(match sections.swap_remove("secrets") {
+            Some(ExportSection::Entries(entries)) => entries,
+            _ => IndexMap::new(),
+        })
     }
 
     fn deserialize<T: DeserializeOwned>(self, input: &str, source_name: &str) -> Result<T> {
@@ -76,10 +95,13 @@ impl SecretFileFormat {
     }
 }
 
-/// A top-level value of a document written by `fnox export`.
-///
-/// Read through a map rather than a struct so that a repeated JSON `secrets`
-/// key takes its last value instead of being rejected as a duplicate field.
+/// The secrets of a document written by `fnox export`
+#[derive(Deserialize)]
+struct ExportDocument {
+    secrets: IndexMap<String, serde_json::Value>,
+}
+
+/// A top-level value of a JSON document written by `fnox export`
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ExportSection {
@@ -626,6 +648,17 @@ mod tests {
         let secrets = SecretFileFormat::Json.parse(input, "test").unwrap();
         assert!(secrets.keys().eq(["C", "B"]));
         assert_eq!(secrets["C"], "12345678901234567890");
+    }
+
+    #[test]
+    fn yaml_keys_that_look_like_other_types_are_read_as_names() {
+        for input in [
+            "secrets:\n  true: a\n  1: b\n  A: c\nmetadata: null\n",
+            "true: a\n1: b\nA: c\n",
+        ] {
+            let secrets = SecretFileFormat::Yaml.parse(input, "test").unwrap();
+            assert!(secrets.keys().eq(["true", "1", "A"]), "{secrets:?}");
+        }
     }
 
     #[test]
