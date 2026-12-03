@@ -79,15 +79,14 @@ export function fingerprintNativeSamples(flow: FingerprintFlow) {
   )
     throw new Error("Fingerprint flow must describe all 22 ridges");
   const visited = flow.frames.map(fingerprintVisitedFrames);
+  const { durationMs, playbackRate } = FINGERPRINT_TIMING;
   const count =
-    Math.round(
-      (FINGERPRINT_TIMING.durationMs / 1000) * FINGERPRINT_NATIVE_FPS,
-    ) + 1;
+    Math.round((durationMs / playbackRate / 1000) * FINGERPRINT_NATIVE_FPS) + 1;
   return [FINGERPRINT_PALETTES.light, FINGERPRINT_PALETTES.dark].map(
     (palette) =>
       Array.from({ length: count }, (_, index) =>
         fingerprintFrame(
-          (index * 1000) / FINGERPRINT_NATIVE_FPS,
+          (index * 1000 * playbackRate) / FINGERPRINT_NATIVE_FPS,
           flow,
           visited,
           palette,

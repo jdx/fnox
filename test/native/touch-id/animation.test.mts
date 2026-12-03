@@ -31,6 +31,8 @@ test("animation boundaries clamp malformed progress and preserve endpoints", () 
   assert.ok(
     fingerprintApprovalDurationMs(true) < fingerprintApprovalDurationMs(),
   );
+  // The secret read waits for this, so keep it close to a second.
+  assert.ok(fingerprintApprovalDurationMs() <= 1100);
 });
 
 test("flow interpolates and holds only previously visited paths", () => {
