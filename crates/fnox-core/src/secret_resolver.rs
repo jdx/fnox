@@ -2,7 +2,7 @@ use crate::auth_prompt::prompt_and_run_auth;
 use crate::config::{Config, IfMissing, SecretConfig};
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::providers::{ProviderConfig, get_provider_resolved};
+use crate::providers::{ProviderConfig, get_provider_resolved, get_provider_with_references};
 use crate::settings::Settings;
 use crate::source_registry;
 use crate::suggest::{find_similar, format_suggestions};
@@ -721,6 +721,38 @@ pub async fn resolve_secret(
     .await
 }
 
+/// Read what `secret` stores as `value` with the `provider_name` that `config`
+/// defines, taking the secrets its settings reference from `references`.
+/// Neither `default` nor the environment is consulted.
+pub async fn resolve_stored_value(
+    config: &Config,
+    references: &Config,
+    profile: &[String],
+    provider_name: &str,
+    secret: &SecretConfig,
+    value: &str,
+) -> Result<String> {
+    let providers = config.get_providers(profile)?;
+    let provider_config = providers.get(provider_name).ok_or_else(|| {
+        create_provider_not_configured_error(provider_name, profile, secret, config)
+    })?;
+    let value = crate::providers::age::with_decrypt_scope(try_resolve_with_auth_retry(
+        config,
+        references,
+        profile,
+        provider_name,
+        provider_config,
+        value,
+    ))
+    .await?;
+    match value {
+        Some(value) => apply_post_processing(value, secret),
+        None => Err(FnoxError::Config(format!(
+            "Provider '{provider_name}' returned no value"
+        ))),
+    }
+}
+
 /// A secret's `default` with Tera templates rendered for the active profile.
 ///
 /// Templates render before `${NAME}` interpolation, and only where the default is
@@ -890,6 +922,7 @@ async fn try_resolve_from_provider(
     // Try to resolve the secret, with auth retry on failure
     try_resolve_with_auth_retry(
         config,
+        config,
         profile,
         &provider_name,
         provider_config,
@@ -903,6 +936,7 @@ async fn try_resolve_from_provider(
 /// prompts the user to run the auth command and retries once.
 async fn try_resolve_with_auth_retry(
     config: &Config,
+    references: &Config,
     profile: &[String],
     provider_name: &str,
     provider_config: &ProviderConfig,
@@ -912,6 +946,7 @@ async fn try_resolve_with_auth_retry(
     let mut auth_command = None;
     match try_get_secret(
         config,
+        references,
         profile,
         provider_name,
         provider_config,
@@ -924,7 +959,7 @@ async fn try_resolve_with_auth_retry(
         Err(error) => {
             // Try auth prompt and retry
             if prompt_and_run_auth(
-                config,
+                references,
                 provider_config,
                 provider_name,
                 auth_command.as_deref(),
@@ -933,6 +968,7 @@ async fn try_resolve_with_auth_retry(
                 // Auth command ran successfully, retry
                 try_get_secret(
                     config,
+                    references,
                     profile,
                     provider_name,
                     provider_config,
@@ -954,6 +990,7 @@ async fn try_resolve_with_auth_retry(
 /// command in `auth_command` for the auth prompt.
 async fn try_get_secret(
     config: &Config,
+    references: &Config,
     profile: &[String],
     provider_name: &str,
     provider_config: &ProviderConfig,
@@ -964,7 +1001,9 @@ async fn try_get_secret(
         return Err(error);
     }
 
-    let provider = get_provider_resolved(config, profile, provider_name, provider_config).await?;
+    let provider =
+        get_provider_with_references(config, references, profile, provider_name, provider_config)
+            .await?;
     *auth_command = provider.auth_command();
     provider.get_secret(provider_value).await
 }

@@ -14,7 +14,9 @@ use crate::config::{Config, SecretConfig};
 use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
-use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
+use crate::providers::{
+    ProviderCapability, WriteOptions, get_provider_resolved, get_provider_with_references,
+};
 use crate::secret_resolver;
 use crate::suggest::{find_similar, format_suggestions};
 
@@ -628,9 +630,15 @@ impl EditCommand {
             {
                 let providers = config.get_providers(&profile_stack)?;
                 if let Some(provider_config) = providers.get(prov_name) {
-                    let provider =
-                        get_provider_resolved(config, &profile_stack, prov_name, provider_config)
-                            .await?;
+                    // Settings that name secrets read the loaded ones
+                    let provider = get_provider_with_references(
+                        config,
+                        files.loaded,
+                        &profile_stack,
+                        prov_name,
+                        provider_config,
+                    )
+                    .await?;
                     let capabilities = provider.capabilities();
                     let is_read_only = capabilities.contains(&ProviderCapability::RemoteRead)
                         && !capabilities.contains(&ProviderCapability::Encryption)
@@ -707,30 +715,35 @@ impl EditCommand {
     }
 
     /// Resolve the entry the edited file writes under a key that another file
-    /// overrides. What it depends on comes from the loaded config; the entry
-    /// itself is read with the providers that saving the file uses.
+    /// overrides. Its provider is the one saving the file uses; the secrets
+    /// that provider depends on come from the loaded config.
     async fn resolve_overridden(
         &self,
         files: &EditedFile<'_>,
         entry: &SecretEntry,
     ) -> Result<Option<String>> {
+        let secret = Self::require_value(&entry.original_config);
+        let stored = match &secret.sync {
+            Some(sync) => Some((sync.provider.as_str(), sync.value.as_str())),
+            None => entry.provider_name.as_deref().zip(secret.value()),
+        };
+        // Without a provider the stored value is shown as it is
+        let Some((provider_name, value)) = stored else {
+            return Ok(None);
+        };
+
         let profile_stack = vec![entry.profile.clone()];
-        let mut written = Self::require_value(&entry.original_config);
-        if written.provider().is_none() {
-            written.set_provider(entry.provider_name.clone());
-        }
         let loaded = files.loaded.get_secrets(&profile_stack)?;
-        let mut secrets = loaded.clone();
-        secrets.insert(entry.key.clone(), written.clone());
-        let dependencies: Vec<String> = secret_resolver::dependency_closure(
-            &files.written,
-            &profile_stack,
-            &secrets,
-            std::slice::from_ref(&entry.key),
-        )?
-        .into_keys()
-        .filter(|key| *key != entry.key)
-        .collect();
+        let dependencies: Vec<String> = files
+            .written
+            .get_providers(&profile_stack)?
+            .get(provider_name)
+            .map(|provider| provider.env_dependencies())
+            .unwrap_or_default()
+            .iter()
+            .map(|key| key.to_string())
+            .filter(|key| *key != entry.key)
+            .collect();
         let batch = secret_resolver::dependency_closure(
             files.loaded,
             &profile_stack,
@@ -743,26 +756,39 @@ impl EditCommand {
         // providers read when saving
         let environment: Vec<_> = batch
             .keys()
-            .chain(std::iter::once(&entry.key))
             .map(|key| (key.clone(), env::var_os(key)))
             .collect();
         let resolved = async {
-            let mut dependencies =
-                secret_resolver::resolve_secrets_batch(files.loaded, &profile_stack, &batch)
-                    .await?;
-            dependencies.shift_remove(&entry.key);
-            let target = IndexMap::from([(entry.key.clone(), written)]);
-            secret_resolver::resolve_secrets_batch_with_pre_resolved(
+            secret_resolver::resolve_secrets_batch(files.loaded, &profile_stack, &batch).await?;
+            secret_resolver::resolve_stored_value(
                 &files.written,
+                files.loaded,
                 &profile_stack,
-                &target,
-                &dependencies,
+                provider_name,
+                &secret,
+                value,
             )
             .await
         }
         .await;
         Self::restore_environment(environment);
-        Ok(resolved?.swap_remove(&entry.key).flatten())
+
+        match resolved {
+            Ok(value) => Ok(Some(value)),
+            // With a `default` to fall back on, or `--if-missing` relaxed, the
+            // stored value is shown as it is
+            Err(error) => {
+                let if_missing = if secret.default.is_some() {
+                    crate::config::IfMissing::Warn
+                } else {
+                    secret_resolver::resolve_if_missing_behavior(&secret, files.loaded)
+                };
+                match secret_resolver::handle_provider_error(&entry.key, error, if_missing, true) {
+                    Some(error) => Err(error),
+                    None => Ok(None),
+                }
+            }
+        }
     }
 
     /// Set each variable back to the value it had, unsetting those that had none

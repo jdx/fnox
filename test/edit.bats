@@ -1326,3 +1326,46 @@ EOT
 	run diff fnox.toml.orig fnox.toml
 	assert_success
 }
+
+@test "edit reads a provider's referenced secret from the loaded config for an overridden secret" {
+	# A database whose password is "kp-secret", holding TOKEN
+	cat >fnox.toml <<EOT
+root = true
+
+[providers.kp]
+type = "keepass"
+database = "$TEST_DIR/test.kdbx"
+password = { secret = "AUTH" }
+
+[providers.p]
+type = "plain"
+
+[secrets]
+AUTH = { provider = "p", value = "kp-secret" }
+EOT
+	unset KEEPASS_PASSWORD
+	run fnox set TOKEN kp-value --provider kp
+	assert_success
+	sed 's/value = "kp-secret"/value = "placeholder"/' fnox.toml >fnox.new && mv fnox.new fnox.toml
+
+	# The local file supplies the real password, encrypted by its own `p`
+	cat >fnox.local.toml <<EOT
+[providers.p]
+type = "age"
+recipients = ["$(grep 'public key:' "$AGE_KEY_FILE" | cut -d: -f2- | xargs)"]
+
+[secrets]
+TOKEN = { default = "local-default" }
+EOT
+	run fnox -c fnox.local.toml set AUTH kp-secret --provider p
+	assert_success
+	grep -q AUTH fnox.local.toml
+	cp fnox.toml fnox.toml.orig
+
+	printf '#!/bin/sh\ngrep -q \047value = "kp-value"\047 "$1"\n' >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}
