@@ -3,8 +3,8 @@
 //! Shared by `fnox import` and the `plain` provider's `file` option.
 
 use crate::error::{FnoxError, Result};
+use indexmap::IndexMap;
 use miette::{NamedSource, SourceSpan};
-use std::collections::HashMap;
 use std::sync::Arc;
 use strum::{Display, EnumString, VariantNames};
 
@@ -25,12 +25,13 @@ pub enum SecretFileFormat {
 }
 
 impl SecretFileFormat {
-    /// Parse `input` into a map of secret names to values.
+    /// Parse `input` into a map of secret names to values, in the order the
+    /// names first appear. A repeated name takes its last value.
     ///
     /// Structured formats accept either a flat mapping of names to values or the
     /// `{ secrets = {...}, metadata = {...} }` document written by `fnox export`.
     /// `source_name` labels parse errors.
-    pub fn parse(self, input: &str, source_name: &str) -> Result<HashMap<String, String>> {
+    pub fn parse(self, input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
         match self {
             Self::Env => parse_env(input),
             Self::Shell => parse_shell(input),
@@ -41,8 +42,8 @@ impl SecretFileFormat {
     }
 }
 
-fn parse_env(input: &str) -> Result<HashMap<String, String>> {
-    let mut secrets = HashMap::new();
+fn parse_env(input: &str) -> Result<IndexMap<String, String>> {
+    let mut secrets = IndexMap::new();
     let mut lines = input.lines();
 
     while let Some(line) = lines.next() {
@@ -76,7 +77,7 @@ fn parse_env(input: &str) -> Result<HashMap<String, String>> {
     Ok(secrets)
 }
 
-fn parse_key_value(line: &str, secrets: &mut HashMap<String, String>) {
+fn parse_key_value(line: &str, secrets: &mut IndexMap<String, String>) {
     if let Some((key, value)) = line.split_once('=') {
         let key = key.trim();
         if !key.is_empty() {
@@ -133,12 +134,12 @@ fn is_comment_or_empty(rest: &str) -> bool {
 ///
 /// Only assignments are supported; values are taken literally, without
 /// parameter expansion or command substitution.
-fn parse_shell(input: &str) -> Result<HashMap<String, String>> {
+fn parse_shell(input: &str) -> Result<IndexMap<String, String>> {
     let words = shlex::split(input).ok_or_else(|| {
         FnoxError::Config("Failed to parse shell input: unterminated quote or escape".to_string())
     })?;
 
-    let mut secrets = HashMap::new();
+    let mut secrets = IndexMap::new();
     for word in words {
         if word == "export" {
             continue;
@@ -158,7 +159,7 @@ fn parse_shell(input: &str) -> Result<HashMap<String, String>> {
     Ok(secrets)
 }
 
-fn parse_json(input: &str, source_name: &str) -> Result<HashMap<String, String>> {
+fn parse_json(input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
     let data: serde_json::Value = serde_json::from_str(input).map_err(|e| {
         let offset = json_error_offset(input, e.line(), e.column());
         FnoxError::ImportParseErrorWithSource {
@@ -171,7 +172,7 @@ fn parse_json(input: &str, source_name: &str) -> Result<HashMap<String, String>>
     extract_string_values(&data)
 }
 
-fn parse_yaml(input: &str, source_name: &str) -> Result<HashMap<String, String>> {
+fn parse_yaml(input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
     let data: serde_yaml::Value = serde_yaml::from_str(input).map_err(|e| {
         if let Some(loc) = e.location() {
             // serde_yaml reports the byte index of the error
@@ -189,7 +190,7 @@ fn parse_yaml(input: &str, source_name: &str) -> Result<HashMap<String, String>>
     extract_string_values(&data)
 }
 
-fn parse_toml(input: &str, source_name: &str) -> Result<HashMap<String, String>> {
+fn parse_toml(input: &str, source_name: &str) -> Result<IndexMap<String, String>> {
     let data: serde_json::Value = toml_edit::de::from_str(input).map_err(|e| {
         // toml_edit provides span via e.span()
         if let Some(span) = e.span() {
@@ -233,13 +234,13 @@ fn json_error_offset(input: &str, line: usize, column: usize) -> usize {
     offset
 }
 
-fn extract_string_values<V>(data: &V) -> Result<HashMap<String, String>>
+fn extract_string_values<V>(data: &V) -> Result<IndexMap<String, String>>
 where
     V: serde::Serialize,
 {
     let json_value = serde_json::to_value(data)?;
 
-    let mut secrets = HashMap::new();
+    let mut secrets = IndexMap::new();
 
     if let serde_json::Value::Object(mut map) = json_value {
         // Unwrap the document written by `fnox export`
@@ -489,5 +490,38 @@ mod tests {
             .unwrap();
         assert_eq!(secrets.len(), 1);
         assert_eq!(secrets["B"], "2");
+    }
+
+    #[test]
+    fn all_formats_keep_input_order() {
+        let names = [
+            "ZULU", "ALPHA", "MIKE", "BRAVO", "YANKEE", "CHARLIE", "XRAY", "DELTA",
+        ];
+        let lines = |line: fn(&str) -> String| names.map(line).join("\n");
+        let json = format!("{{{}}}", names.map(|n| format!("\"{n}\": \"v\"")).join(","));
+        let toml = lines(|n| format!("{n} = \"v\""));
+        let cases = [
+            (SecretFileFormat::Env, lines(|n| format!("{n}=v"))),
+            (SecretFileFormat::Shell, lines(|n| format!("export {n}=v"))),
+            (SecretFileFormat::Json, json.clone()),
+            (SecretFileFormat::Json, format!("{{\"secrets\": {json}}}")),
+            (SecretFileFormat::Yaml, lines(|n| format!("{n}: v"))),
+            (SecretFileFormat::Toml, toml.clone()),
+            (SecretFileFormat::Toml, format!("[secrets]\n{toml}")),
+        ];
+
+        for (format, input) in cases {
+            let secrets = format.parse(&input, "test").unwrap();
+            assert!(secrets.keys().eq(names), "{format}: {:?}", secrets.keys());
+        }
+    }
+
+    #[test]
+    fn repeated_names_keep_first_position_and_last_value() {
+        let secrets = parse_env("B=1\nA=2\nB=3\n").unwrap();
+        assert!(secrets.iter().eq([
+            (&"B".to_string(), &"3".to_string()),
+            (&"A".to_string(), &"2".to_string()),
+        ]));
     }
 }

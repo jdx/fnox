@@ -331,3 +331,25 @@ EOF
 	assert_fnox_failure import -i .env --provider nonexistent --force
 	assert_output --partial "Provider 'nonexistent' not configured"
 }
+
+@test "fnox import writes secrets in the order of the input file" {
+	setup_age_provider
+
+	local names="ZULU ALPHA MIKE BRAVO YANKEE CHARLIE XRAY DELTA"
+	for name in $names; do
+		echo "$name=value"
+	done >.env
+
+	assert_fnox_success import -i .env --provider age --dry-run
+	run bash -c "'$FNOX_BIN' import -i .env --provider age --dry-run | tail -n +2 | tr -d ' ' | tr '\n' ' '"
+	assert_output "$names "
+
+	assert_fnox_success import -i .env --provider age --force
+	run bash -c "grep -oE '^[A-Z]+' fnox.toml | tr '\n' ' '"
+	assert_output "$names "
+
+	# Re-importing the same file leaves the order alone
+	assert_fnox_success import -i .env --provider age --force --prefix ""
+	run bash -c "grep -oE '^[A-Z]+' fnox.toml | tr '\n' ' '"
+	assert_output "$names "
+}
