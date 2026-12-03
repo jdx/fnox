@@ -57,6 +57,8 @@ impl DeleteRequest {
             Config::resolve_write_profile(&self.profile_stack, self.write_profile.as_deref())?;
         config.validate_profiles(&self.profile_stack, Some(&write_profile))?;
 
+        // Inherited profiles load files of their own, which can hold the entry
+        let loaded_profiles = config.resolve_profiles(&self.profile_stack)?;
         let mut target = local_target_path(
             &self.context.config,
             &self.profile_stack,
@@ -70,7 +72,7 @@ impl DeleteRequest {
             && let Some(secret) = config.get_secret(std::slice::from_ref(&write_profile), key)?
             && let Some(source) = &secret.source_path
             && in_write_layer(config, &write_profile, key)
-            && ranks(source, &target, &self.profile_stack).0.is_some()
+            && ranks(source, &target, &loaded_profiles).0.is_some()
         {
             target = source.clone();
         }
@@ -102,13 +104,23 @@ impl DeleteRequest {
         }
     }
 
-    /// Delete the entry as `fnox remove KEY` would, then load the config back
-    pub(super) async fn run(self) -> Result<Deleted> {
+    /// Delete the `confirmed` entry as `fnox remove KEY` would, then load the
+    /// config back
+    pub(super) async fn run(self, confirmed: DeletePlan) -> Result<Deleted> {
         // Planned again, since the files may have changed during confirmation.
         // The config is kept for the daemon, which must be told even if
         // reloading fails.
         let before = self.load()?;
         let plan = self.plan_in(&before)?;
+        if plan != confirmed {
+            return Err(FnoxError::Config(format!(
+                "Nothing was deleted: the files changed, and the entry is now in {} (profile {}), not {} (profile {}). Press d to confirm again.",
+                plan.target.display(),
+                plan.write_profile,
+                confirmed.target.display(),
+                confirmed.write_profile,
+            )));
+        }
         remove_at(&plan.key, &plan.write_profile, &plan.target)?;
 
         // The entry is gone from here on, so later failures are warnings

@@ -61,6 +61,8 @@ impl SaveRequest {
             walk_up,
         )?;
         let existing = config.get_secret(write_stack, &key)?;
+        // Inherited profiles load files of their own, which can override too
+        let loaded_profiles = config.resolve_profiles(&profile_stack)?;
         // `fnox set` may pick a file that an existing definition overrides,
         // such as `fnox.toml` under `fnox.local.toml`. Write to that file
         // instead, so the edit takes effect.
@@ -69,7 +71,7 @@ impl SaveRequest {
             && in_write_layer(&config, &write_profile, &key)
         {
             let redirect = context.config == Path::new(config::DEFAULT_CONFIG_FILENAME)
-                && overrides(source, &target, &profile_stack);
+                && overrides(source, &target, &loaded_profiles);
             if (redirect || same_file(source, &target))
                 && !can_update(source, secret, &write_profile, &key)?
             {
@@ -81,6 +83,18 @@ impl SaveRequest {
             if redirect {
                 target = source.clone();
             }
+        }
+
+        // A profile file is written through its top-level `[secrets]`, which
+        // belongs to that file's profile, so another profile's value would
+        // replace it
+        if let Some(owner) = config::profile_name_from_file(&target)
+            && owner != write_profile
+        {
+            return Err(FnoxError::Config(format!(
+                "{} holds profile {owner}'s secrets, so saving {key} for profile {write_profile} there would change {owner}. Use another config file.",
+                target.display()
+            )));
         }
 
         // Refuse a value the secret's `json_path` or `line` can't be read from

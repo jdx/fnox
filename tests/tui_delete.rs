@@ -55,6 +55,8 @@ async fn deletes_remove_the_entry_the_active_profile_reads() {
 
 [profiles.staging]
 [profiles.other]
+[profiles.child]
+inherits = ["base"]
 "#,
     );
     write(
@@ -70,6 +72,13 @@ PERSONAL = { default = "personal" }
         "fnox.other.toml",
         r#"[secrets]
 OWN = { default = "own" }
+"#,
+    );
+    // Loaded only because `child` inherits `base`
+    write(
+        "fnox.base.toml",
+        r#"[profiles.child.secrets]
+NESTED = { default = "nested" }
 "#,
     );
     std::env::set_current_dir(dir.path()).unwrap();
@@ -118,4 +127,10 @@ OWN = { default = "own" }
     assert_eq!(app.error_message, None);
     assert!(!app.secrets.contains_key("OWN"));
     assert!(!reads("other", "OWN"));
+
+    // The entry is in a file loaded through inheritance
+    switch_profile(&mut app, "child");
+    delete(&mut app, &mut rx, "NESTED").await;
+    assert_eq!(app.error_message, None);
+    assert!(!reads("child", "NESTED"));
 }

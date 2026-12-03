@@ -118,6 +118,10 @@ pub struct App {
     /// `--walk-up`
     walk_up: bool,
 
+    /// Keys written while the config could not be reloaded, so resolving with
+    /// the old config would show their old values
+    stale_keys: HashSet<String>,
+
     /// The save or delete in progress, if any; only one runs at a time
     pending_save: Option<PendingSave>,
 
@@ -206,6 +210,7 @@ impl App {
             profile_stack,
             write_profile: None,
             walk_up: false,
+            stale_keys: HashSet::new(),
             pending_save: None,
             available_profiles,
             profile_picker_index: 0,
@@ -363,6 +368,9 @@ impl App {
                     return;
                 }
                 self.resolved_values = resolved;
+                for key in &self.stale_keys {
+                    self.resolved_values.insert(key.clone(), None);
+                }
                 self.loading_secrets.clear();
                 self.initial_loading = false;
             }
@@ -691,8 +699,8 @@ impl App {
             }
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 if let Popup::ConfirmDelete(plan) = &self.popup {
-                    let key = plan.key.clone();
-                    self.start_delete(key);
+                    let plan = plan.clone();
+                    self.start_delete(plan);
                 }
             }
             _ => {}
@@ -921,13 +929,14 @@ impl App {
     }
 
     /// Close the popup and delete the secret in the background
-    fn start_delete(&mut self, key: String) {
+    fn start_delete(&mut self, confirmed: DeletePlan) {
+        let key = confirmed.key.clone();
         let request = self.delete_request(key.clone());
         self.start_write(
             "deleting",
             key,
             Popup::None,
-            request.run(),
+            request.run(confirmed),
             Message::SecretDeleted,
         );
     }
@@ -981,8 +990,10 @@ impl App {
         };
 
         let Some(config) = saved.config.take() else {
-            // Whatever is shown for the key is out of date
-            self.resolved_values.insert(pending.key, None);
+            // Whatever is shown for the key is out of date, and so is anything
+            // a resolution with the old config still reports
+            self.resolved_values.insert(pending.key.clone(), None);
+            self.stale_keys.insert(pending.key);
             self.error_message = saved.warning;
             return;
         };
@@ -1021,21 +1032,25 @@ impl App {
         let mut deleted = match result {
             Ok(deleted) => deleted,
             Err(message) => {
-                self.error_message = Some(format!("Failed to delete {}: {message}", pending.key));
+                self.show_delete_error(format!("Failed to delete {}: {message}", pending.key));
                 return;
             }
         };
 
         let Some(config) = deleted.config.take() else {
-            // Whatever is shown for the key is out of date
-            self.resolved_values.insert(pending.key, None);
-            self.error_message = deleted.warning;
+            // Whatever is shown for the key is out of date, and so is anything
+            // a resolution with the old config still reports
+            self.resolved_values.insert(pending.key.clone(), None);
+            self.stale_keys.insert(pending.key);
+            if let Some(warning) = deleted.warning {
+                self.show_delete_error(warning);
+            }
             return;
         };
         let others_changed = match self.adopt_config(config, &pending.key) {
             Ok(others_changed) => others_changed,
             Err(e) => {
-                self.error_message = Some(format!(
+                self.show_delete_error(format!(
                     "Deleted {}, but failed to reload the config: {e}",
                     pending.key
                 ));
@@ -1051,9 +1066,17 @@ impl App {
         }
 
         match deleted.warning {
-            Some(warning) => self.error_message = Some(warning),
+            Some(warning) => self.show_delete_error(warning),
             None => self.status_message = Some(deleted.summary),
         }
+    }
+
+    /// Show a problem with a finished delete. Leaves search mode, which may
+    /// have been entered while it ran and would keep keys from dismissing the
+    /// error
+    fn show_delete_error(&mut self, message: String) {
+        self.searching = false;
+        self.error_message = Some(message);
     }
 
     /// Show the config just written, selecting `written` if it is listed and
@@ -1064,8 +1087,13 @@ impl App {
         let providers = config.get_providers(&self.profile_stack)?;
 
         let selected = self.selected_secret().cloned();
-        let others_changed =
-            Self::definitions(&self.secrets, written) != Self::definitions(&secrets, written);
+        // Other secrets, or the providers they are read through, may have
+        // changed on disk since they were resolved
+        let others_changed = Self::definitions(&self.secrets, written)
+            != Self::definitions(&secrets, written)
+            || Self::provider_settings(&self.config, &self.profile_stack)
+                != Self::provider_settings(&config, &self.profile_stack);
+        self.stale_keys.clear();
         self.add_profile_choices(&config);
         self.config = config;
         self.secrets = secrets;
@@ -1094,6 +1122,18 @@ impl App {
             .iter()
             .filter(|(key, _)| *key != except)
             .map(|(key, secret)| (key.clone(), format!("{:?}", secret.to_inline_table())))
+            .collect()
+    }
+
+    /// The providers of `profiles`, for spotting changes
+    fn provider_settings(
+        config: &Config,
+        profiles: &[String],
+    ) -> Option<std::collections::BTreeMap<String, String>> {
+        let providers = config.get_providers(profiles).ok()?;
+        providers
+            .iter()
+            .map(|(name, provider)| Some((name.clone(), serde_json::to_string(provider).ok()?)))
             .collect()
     }
 
@@ -1144,6 +1184,7 @@ impl App {
                 // Success - now update all state
                 self.add_profile_choices(&config);
                 self.config = config;
+                self.stale_keys.clear();
                 self.profile = new_profile;
                 self.profile_stack = profile_stack.clone();
                 self.providers = providers.keys().cloned().collect();
@@ -1444,6 +1485,12 @@ plugin = "./store.lua"
         );
         assert_eq!(app.popup, Popup::None);
         assert!(std::fs::read_to_string(&path).unwrap().contains("TOKEN"));
+        // A resolution started with the old config must not bring a value back
+        app.handle_message(Message::SecretsResolved {
+            resolution_id: app.current_resolution_id,
+            resolved: IndexMap::from([("TOKEN".to_string(), Some("old".to_string()))]),
+        });
+        assert_eq!(app.resolved_values["TOKEN"], None);
     }
 
     #[tokio::test]
@@ -1469,6 +1516,39 @@ OTHER = { default = "before" }
         }
 
         assert_eq!(app.resolved_values["OTHER"].as_deref(), Some("after"));
+    }
+
+    #[tokio::test]
+    async fn secrets_are_resolved_again_when_a_provider_changed_on_disk() {
+        let config = |prefix: &str| {
+            format!(
+                "root = true\n\n[providers.one]\ntype = \"password-store\"\nprefix = \"{prefix}\"\n\n[providers.two]\ntype = \"plain\"\n"
+            )
+        };
+        let (_dir, path) = write_config(&config("before/"));
+        let (mut app, mut rx) = app(&path, "default");
+        std::fs::write(&path, config("after/")).unwrap();
+
+        set_new(&mut app, "NEW", "value");
+        finish_save(&mut app, &mut rx).await;
+
+        assert!(app.initial_loading);
+    }
+
+    #[tokio::test]
+    async fn another_profiles_file_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.prod.toml");
+        let original = "[secrets]\nTOKEN = { default = \"prod\" }\n\n[profiles.staging]\ninherits = [\"prod\"]\n";
+        std::fs::write(&path, original).unwrap();
+        let (mut app, mut rx) = app(&path, "staging");
+
+        set_new(&mut app, "TOKEN", "staging");
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("profile prod"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[tokio::test]
@@ -1681,6 +1761,25 @@ TOKEN = { default = "b" }
     }
 
     #[tokio::test]
+    async fn an_entry_other_than_the_confirmed_one_is_not_deleted() {
+        let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
+        let (mut app, mut rx) = app(&path, "default");
+
+        press(&mut app, KeyCode::Char('d'));
+        let Popup::ConfirmDelete(plan) = &mut app.popup else {
+            panic!("expected a confirmation: {:?}", app.error_message);
+        };
+        // As if the files changed so that another entry is now in use
+        plan.target = path.with_file_name("confirmed.toml");
+        press(&mut app, KeyCode::Char('y'));
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("TOKEN"));
+    }
+
+    #[tokio::test]
     async fn failed_delete_shows_the_error() {
         let (_dir, path) = write_config("[secrets]\nTOKEN = { default = \"a\" }\n");
         let (mut app, mut rx) = app(&path, "default");
@@ -1689,9 +1788,14 @@ TOKEN = { default = "b" }
         // Removed elsewhere while the confirmation was open
         std::fs::write(&path, "").unwrap();
         press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Char('/'));
         finish_save(&mut app, &mut rx).await;
 
         let error = app.error_message.clone().unwrap();
         assert!(error.contains("Failed to delete TOKEN"), "{error}");
+        // Search started during the delete must not keep the error open
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.error_message, None);
+        assert_eq!(app.search_filter, "");
     }
 }
