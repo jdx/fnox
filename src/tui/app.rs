@@ -620,11 +620,26 @@ impl App {
         }
     }
 
+    /// Show an error and return true if `key` is read-only
+    fn refuse_read_only(&mut self, key: &str) -> bool {
+        let read_only = self
+            .secrets
+            .get(key)
+            .is_some_and(SecretConfig::is_read_only);
+        if read_only {
+            self.error_message = Some(format!("{key} is read-only (managed outside fnox)"));
+        }
+        read_only
+    }
+
     /// Open edit dialog for selected secret
     fn open_edit_secret(&mut self) {
         let Some(key) = self.selected_secret().cloned() else {
             return;
         };
+        if self.refuse_read_only(&key) {
+            return;
+        }
 
         // Get current value if resolved
         let current_value = self
@@ -726,6 +741,9 @@ impl App {
                 // Save the new secret
                 let key = state.key.clone();
                 let value = state.value.clone();
+                if self.refuse_read_only(&key) {
+                    return;
+                }
                 self.popup = Popup::None;
 
                 // Note: Actually saving would require modifying the config file

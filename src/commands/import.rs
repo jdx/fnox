@@ -190,6 +190,47 @@ impl ImportCommand {
             );
         }
 
+        // Determine the target config file path
+        let target_path = if self.global {
+            Config::global_config_path()
+        } else {
+            // Match set.rs: use find_local_config when --config is the default,
+            // so profile-specific files (fnox.<profile>.toml) are found.
+            if cli.config == std::path::Path::new(config::DEFAULT_CONFIG_FILENAME) {
+                let current_dir = std::env::current_dir().map_err(|e| {
+                    FnoxError::Config(format!("Failed to get current directory: {}", e))
+                })?;
+                crate::commands::set::find_default_config(
+                    &current_dir,
+                    &profile,
+                    &write_profile,
+                    cli.walk_up,
+                )
+            } else {
+                cli.config.clone()
+            }
+        };
+
+        let mut read_only = Vec::new();
+        for key in secrets.keys() {
+            if crate::commands::set::is_write_refused(
+                &merged_config,
+                &profile,
+                &write_profile,
+                &target_path,
+                key,
+            )? {
+                read_only.push(key.as_str());
+            }
+        }
+        // Refuse the whole import rather than apply part of it
+        if !read_only.is_empty() {
+            read_only.sort_unstable();
+            return Err(FnoxError::ImportReadOnlySecrets {
+                keys: read_only.join(", "),
+            });
+        }
+
         // In dry-run mode, show what would be imported and exit
         // (provider and capability validation above ensures dry-run fails on invalid provider)
         if self.dry_run {
@@ -233,27 +274,6 @@ impl ImportCommand {
                 return Ok(());
             }
         }
-
-        // Determine the target config file path
-        let target_path = if self.global {
-            Config::global_config_path()
-        } else {
-            // Match set.rs: use find_local_config when --config is the default,
-            // so profile-specific files (fnox.<profile>.toml) are found.
-            if cli.config == std::path::Path::new(config::DEFAULT_CONFIG_FILENAME) {
-                let current_dir = std::env::current_dir().map_err(|e| {
-                    FnoxError::Config(format!("Failed to get current directory: {}", e))
-                })?;
-                crate::commands::set::find_default_config(
-                    &current_dir,
-                    &profile,
-                    &write_profile,
-                    cli.walk_up,
-                )
-            } else {
-                cli.config.clone()
-            }
-        };
 
         // Explicit project paths may live under `.config/`; create their
         // parent directory just as we do for the global config.

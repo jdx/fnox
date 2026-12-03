@@ -2326,6 +2326,10 @@
           "format": "uint",
           "minimum": 1
         },
+        "read_only": {
+          "description": "Whether the secret is managed outside fnox (default: false). fnox still\nreads it, but `fnox set`, `fnox edit`, `fnox import` and MCP secret\nrequests refuse to write it. Once any applicable entry sets `true`, an\noverride cannot lift it.",
+          "type": ["boolean", "null"]
+        },
         "sync": {
           "description": "Cached sync data (provider + encrypted value from `fnox sync`)",
           "anyOf": [
