@@ -37,7 +37,7 @@ where
                     provider: "AWS Parameter Store".to_string(),
                     details: err_str,
                     hint: format!(
-                        "Parameter Store refused to change the type of '{param_name}'. Delete the parameter, wait at least 30 seconds, then store it again"
+                        "Parameter Store refused to change the type of '{param_name}'. Deleting it also removes its version history, so save anything you need first. Then delete the parameter, wait at least 30 seconds, and store it again"
                     ),
                     url: URL.to_string(),
                 }
