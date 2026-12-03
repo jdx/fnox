@@ -122,6 +122,15 @@ struct SecretEntry {
     provider_name: Option<String>,
 }
 
+/// The configs `fnox edit` reads while saving the edited file
+#[derive(Clone, Copy)]
+struct EditConfigs<'a> {
+    /// As loaded before the editor opened, including other files such as a parent's
+    opened: &'a Config,
+    /// The edited file and its imports, with the providers needed to re-encrypt
+    edited: &'a Config,
+}
+
 impl EditCommand {
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
         if let Some(path) = &self.file {
@@ -239,7 +248,10 @@ impl EditCommand {
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
-            &modified_config,
+            EditConfigs {
+                opened: &config,
+                edited: &modified_config,
+            },
             &doc,
             &mut modified_doc,
             &all_secrets,
@@ -733,7 +745,7 @@ impl EditCommand {
     /// This preserves all user edits (comments, formatting, non-secret config)
     async fn reencrypt_secrets(
         &self,
-        config: &Config,
+        configs: EditConfigs<'_>,
         file_doc: &DocumentMut,
         modified_doc: &mut DocumentMut,
         all_secrets: &[SecretEntry],
@@ -751,7 +763,7 @@ impl EditCommand {
             .and_then(|item| item.as_table_mut())
         {
             self.reencrypt_secrets_table(
-                config,
+                configs,
                 file_doc.get("secrets").and_then(Item::as_table),
                 secrets_table,
                 "default",
@@ -782,7 +794,7 @@ impl EditCommand {
                         .and_then(|p| p.get("secrets"))
                         .and_then(Item::as_table);
                     self.reencrypt_secrets_table(
-                        config,
+                        configs,
                         file_table,
                         secrets_table,
                         &profile_name,
@@ -800,13 +812,14 @@ impl EditCommand {
     /// Re-encrypt secrets in a specific secrets table
     async fn reencrypt_secrets_table(
         &self,
-        config: &Config,
+        configs: EditConfigs<'_>,
         file_table: Option<&Table>,
         secrets_table: &mut Table,
         secret_profile: &str,
         secrets_map: &HashMap<(String, String), &SecretEntry>,
         pending_sources: &mut Vec<(String, SecretConfig)>,
     ) -> Result<()> {
+        let config = configs.edited;
         let profile_stack = vec![secret_profile.to_string()];
         // Collect keys first to avoid borrow issues when mutating
         let keys: Vec<_> = secrets_table.iter().map(|(k, _)| k.to_string()).collect();
@@ -903,7 +916,17 @@ impl EditCommand {
                     .as_table_like()
                     .and_then(|t| t.get("read_only"))
                     .and_then(|v| v.as_bool())
-                    .map_or_else(|| config.is_secret_read_only(&profile_stack, &key_str), Ok)?,
+                    // The opened config knows what other files set; the edited
+                    // one has what the editor added to this file
+                    .map_or_else(
+                        || -> Result<bool> {
+                            Ok(configs
+                                .opened
+                                .is_secret_read_only(&profile_stack, &key_str)?
+                                || config.is_secret_read_only(&profile_stack, &key_str)?)
+                        },
+                        Ok,
+                    )?,
             };
             if managed_externally {
                 let Some(file_entry) = file_entry else {

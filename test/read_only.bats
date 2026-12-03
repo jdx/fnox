@@ -165,6 +165,22 @@ EOF2
 	assert_success
 }
 
+@test "edit refuses to add a value over a read-only secret of a parent config" {
+	mkdir project
+	cd project || exit 1
+	printf '[secrets]\n' >fnox.toml
+	cp fnox.toml fnox.toml.orig
+	cat >../editor.sh <<'EOF2'
+#!/bin/sh
+echo 'MANAGED = { provider = "age", value = "changed" }' >>"$1"
+EOF2
+	chmod +x ../editor.sh
+	EDITOR="$PWD/../editor.sh" run "$FNOX_BIN" edit
+	assert_refused
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
 @test "read_only set between a parent config and a local override holds" {
 	mkdir project
 	cd project || exit 1
@@ -173,7 +189,7 @@ MANAGED = { default = "project", read_only = true }' >fnox.toml
 	echo '[secrets]
 MANAGED = { default = "local" }' >fnox.local.toml
 	# The parent defines the secret without read_only
-	sed -i.bak 's/, read_only = true }/ }/; /^root = true/d' ../fnox.toml
+	sed -i.bak 's/, read_only = true }/ }/' ../fnox.toml
 	run "$FNOX_BIN" set MANAGED changed
 	assert_refused
 }
