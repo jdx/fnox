@@ -396,21 +396,7 @@ pub async fn get_provider_resolved(
     provider_name: &str,
     provider_config: &ProviderConfig,
 ) -> Result<Box<dyn Provider>> {
-    get_provider_with_references(config, config, profile, provider_name, provider_config).await
-}
-
-/// [`get_provider_resolved`] for a definition from `config` whose secret
-/// references are read from `references`, say when another file overrides what
-/// they name.
-pub async fn get_provider_with_references(
-    config: &crate::config::Config,
-    references: &crate::config::Config,
-    profile: &[String],
-    provider_name: &str,
-    provider_config: &ProviderConfig,
-) -> Result<Box<dyn Provider>> {
-    let resolved =
-        resolve_provider_config(references, profile, provider_name, provider_config).await?;
+    let resolved = resolve_provider_config(config, profile, provider_name, provider_config).await?;
     let provider =
         get_provider_from_resolved_with_context(config, profile, provider_name, &resolved)?;
     provider.prepare().await?;

@@ -1197,30 +1197,6 @@ EOT
 	assert_edit_leaves_file_unchanged
 }
 
-@test "edit shows and re-encrypts the file's own value of an overridden secret" {
-	cat >fnox.local.toml <<'EOT'
-[secrets]
-TEST_SECRET = { default = "local-default" }
-EOT
-	cat >"$TEST_DIR/editor.sh" <<'EOT'
-#!/bin/sh
-grep -q 'value = "secret123"' "$1" || exit 1
-sed 's/"secret123"/"changed789"/' "$1" >"$1.new" && cat "$1.new" >"$1"
-rm "$1.new"
-EOT
-	chmod +x "$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep changed789 fnox.toml
-	assert_failure
-
-	rm fnox.local.toml
-	run fnox get TEST_SECRET
-	assert_success
-	assert_output "changed789"
-}
-
 @test "edit does not store the default of a secret without a value" {
 	write_plain_config <<'EOT'
 ONLY_DEFAULT = { default = "fallback" }
@@ -1259,113 +1235,69 @@ EOT
 	assert_edit_leaves_file_unchanged --if-missing warn
 }
 
-@test "edit keeps the effective value in the environment for an overridden secret" {
-	write_plain_config <<'EOT'
-TOKEN = { provider = "plain", value = "stored" }
-EOT
-	printf '[secrets]\nTOKEN = { provider = "plain", value = "effective" }\n' >fnox.local.toml
-	# The editor inherits the environment that providers read when saving
-	printf '#!/bin/sh\nprintf "%%s" "$TOKEN" >"%s/seen"\n' "$TEST_DIR" >"$TEST_DIR/editor.sh"
-	chmod +x "$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run cat "$TEST_DIR/seen"
-	assert_output "effective"
-}
-
-@test "edit reads an overridden secret with the file's own default provider" {
+@test "edit shows an overridden secret as stored and encrypts a value typed over it" {
 	cipher="$(grep '^TEST_SECRET' fnox.toml | sed 's/.*value = "\([^"]*\)".*/\1/')"
-	age_provider="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	cat >fnox.toml <<EOT
-root = true
-default_provider = "age"
-
-$age_provider
-
-[providers.plain]
-type = "plain"
-
-[secrets]
-TOKEN = { value = "$cipher" }
-EOT
 	cat >fnox.local.toml <<'EOT'
-default_provider = "plain"
-
 [secrets]
-TOKEN = { default = "local-default" }
+TEST_SECRET = { default = "local-default" }
 EOT
-	cp fnox.toml fnox.toml.orig
-	printf '#!/bin/sh\ngrep -q \047value = "secret123"\047 "$1"\n' >"$TEST_DIR/editor.sh"
+	cat >"$TEST_DIR/editor.sh" <<EOT
+#!/bin/sh
+grep -q 'value = "$cipher"' "\$1" || exit 1
+sed 's|"$cipher"|"changed789"|' "\$1" >"\$1.new" && cat "\$1.new" >"\$1"
+rm "\$1.new"
+EOT
 	chmod +x "$TEST_DIR/editor.sh"
 
 	EDITOR="$TEST_DIR/editor.sh" run fnox edit
 	assert_success
-	run diff fnox.toml.orig fnox.toml
+	run grep changed789 fnox.toml
+	assert_failure
+
+	rm fnox.local.toml
+	run fnox get TEST_SECRET
 	assert_success
+	assert_output "changed789"
 }
 
-@test "edit reads an overridden secret with the file's own provider definition" {
+@test "edit leaves an overridden secret alone when the override replaces its provider" {
+	write_plain_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+
+[profiles.prod.secrets]
+TOKEN = { provider = "plain", value = "stored-prod" }
+EOT
+	cat >fnox.local.toml <<EOT
+[providers.plain]
+type = "age"
+recipients = ["$(grep 'public key:' "$AGE_KEY_FILE" | cut -d: -f2- | xargs)"]
+
+[secrets]
+TOKEN = { default = "local-default" }
+
+[profiles.prod.providers.plain]
+type = "age"
+recipients = ["$(grep 'public key:' "$AGE_KEY_FILE" | cut -d: -f2- | xargs)"]
+
+[profiles.prod.secrets]
+TOKEN = { default = "local-default" }
+EOT
+
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit refuses to change the provider of an overridden secret without a new value" {
 	write_plain_config <<'EOT'
 TOKEN = { provider = "plain", value = "stored" }
 EOT
-	cat >fnox.local.toml <<EOT
-[providers.plain]
-type = "age"
-recipients = ["$(grep 'public key:' "$AGE_KEY_FILE" | cut -d: -f2- | xargs)"]
-
-[secrets]
-TOKEN = { default = "local-default" }
-EOT
+	printf '[secrets]\nTOKEN = { default = "local-default" }\n' >fnox.local.toml
 	cp fnox.toml fnox.toml.orig
-	printf '#!/bin/sh\ngrep -q \047value = "stored"\047 "$1"\n' >"$TEST_DIR/editor.sh"
+	printf '#!/bin/sh\nsed \047s/provider = "plain", value/provider = "other", value/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
 	chmod +x "$TEST_DIR/editor.sh"
 
 	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run diff fnox.toml.orig fnox.toml
-	assert_success
-}
-
-@test "edit reads a provider's referenced secret from the loaded config for an overridden secret" {
-	# A database whose password is "kp-secret", holding TOKEN
-	cat >fnox.toml <<EOT
-root = true
-
-[providers.kp]
-type = "keepass"
-database = "$TEST_DIR/test.kdbx"
-password = { secret = "AUTH" }
-
-[providers.p]
-type = "plain"
-
-[secrets]
-AUTH = { provider = "p", value = "kp-secret" }
-EOT
-	unset KEEPASS_PASSWORD
-	run fnox set TOKEN kp-value --provider kp
-	assert_success
-	sed 's/value = "kp-secret"/value = "placeholder"/' fnox.toml >fnox.new && mv fnox.new fnox.toml
-
-	# The local file supplies the real password, encrypted by its own `p`
-	cat >fnox.local.toml <<EOT
-[providers.p]
-type = "age"
-recipients = ["$(grep 'public key:' "$AGE_KEY_FILE" | cut -d: -f2- | xargs)"]
-
-[secrets]
-TOKEN = { default = "local-default" }
-EOT
-	run fnox -c fnox.local.toml set AUTH kp-secret --provider p
-	assert_success
-	grep -q AUTH fnox.local.toml
-	cp fnox.toml fnox.toml.orig
-
-	printf '#!/bin/sh\ngrep -q \047value = "kp-value"\047 "$1"\n' >"$TEST_DIR/editor.sh"
-	chmod +x "$TEST_DIR/editor.sh"
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
+	assert_failure
+	assert_output --partial "Cannot change the provider of secret 'TOKEN'"
 	run diff fnox.toml.orig fnox.toml
 	assert_success
 }
