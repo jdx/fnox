@@ -137,7 +137,7 @@ EOF
 	second_value=${second_line##*value = \"}
 	second_value=${second_value%%\"*}
 	shared_prefix=${second_value%:*}
-	sed -i.bak "s|$second_value|$shared_prefix:invalid|" fnox.toml
+	replace_in_file fnox.toml "$second_value" "$shared_prefix:invalid"
 	assert_fnox_failure check
 	assert_output --partial "Found 1 error(s):"
 	assert_output --partial "SECOND"

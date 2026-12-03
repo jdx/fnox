@@ -79,3 +79,12 @@ create_test_dir_structure() {
 	echo "test file" >test_dir/test_file.txt
 	echo "subdir file" >test_dir/subdir/sub_file.txt
 }
+
+# Replace the first literal occurrence of OLD on each line with NEW in FILE.
+# Usage: replace_in_file <file> <old> <new>
+# BSD sed (macOS) rejects s/// commands longer than about 2 KB, which age
+# post-quantum keys and ciphertexts exceed, and sed would also treat OLD as a
+# regex. perl reads both strings from the environment and matches OLD literally.
+replace_in_file() {
+	OLD="$2" NEW="$3" perl -i -pe 's/\Q$ENV{OLD}\E/$ENV{NEW}/' "$1"
+}
