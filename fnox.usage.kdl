@@ -1374,6 +1374,14 @@ Needs an interactive terminal and a `url` on the secret (or `--url`). The URL is
 """#
         conflicts VALUE --from-file --generate
     }
+    flag --sensitive help="Whether redacted output hides this secret: `true` or `false`" {
+        long_help #"""
+Whether redacted output hides this secret: `true` or `false`
+
+Recorded with the secret. With `non_sensitive_as_string` on an `aws-ps` provider, `false` also stores the next value as a `String` parameter.
+"""#
+        arg <SENSITIVE>
+    }
     flag --show help="Print the generated value after storing it" requires=--generate
     flag --source help="Keep the stored ciphertext in this file instead of in the config" {
         long_help #"""

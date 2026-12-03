@@ -162,19 +162,15 @@ impl DeleteRequest {
         remove_at(&plan.key, &plan.write_profile, &plan.target)?;
 
         // The entry is gone from here on, so later failures are warnings
-        let evicted = crate::daemon::evict_everywhere(
-            &self.context,
-            &before,
-            std::slice::from_ref(&plan.key),
-        )
-        .await
-        .err()
-        .map(|e| {
-            format!(
-                "Deleted {}, but a daemon may serve the old value: {e}",
-                plan.key
-            )
-        });
+        let cleared = crate::daemon::clear_everywhere(&self.context, &before)
+            .await
+            .err()
+            .map(|e| {
+                format!(
+                    "Deleted {}, but a daemon may serve the old value: {e}",
+                    plan.key
+                )
+            });
         let mut deleted = self.read_back(&plan).unwrap_or_else(|e| Deleted {
             config: None,
             summary: String::new(),
@@ -185,7 +181,7 @@ impl DeleteRequest {
                 describe(&e)
             )),
         });
-        let warnings: Vec<String> = evicted.into_iter().chain(deleted.warning.take()).collect();
+        let warnings: Vec<String> = cleared.into_iter().chain(deleted.warning.take()).collect();
         deleted.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         Ok(deleted)
     }

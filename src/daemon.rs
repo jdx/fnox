@@ -723,15 +723,13 @@ pub async fn refresh_with_context(
     Ok(())
 }
 
-/// Evict `keys` from every running daemon, if `ctx` uses one. Daemons are
+/// Clear the cache of every running daemon, if `ctx` uses one. Daemons are
 /// picked by profile and other settings, so after a value changes, others than
-/// the one `ctx` resolves through may hold the old one.
-pub async fn evict_everywhere(
-    ctx: &ResolveContext,
-    config: &Config,
-    keys: &[String],
-) -> Result<()> {
-    if keys.is_empty() || !should_use_daemon(ctx, config) {
+/// the one `ctx` resolves through may hold the old one. Everything is cleared,
+/// not only the changed key: cached secrets may be built from it, through a
+/// `default` reference or a provider's credentials.
+pub async fn clear_everywhere(ctx: &ResolveContext, config: &Config) -> Result<()> {
+    if !should_use_daemon(ctx, config) {
         return Ok(());
     }
     let mut paths = daemon_socket_paths()?;
@@ -742,19 +740,19 @@ pub async fn evict_everywhere(
     let mut result = Ok(());
     for path in paths {
         // Clear the rest even if one daemon fails
-        let cleared = clear_socket_within(EVICT_TIMEOUT, path, keys).await;
+        let cleared = clear_socket_within(CLEAR_TIMEOUT, path).await;
         result = result.and(cleared);
     }
     result
 }
 
-/// How long [`evict_everywhere`] waits for each daemon. A hung one, or one busy
+/// How long [`clear_everywhere`] waits for each daemon. A hung one, or one busy
 /// with a slow resolution, must not leave the caller waiting.
-const EVICT_TIMEOUT: Duration = Duration::from_secs(10);
+const CLEAR_TIMEOUT: Duration = Duration::from_secs(10);
 
-async fn clear_socket_within(limit: Duration, path: PathBuf, keys: &[String]) -> Result<()> {
+async fn clear_socket_within(limit: Duration, path: PathBuf) -> Result<()> {
     let name = path.display().to_string();
-    match tokio::time::timeout(limit, clear_socket(path, keys, true, true)).await {
+    match tokio::time::timeout(limit, clear_socket(path, &[], true, false)).await {
         Ok(cleared) => cleared.map(|_| ()),
         Err(_) => Err(FnoxError::Config(format!(
             "The daemon at {name} did not answer in time"
@@ -2594,19 +2592,15 @@ pub fn parse_duration(value: &str) -> Result<Duration> {
 mod tests {
     #[cfg(unix)]
     #[tokio::test]
-    async fn eviction_gives_up_on_a_daemon_that_never_answers() {
+    async fn clearing_gives_up_on_a_daemon_that_never_answers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hung.sock");
         // Connections queue on the listener and are never answered
         let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
 
-        let error = super::clear_socket_within(
-            std::time::Duration::from_millis(100),
-            path,
-            &["KEY".to_string()],
-        )
-        .await
-        .unwrap_err();
+        let error = super::clear_socket_within(std::time::Duration::from_millis(100), path)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("did not answer"), "{error}");
     }

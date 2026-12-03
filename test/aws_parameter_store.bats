@@ -339,3 +339,25 @@ EOF
 	assert_output --partial "DESCRIBED_PARAM"
 	assert_output --partial "A parameter with a description"
 }
+
+@test "fnox set writes String parameters for sensitive = false when opted in" {
+	create_ps_config "$PS_REGION"
+	sed -i.bak 's/^type = "aws-ps"$/type = "aws-ps"\nnon_sensitive_as_string = true/' "${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	local key
+	key="PLAIN_$(date +%s)_$$"
+	TEST_PARAM_NAME="/fnox-test/$key"
+
+	run "$FNOX_BIN" set "$key" info --provider ps --sensitive=false
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" ssm get-parameter \
+		--name "$TEST_PARAM_NAME" --region "$PS_REGION" \
+		--query Parameter.Type --output text
+	assert_success
+	assert_output "String"
+
+	run "$FNOX_BIN" get "$key"
+	assert_success
+	assert_output "info"
+}
