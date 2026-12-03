@@ -130,6 +130,22 @@ EOF
 	fi
 }
 
+# Write a config whose provider sets kms_key_id
+create_sm_kms_config() {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+
+[providers.sm]
+type = "aws-sm"
+region = "$SM_REGION"
+prefix = "fnox-test/"
+endpoint = "$LOCALSTACK_ENDPOINT"
+kms_key_id = "$1"
+
+[secrets]
+EOF
+}
+
 @test "fnox get retrieves secret from AWS Secrets Manager" {
 	create_sm_config
 
@@ -316,11 +332,10 @@ EOF
 }
 
 @test "fnox set applies kms_key_id on create, and updates keep the original key" {
-	create_sm_config
 	local key_id
 	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
 		--region "$SM_REGION" --query KeyMetadata.KeyId --output text)"
-	sed -i.bak "s|^type = \"aws-sm\"|&\nkms_key_id = \"$key_id\"|" "$FNOX_CONFIG_FILE"
+	create_sm_kms_config "$key_id"
 
 	local name="KMS_SECRET_$$_$RANDOM"
 	export TEST_SECRET_NAME="fnox-test/$name"
@@ -341,7 +356,7 @@ EOF
 	local other_key_id
 	other_key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
 		--region "$SM_REGION" --query KeyMetadata.KeyId --output text)"
-	sed -i.bak "s|$key_id|$other_key_id|" "$FNOX_CONFIG_FILE"
+	create_sm_kms_config "$other_key_id"
 
 	run "$FNOX_BIN" set "$name" "updated-value" --provider sm
 	assert_success

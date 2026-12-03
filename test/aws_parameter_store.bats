@@ -99,6 +99,22 @@ EOF
 	fi
 }
 
+# Write a config whose provider sets kms_key_id
+create_ps_kms_config() {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+
+[providers.ps]
+type = "aws-ps"
+region = "$PS_REGION"
+prefix = "/fnox-test/"
+endpoint = "$LOCALSTACK_ENDPOINT"
+kms_key_id = "$1"
+
+[secrets]
+EOF
+}
+
 # Helper function to create a test parameter in LocalStack
 create_test_parameter() {
 	local param_name="$1"
@@ -341,11 +357,10 @@ EOF
 }
 
 @test "fnox set encrypts with kms_key_id, including when overwriting" {
-	create_ps_config
 	local key_id
 	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
 		--region "$PS_REGION" --query KeyMetadata.KeyId --output text)"
-	sed -i.bak "s|^type = \"aws-ps\"|&\nkms_key_id = \"$key_id\"|" "$FNOX_CONFIG_FILE"
+	create_ps_kms_config "$key_id"
 
 	local name="KMS_PARAM_$$_$RANDOM"
 	# Pre-existing parameter under the default key
