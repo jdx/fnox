@@ -246,6 +246,15 @@ impl App {
         profiles
     }
 
+    /// Offer the profiles `config` declares, keeping those already listed:
+    /// a profile with only its own file is known just while that file is loaded
+    fn add_profile_choices(&mut self, config: &Config) {
+        self.available_profiles
+            .extend(Self::profile_choices(config));
+        self.available_profiles.sort();
+        self.available_profiles.dedup();
+    }
+
     /// Set the event channel sender
     pub fn set_event_tx(&mut self, tx: mpsc::UnboundedSender<Event>) {
         self.event_tx = Some(tx);
@@ -715,19 +724,19 @@ impl App {
             return;
         }
 
-        // An empty popup for a value that is still loading would look like an
-        // empty secret
         if self.initial_loading {
             self.error_message = Some("Secrets are still loading".to_string());
             return;
         }
 
-        // Get current value if resolved
-        let current_value = self
-            .resolved_values
-            .get(&key)
-            .and_then(|v| v.clone())
-            .unwrap_or_default();
+        // An empty popup for a value that was never read would look like an
+        // empty secret, and saving would replace what is stored
+        let Some(Some(current_value)) = self.resolved_values.get(&key).cloned() else {
+            self.error_message = Some(format!(
+                "{key} has no value to edit. Press s to replace what is stored."
+            ));
+            return;
+        };
 
         let cursor = current_value.chars().count();
         self.popup = Popup::EditSecret(EditState {
@@ -927,7 +936,7 @@ impl App {
         };
 
         let selected = self.selected_secret().cloned();
-        self.available_profiles = Self::profile_choices(&saved.config);
+        self.add_profile_choices(&saved.config);
         self.config = saved.config;
         self.secrets = secrets;
         self.providers = providers.keys().cloned().collect();
@@ -996,14 +1005,20 @@ impl App {
             return;
         }
 
-        // Try to load secrets first before committing to the change
+        // Try to load secrets first before committing to the change. Reload
+        // from disk, since the new profile may have files of its own.
         let profile_stack = vec![new_profile.clone()];
-        match (
-            self.config.get_secrets(&profile_stack),
-            self.config.get_providers(&profile_stack),
-        ) {
-            (Ok(secrets), Ok(providers)) => {
+        let loaded = Config::load_smart_for_profiles(&self.daemon_context.config, &profile_stack)
+            .and_then(|config| {
+                let secrets = config.get_secrets(&profile_stack)?;
+                let providers = config.get_providers(&profile_stack)?;
+                Ok((config, secrets, providers))
+            });
+        match loaded {
+            Ok((config, secrets, providers)) => {
                 // Success - now update all state
+                self.add_profile_choices(&config);
+                self.config = config;
                 self.profile = new_profile;
                 self.profile_stack = profile_stack.clone();
                 self.providers = providers.keys().cloned().collect();
@@ -1013,9 +1028,9 @@ impl App {
                 self.search_filter.clear();
                 self.refresh();
             }
-            (Err(e), _) | (_, Err(e)) => {
+            Err(e) => {
                 // Failed - don't change anything, just show error
-                self.error_message = Some(format!("Failed to load profile: {}", e));
+                self.error_message = Some(format!("Failed to load profile: {}", describe(&e)));
             }
         }
     }
@@ -1245,6 +1260,22 @@ TOKEN = { provider = "missing", value = "ref" }
             panic!("the edit popup should reopen");
         };
         assert_eq!(state.value, "older");
+    }
+
+    #[tokio::test]
+    async fn a_value_that_was_never_read_cannot_be_edited() {
+        let (_dir, path) = write_config(
+            r#"[secrets]
+TOKEN = { provider = "missing", value = "ref" }
+"#,
+        );
+        let (mut app, _rx) = app(&path, "default");
+        app.resolved_values.insert("TOKEN".to_string(), None);
+
+        press(&mut app, KeyCode::Char('e'));
+
+        assert_eq!(app.popup, Popup::None);
+        assert!(app.error_message.as_deref().unwrap().contains("no value"));
     }
 
     #[tokio::test]

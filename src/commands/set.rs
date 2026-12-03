@@ -101,7 +101,7 @@ pub(crate) fn stores_securely(
 }
 
 /// Return whether a loaded secret came from the table this command will update.
-pub(crate) fn secret_belongs_to_target(
+fn secret_belongs_to_target(
     secret: &config::SecretConfig,
     target_path: &Path,
     write_profile: &str,

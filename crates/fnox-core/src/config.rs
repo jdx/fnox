@@ -1098,6 +1098,20 @@ impl Config {
         Self::load_smart_with_local_sync(path, true)
     }
 
+    /// As [`Self::load_smart`], discovering profile files for `profiles`
+    /// instead of the profiles the process started with, for callers that
+    /// switch profiles while running.
+    pub fn load_smart_for_profiles<P: AsRef<Path>>(path: P, profiles: &[String]) -> Result<Self> {
+        if uses_config_discovery(path.as_ref()) {
+            let current_dir = env::current_dir().map_err(|e| {
+                FnoxError::Config(format!("Failed to get current directory: {}", e))
+            })?;
+            Self::load_discovered_for_profiles(&current_dir, profiles, true)
+        } else {
+            Self::load_smart(path)
+        }
+    }
+
     /// Load configuration without cached sync entries from local override files.
     pub fn load_smart_without_local_sync<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::load_smart_with_local_sync(path, false)
@@ -1421,8 +1435,19 @@ impl Config {
     /// Load the configuration found from `current_dir` upwards, as `fnox` would
     /// see it when run there.
     pub fn load_discovered_from(current_dir: &Path, include_local_sync: bool) -> Result<Self> {
-        let requested_profiles = Self::get_profiles(&[]);
-        let mut profiles = requested_profiles.clone();
+        Self::load_discovered_for_profiles(
+            current_dir,
+            &Self::get_profiles(&[]),
+            include_local_sync,
+        )
+    }
+
+    fn load_discovered_for_profiles(
+        current_dir: &Path,
+        requested_profiles: &[String],
+        include_local_sync: bool,
+    ) -> Result<Self> {
+        let mut profiles = requested_profiles.to_vec();
         let (mut config, mut found) =
             Self::load_recursive(current_dir, false, &profiles, include_local_sync)?;
 
@@ -1451,7 +1476,7 @@ impl Config {
         // Discovery must be permissive long enough to look for an inherited
         // profile file. Once the fixed point is reached, reject inherited
         // profiles that were neither declared nor discovered.
-        config.resolve_profiles(&requested_profiles)?;
+        config.resolve_profiles(requested_profiles)?;
 
         // Find the nearest directory to cwd that contains a config file.
         // This is the project root used for scoping the lease ledger.

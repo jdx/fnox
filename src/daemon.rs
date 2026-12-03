@@ -723,6 +723,31 @@ pub async fn refresh_with_context(
     Ok(())
 }
 
+/// Evict `keys` from every running daemon, if `ctx` uses one. Daemons are
+/// picked by profile and other settings, so after a value changes, others than
+/// the one `ctx` resolves through may hold the old one.
+pub async fn evict_everywhere(
+    ctx: &ResolveContext,
+    config: &Config,
+    keys: &[String],
+) -> Result<()> {
+    if keys.is_empty() || !should_use_daemon(ctx, config) {
+        return Ok(());
+    }
+    let mut paths = daemon_socket_paths()?;
+    let own = socket_path_for_context(ctx, uses_user_socket(config));
+    if !paths.contains(&own) {
+        paths.push(own);
+    }
+    let mut result = Ok(());
+    for path in paths {
+        // Clear the rest even if one daemon fails
+        let cleared = clear_socket(path, keys, true, true).await.map(|_| ());
+        result = result.and(cleared);
+    }
+    result
+}
+
 /// Returns whether a daemon was listening on `path`. With `clear_all_fallback`,
 /// a daemon that doesn't accept a keyed clear has its whole cache cleared.
 async fn clear_socket(

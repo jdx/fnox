@@ -1,9 +1,9 @@
 //! Saving a value entered in the dashboard, through the `fnox set` write path
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::commands::set::{SetCommand, local_target_path, secret_belongs_to_target};
-use crate::config::{self, Config, ProviderConfig};
+use crate::commands::set::{SetCommand, local_target_path};
+use crate::config::{self, Config, ProviderConfig, SecretConfig};
 use crate::daemon::ResolveContext;
 use crate::error::{FnoxError, Result};
 use crate::secret_resolver::apply_post_processing;
@@ -48,7 +48,7 @@ impl SaveRequest {
 
         // Load from disk, not the dashboard's copy, so changes made since it
         // started (such as with `fnox set` elsewhere) are not undone
-        let config = Config::load_smart(&context.config)?;
+        let config = Config::load_smart_for_profiles(&context.config, &profile_stack)?;
         let write_profile =
             Config::resolve_write_profile(&profile_stack, write_profile.as_deref())?;
         config.validate_profiles(&profile_stack, Some(&write_profile))?;
@@ -61,16 +61,26 @@ impl SaveRequest {
             walk_up,
         )?;
         let existing = config.get_secret(write_stack, &key)?;
-        // `fnox set` would pick a file that an existing definition overrides,
-        // such as `fnox.toml` under `fnox.local.toml`. Update that definition
-        // instead, so the edit takes effect and keeps its settings.
-        if context.config == Path::new(config::DEFAULT_CONFIG_FILENAME)
-            && let Some(secret) = existing
+        // `fnox set` may pick a file that an existing definition overrides,
+        // such as `fnox.toml` under `fnox.local.toml`. Write to that file
+        // instead, so the edit takes effect.
+        if let Some(secret) = existing
             && let Some(source) = &secret.source_path
-            && secret_belongs_to_target(secret, source, &write_profile)
-            && overrides(source, &target, &profile_stack)
+            && in_write_layer(&config, &write_profile, &key)
         {
-            target = source.clone();
+            let redirect = context.config == Path::new(config::DEFAULT_CONFIG_FILENAME)
+                && overrides(source, &target, &profile_stack);
+            if (redirect || same_file(source, &target))
+                && !can_update(source, secret, &write_profile, &key)?
+            {
+                return Err(FnoxError::Config(format!(
+                    "{key} is defined under [profiles.{write_profile}] in {}, a table fnox set cannot write. Change it with fnox edit.",
+                    source.display()
+                )));
+            }
+            if redirect {
+                target = source.clone();
+            }
         }
 
         // Refuse a value the secret's `json_path` or `line` can't be read from
@@ -84,24 +94,27 @@ impl SaveRequest {
             .await?;
 
         // The value is on disk from here on, so later failures are warnings
-        let config = Config::load_smart(&context.config).map_err(|e| {
-            FnoxError::Config(format!(
-                "Wrote {}, but failed to reload the config: {e}",
-                target.display()
-            ))
-        })?;
+        let config =
+            Config::load_smart_for_profiles(&context.config, &profile_stack).map_err(|e| {
+                FnoxError::Config(format!(
+                    "Wrote {}, but failed to reload the config: {e}",
+                    target.display()
+                ))
+            })?;
         let mut warning =
-            crate::daemon::refresh_with_context(&context, &config, std::slice::from_ref(&key))
+            crate::daemon::evict_everywhere(&context, &config, std::slice::from_ref(&key))
                 .await
                 .err()
                 .map(|e| format!("Saved {key}, but the daemon may serve the old value: {e}"));
 
         let effective = config.get_secrets(&profile_stack)?.shift_remove(&key);
         let in_use = effective.as_ref().filter(|secret| {
-            secret.source_path.as_ref().is_some_and(|source| {
-                same_file(source, &target)
-                    && secret_belongs_to_target(secret, source, &write_profile)
-            })
+            secret
+                .source_path
+                .as_ref()
+                .is_some_and(|source| same_file(source, &target))
+                && secret.value() == stored.secret.value()
+                && secret.provider() == stored.secret.provider()
         });
         let value = match in_use {
             Some(secret) => Some(apply_post_processing(value, secret)?),
@@ -157,6 +170,35 @@ pub(super) fn describe(error: &FnoxError) -> String {
     }
 }
 
+/// Whether the entry `write_profile` reads for `key` is that profile's own,
+/// rather than one it inherits from top-level `[secrets]` or another profile.
+/// Writing the profile's table in a lower file would not override its own.
+fn in_write_layer(config: &Config, write_profile: &str, key: &str) -> bool {
+    write_profile == "default"
+        || config
+            .profiles
+            .get(write_profile)
+            .is_some_and(|profile| profile.secrets.contains_key(key))
+}
+
+/// Whether writing `key` for `write_profile` into `source` replaces `secret`.
+/// A profile file is written through its top-level `[secrets]`, which holds
+/// only that file's own profile.
+fn can_update(
+    source: &Path,
+    secret: &SecretConfig,
+    write_profile: &str,
+    key: &str,
+) -> Result<bool> {
+    if !secret.source_is_profile || !config::is_profile_file(source) {
+        return Ok(true);
+    }
+    Ok(
+        config::profile_name_from_file(source).as_deref() == Some(write_profile)
+            && Config::target_has_secret(key, write_profile, source)?,
+    )
+}
+
 /// Whether `source` and `target` are config files of one directory and `source`
 /// takes precedence
 fn overrides(source: &Path, target: &Path, profiles: &[String]) -> bool {
@@ -171,7 +213,7 @@ fn overrides(source: &Path, target: &Path, profiles: &[String]) -> bool {
     matches!((rank(source), rank(target)), (Some(s), Some(t)) if s > t)
 }
 
-fn same_file(a: &Path, b: &PathBuf) -> bool {
+fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || std::fs::canonicalize(a)
             .ok()
@@ -203,6 +245,22 @@ mod tests {
             &dir.join("fnox.staging.toml"),
             &profiles
         ));
+    }
+
+    #[test]
+    fn a_profile_files_table_for_another_profile_cannot_be_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.prod.toml");
+        std::fs::write(
+            &path,
+            "[secrets]\nKEY = { default = \"prod\" }\n\n[profiles.staging.secrets]\nKEY = { default = \"staging\" }\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        let entry = |profile: &str| &config.profiles[profile].secrets["KEY"];
+
+        assert!(can_update(&path, entry("prod"), "prod", "KEY").unwrap());
+        assert!(!can_update(&path, entry("staging"), "staging", "KEY").unwrap());
     }
 
     #[test]
