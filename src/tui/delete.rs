@@ -57,8 +57,19 @@ impl DeleteRequest {
             Config::resolve_write_profile(&self.profile_stack, self.write_profile.as_deref())?;
         config.validate_profiles(&self.profile_stack, Some(&write_profile))?;
 
+        // A `--write-profile` outside the viewed profiles may have files of its
+        // own, so look for its entry with those loaded too
+        let mut write_view = self.profile_stack.clone();
+        let wider;
+        let write_config = if write_view.contains(&write_profile) {
+            config
+        } else {
+            write_view.push(write_profile.clone());
+            wider = Config::load_smart_for_profiles(&self.context.config, &write_view)?;
+            &wider
+        };
         // Inherited profiles load files of their own, which can hold the entry
-        let loaded_profiles = config.resolve_profiles(&self.profile_stack)?;
+        let loaded_profiles = write_config.resolve_profiles(&write_view)?;
         let mut target = local_target_path(
             &self.context.config,
             &self.profile_stack,
@@ -69,9 +80,10 @@ impl DeleteRequest {
         // directory than the one `fnox remove` picks, such as `fnox.local.toml`.
         // Delete the entry that is in use.
         if self.context.config == Path::new(config::DEFAULT_CONFIG_FILENAME)
-            && let Some(secret) = config.get_secret(std::slice::from_ref(&write_profile), key)?
+            && let Some(secret) =
+                write_config.get_secret(std::slice::from_ref(&write_profile), key)?
             && let Some(source) = &secret.source_path
-            && in_write_layer(config, &write_profile, key)
+            && in_write_layer(write_config, &write_profile, key)
             && ranks(source, &target, &loaded_profiles).0.is_some()
         {
             target = source.clone();
@@ -82,10 +94,12 @@ impl DeleteRequest {
                 // The target's entry may be hidden, such as by an import of a
                 // file that overrides it. Deleting it would remove a fallback
                 // and leave the entry in use.
-                if let Some((source, profile)) = self.overriding(config, &write_profile, &target)? {
+                if let Some((source, profile)) =
+                    overriding(write_config, &write_profile, key, &target)?
+                {
                     return Err(FnoxError::Config(format!(
                         "{key} is inherited. {} It is defined in {} (profile {profile}), which overrides the entry in {}.",
-                        how_to_delete(key, &source, &profile),
+                        how_to_delete(key, source, profile),
                         source.display(),
                         target.display(),
                     )));
@@ -115,31 +129,6 @@ impl DeleteRequest {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// Where `write_profile` reads its own entry for the key, if that is not
-    /// `target`, which has an entry too
-    fn overriding(
-        &self,
-        config: &Config,
-        write_profile: &str,
-        target: &Path,
-    ) -> Result<Option<(PathBuf, String)>> {
-        let mut config = config.clone();
-        // A `--write-profile` outside the active ones may have a file of its own
-        if !self.profile_stack.iter().any(|p| p == write_profile) {
-            let mut profiles = self.profile_stack.clone();
-            profiles.push(write_profile.to_string());
-            config = Config::load_smart_for_profiles(&self.context.config, &profiles)?;
-        }
-        if !in_write_layer(&config, write_profile, &self.key) {
-            return Ok(None);
-        }
-        let secret = config.get_secret(&[write_profile.to_string()], &self.key)?;
-        Ok(secret
-            .and_then(origin)
-            .filter(|(source, _)| !same_file(source, target))
-            .map(|(source, profile)| (source.to_path_buf(), profile.to_string())))
     }
 
     /// Delete the `confirmed` entry as `fnox remove KEY` would, then load the
@@ -211,6 +200,23 @@ impl DeleteRequest {
             warning,
         })
     }
+}
+
+/// Where `write_profile` reads its own entry for `key`, if that is not
+/// `target`, which has an entry too
+fn overriding<'a>(
+    config: &'a Config,
+    write_profile: &str,
+    key: &str,
+    target: &Path,
+) -> Result<Option<(&'a Path, &'a str)>> {
+    if !in_write_layer(config, write_profile, key) {
+        return Ok(None);
+    }
+    let secret = config.get_secret(&[write_profile.to_string()], key)?;
+    Ok(secret
+        .and_then(origin)
+        .filter(|(source, _)| !same_file(source, target)))
 }
 
 /// The file and profile that define a loaded secret

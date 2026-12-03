@@ -60,6 +60,10 @@ inherits = ["base"]
 
 [secrets]
 SHADOWED = { default = "hidden" }
+BOTH = { default = "base" }
+
+[profiles.other.secrets]
+BOTH = { default = "fallback" }
 "#,
     );
     write(
@@ -77,6 +81,7 @@ PERSONAL = { default = "personal" }
         "fnox.other.toml",
         r#"[secrets]
 OWN = { default = "own" }
+BOTH = { default = "own file" }
 "#,
     );
     write(
@@ -105,10 +110,10 @@ NESTED = { default = "nested" }
         no_daemon: true,
     };
     let config = Config::load_smart_for_profiles("fnox.toml", &profiles).unwrap();
-    let mut app = App::new(config, profiles.clone(), context).unwrap();
+    let mut app = App::new(config, profiles.clone(), context.clone()).unwrap();
     app.initial_loading = false;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    app.set_event_tx(tx);
+    app.set_event_tx(tx.clone());
     let reads = |profile: &str, key: &str| {
         let profiles = vec![profile.to_string()];
         let config = Config::load_smart_for_profiles("fnox.toml", &profiles).unwrap();
@@ -157,4 +162,18 @@ NESTED = { default = "nested" }
     delete(&mut app, &mut rx, "NESTED").await;
     assert_eq!(app.error_message, None);
     assert!(!reads("child", "NESTED"));
+
+    // `--write-profile` outside the viewed profiles deletes the entry in use for
+    // it, which its own file holds
+    let config = Config::load_smart_for_profiles("fnox.toml", &profiles).unwrap();
+    let mut app = App::new(config, profiles.clone(), context)
+        .unwrap()
+        .with_write_options(Some("other".to_string()), false);
+    app.initial_loading = false;
+    app.set_event_tx(tx);
+    delete(&mut app, &mut rx, "BOTH").await;
+    let other = std::fs::read_to_string("fnox.other.toml").unwrap();
+    assert!(!other.contains("BOTH"), "{other}");
+    let main = std::fs::read_to_string("fnox.toml").unwrap();
+    assert!(main.contains("fallback"), "{main}");
 }
