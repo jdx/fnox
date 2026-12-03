@@ -537,6 +537,10 @@ impl SetCommand {
             )));
         }
 
+        // Set once a remote provider holds the new value, which a later failure
+        // cannot undo
+        let mut stored_in: Option<String> = None;
+
         // Handle provider-specific behavior (before we get mutable borrow)
         let (encrypted_value, remote_key_name) = if let Some(ref value) = secret_value {
             if let Some(ref provider_name) = provider_name_to_use {
@@ -627,6 +631,7 @@ impl SetCommand {
                             let stored_key = provider
                                 .put_secret_with_options(key_name, value, options)
                                 .await?;
+                            stored_in = Some(provider_name.clone());
 
                             // Store just the key name (without prefix) in config
                             (None, Some(stored_key))
@@ -742,23 +747,34 @@ impl SetCommand {
         // Configs selected explicitly may live under `.config/`. Create the
         // target's parent before writing, including for project configs.
         if !self.dry_run {
-            if let Some(parent) = target_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    FnoxError::Config(format!(
-                        "Failed to create config directory '{}': {}",
-                        parent.display(),
-                        e
-                    ))
-                })?;
-            }
-            config.save_secret_to_source(
-                self.key(),
-                &secret_config,
-                &write_profile,
-                target_path,
-            )?;
+            let save = || -> Result<()> {
+                if let Some(parent) = target_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        FnoxError::Config(format!(
+                            "Failed to create config directory '{}': {}",
+                            parent.display(),
+                            e
+                        ))
+                    })?;
+                }
+                config.save_secret_to_source(
+                    self.key(),
+                    &secret_config,
+                    &write_profile,
+                    target_path,
+                )?;
+                Ok(())
+            };
+            save().map_err(|e| match stored_in {
+                Some(provider) => FnoxError::RemoteWriteNotRecorded {
+                    key: self.key().to_string(),
+                    provider,
+                    source: Box::new(e),
+                },
+                None => e,
+            })?;
         }
 
         Ok(Stored {

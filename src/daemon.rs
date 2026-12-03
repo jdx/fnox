@@ -723,13 +723,15 @@ pub async fn refresh_with_context(
     Ok(())
 }
 
-/// Clear the cache of every running daemon, if `ctx` uses one. Daemons are
+/// Clear the cache of every running daemon, if `config` enables the daemon.
+/// `--no-daemon` on `ctx` does not skip this, since other invocations still
+/// read through the daemons. Daemons are
 /// picked by profile and other settings, so after a value changes, others than
 /// the one `ctx` resolves through may hold the old one. Everything is cleared,
 /// not only the changed key: cached secrets may be built from it, through a
 /// `default` reference or a provider's credentials.
 pub async fn clear_everywhere(ctx: &ResolveContext, config: &Config) -> Result<()> {
-    if !should_use_daemon(ctx, config) {
+    if !config_enables_daemon(config) {
         return Ok(());
     }
     let mut paths = daemon_socket_paths()?;
