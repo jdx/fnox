@@ -674,7 +674,11 @@ impl SetCommand {
 
         // An entry from another config keeps its file there; this one gets the
         // value inline instead, so the two never share a file
-        if existing_secret.is_none() && secret_config.source.is_some() {
+        let from_target = metadata_only
+            && target_secret
+                .as_ref()
+                .is_some_and(|secret| secret.source_path.as_deref() == Some(target_path));
+        if existing_secret.is_none() && !from_target && secret_config.source.is_some() {
             secret_config.set_source(None);
         }
 

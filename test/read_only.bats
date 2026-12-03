@@ -284,6 +284,30 @@ EOF2
 	refute_output --partial 'provider'
 }
 
+@test "a --global metadata update keeps the global entry's source file" {
+	mkdir global
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+		echo '[secrets]'
+	} >global/config.toml
+	export FNOX_CONFIG_DIR="$PWD/global"
+	"$FNOX_BIN" set --global TOKEN global-value --provider age --source token.age
+	echo 'TOKEN = { default = "project" }' >>fnox.toml
+	cp global/token.age token.orig
+
+	run sh -c '"$FNOX_BIN" set --global TOKEN --description updated </dev/null'
+	assert_success
+	run grep TOKEN global/config.toml
+	assert_output --partial 'source = "token.age"'
+	assert_output --partial 'updated'
+	refute_output --partial 'value ='
+	run cmp global/token.age token.orig
+	assert_success
+}
+
 @test "--global writes respect read_only inherited within the global config" {
 	mkdir global
 	cat >global/config.toml <<'EOF2'
