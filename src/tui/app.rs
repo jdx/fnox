@@ -113,8 +113,8 @@ pub struct App {
     /// `--walk-up`
     walk_up: bool,
 
-    /// Keys saved while the config could not be reloaded, so resolving with
-    /// the old config would show their old values
+    /// Keys whose values may be out of date after a save whose config could not
+    /// be reloaded, so resolving with the old config must not show them
     stale_keys: HashSet<String>,
 
     /// The save in progress, if any; only one runs at a time
@@ -928,10 +928,13 @@ impl App {
         };
 
         let Some(config) = saved.config.take() else {
-            // Whatever is shown for the key is out of date, and so is anything
-            // a resolution with the old config still reports
-            self.resolved_values.insert(pending.key.clone(), None);
+            // The key's value is out of date, and so may be any built from it,
+            // including what a resolution with the old config still reports
+            self.stale_keys.extend(self.secrets.keys().cloned());
             self.stale_keys.insert(pending.key);
+            for key in &self.stale_keys {
+                self.resolved_values.insert(key.clone(), None);
+            }
             self.error_message = saved.warning;
             return;
         };
@@ -951,12 +954,6 @@ impl App {
         };
 
         let selected = self.selected_secret().cloned();
-        // Other secrets, or the providers they are read through, may have
-        // changed on disk since they were resolved
-        let others_changed = Self::definitions(&self.secrets, &pending.key)
-            != Self::definitions(&secrets, &pending.key)
-            || Self::provider_settings(&self.config, &self.profile_stack)
-                != Self::provider_settings(&config, &self.profile_stack);
         self.stale_keys.clear();
         self.add_profile_choices(&config);
         self.config = config;
@@ -979,47 +976,14 @@ impl App {
         let last = filtered.len().saturating_sub(1);
         self.secret_index = index.unwrap_or_else(|| self.secret_index.min(last));
 
-        if self.initial_loading || others_changed {
-            // A running resolution uses the old config, and cached values may
-            // belong to old definitions
-            self.refresh();
-        } else if let Some(value) = saved.value {
-            self.resolved_values
-                .insert(pending.key.clone(), Some(value));
-        }
+        // Other values may be built from the saved one, or have changed on
+        // disk, so resolve everything again
+        self.refresh();
 
         match saved.warning {
             Some(warning) => self.error_message = Some(warning),
             None => self.status_message = Some(saved.summary),
         }
-    }
-
-    /// The settings of every secret but `except`, for spotting changes
-    fn definitions(
-        secrets: &IndexMap<String, SecretConfig>,
-        except: &str,
-    ) -> std::collections::BTreeMap<String, String> {
-        secrets
-            .iter()
-            .filter(|(key, _)| *key != except)
-            .map(|(key, secret)| (key.clone(), format!("{:?}", secret.to_inline_table())))
-            .collect()
-    }
-
-    /// The providers of `profiles` and which one is the default, for
-    /// spotting changes
-    fn provider_settings(
-        config: &Config,
-        profiles: &[String],
-    ) -> Option<(Option<String>, std::collections::BTreeMap<String, String>)> {
-        let default = config.get_default_provider(profiles).ok()?;
-        let providers = config
-            .get_providers(profiles)
-            .ok()?
-            .iter()
-            .map(|(name, provider)| Some((name.clone(), serde_json::to_string(provider).ok()?)))
-            .collect::<Option<_>>()?;
-        Some((default, providers))
     }
 
     /// Handle keys in profile picker popup
@@ -1164,6 +1128,13 @@ mod tests {
         app.handle_message(message);
     }
 
+    /// Handle the resolution a save starts
+    async fn finish_loading(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
+        while app.initial_loading {
+            finish_save(app, rx).await;
+        }
+    }
+
     fn set_new(app: &mut App, key: &str, value: &str) {
         press(app, KeyCode::Char('s'));
         type_text(app, key);
@@ -1207,7 +1178,6 @@ recipients = ["{AGE_RECIPIENT}"]
 
         assert_eq!(app.error_message, None);
         assert_eq!(app.selected_secret().unwrap(), "API_TOKEN");
-        assert_eq!(app.resolved_values["API_TOKEN"].as_deref(), Some("hunter2"));
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("# keep this comment"));
         assert!(!content.contains("hunter2"));
@@ -1233,9 +1203,13 @@ DB = { provider = "store", value = "prod/db", description = "database", sensitiv
             dir.path().join("store.lua"),
             format!(
                 r#"return {{
-  get = function(ctx, ref) return "old" end,
+  get = function(ctx, ref)
+    local file = io.open([[{0}]])
+    if not file then return "old" end
+    return (file:read("a"):gsub("^[^=]*=", ""))
+  end,
   put = function(ctx, key, value)
-    local file = assert(io.open([[{}]], "w"))
+    local file = assert(io.open([[{0}]], "w"))
     file:write(key, "=", value)
     file:close()
     return key
@@ -1249,6 +1223,7 @@ DB = { provider = "store", value = "prod/db", description = "database", sensitiv
 
         edit_first(&mut app, "old", "er");
         finish_save(&mut app, &mut rx).await;
+        finish_loading(&mut app, &mut rx).await;
 
         assert_eq!(app.error_message, None);
         assert_eq!(std::fs::read_to_string(&stored).unwrap(), "prod/db=older");
@@ -1396,9 +1371,7 @@ OTHER = { default = "before" }
 
         set_new(&mut app, "NEW", "value");
         finish_save(&mut app, &mut rx).await;
-        while app.initial_loading {
-            finish_save(&mut app, &mut rx).await;
-        }
+        finish_loading(&mut app, &mut rx).await;
 
         assert_eq!(app.resolved_values["OTHER"].as_deref(), Some("after"));
     }
@@ -1451,6 +1424,28 @@ OTHER = { default = "before" }
         let error = app.error_message.clone().unwrap();
         assert!(error.contains("profile prod"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn values_built_from_the_saved_one_are_resolved_again() {
+        let (_dir, path) = write_config(
+            r#"root = true
+
+[providers.one]
+type = "plain"
+
+[secrets]
+HOST = { provider = "one", value = "old" }
+URL = { default = "https://${HOST}" }
+"#,
+        );
+        let (mut app, mut rx) = app(&path, "default");
+
+        edit_first(&mut app, "old", "er");
+        finish_save(&mut app, &mut rx).await;
+        finish_loading(&mut app, &mut rx).await;
+
+        assert_eq!(app.resolved_values["URL"].as_deref(), Some("https://older"));
     }
 
     #[tokio::test]

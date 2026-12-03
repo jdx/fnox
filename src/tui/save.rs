@@ -25,9 +25,6 @@ pub(super) struct SaveRequest {
 pub struct Saved {
     /// The config as loaded from disk after the write, unless that failed
     pub config: Option<Config>,
-    /// The value the active profiles now read for the key, if they read the
-    /// one just written
-    pub value: Option<String>,
     /// What to tell the user
     pub summary: String,
     /// Set when the value was written but something still needs attention
@@ -111,14 +108,12 @@ impl SaveRequest {
 
         // The value is stored from here on, so later failures are warnings: an
         // error would invite saving it again
-        let evicted =
-            crate::daemon::evict_everywhere(&context, &before, std::slice::from_ref(&key))
-                .await
-                .err()
-                .map(|e| format!("Saved {key}, but a daemon may serve the old value: {e}"));
+        let cleared = crate::daemon::clear_everywhere(&context, &before)
+            .await
+            .err()
+            .map(|e| format!("Saved {key}, but a daemon may serve the old value: {e}"));
         let written = Written {
             key,
-            value,
             profile_stack,
             write_profile,
             target,
@@ -126,7 +121,6 @@ impl SaveRequest {
         };
         let mut saved = written.read_back(&context).unwrap_or_else(|e| Saved {
             config: None,
-            value: None,
             summary: String::new(),
             warning: Some(format!(
                 "Saved {} to {}, but failed to reload the config: {}",
@@ -135,7 +129,7 @@ impl SaveRequest {
                 describe(&e)
             )),
         });
-        let warnings: Vec<String> = evicted.into_iter().chain(saved.warning.take()).collect();
+        let warnings: Vec<String> = cleared.into_iter().chain(saved.warning.take()).collect();
         saved.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         Ok(saved)
     }
@@ -144,7 +138,6 @@ impl SaveRequest {
 /// What [`SaveRequest::run`] wrote
 struct Written {
     key: String,
-    value: String,
     profile_stack: Vec<String>,
     write_profile: String,
     target: PathBuf,
@@ -156,7 +149,6 @@ impl Written {
     fn read_back(&self, context: &ResolveContext) -> Result<Saved> {
         let Self {
             key,
-            value,
             profile_stack,
             write_profile,
             target,
@@ -173,23 +165,19 @@ impl Written {
                 && secret.value() == written.value()
                 && secret.provider() == written.provider()
         });
-        let mut warning = None;
-        let value = match in_use {
-            Some(secret) => Some(apply_post_processing(value.clone(), secret)?),
-            None => {
-                let reader = match effective.and_then(|secret| secret.source_path) {
-                    Some(source) => {
-                        format!("read {key} from another entry in {}", source.display())
-                    }
-                    None => format!("do not read {key} from it"),
-                };
-                warning = Some(format!(
-                    "Saved {key} to {} (profile {write_profile}), but the active profiles {reader}",
-                    target.display()
-                ));
-                None
-            }
-        };
+        let warning = in_use.is_none().then(|| {
+            let reader = match effective
+                .as_ref()
+                .and_then(|secret| secret.source_path.as_ref())
+            {
+                Some(source) => format!("read {key} from another entry in {}", source.display()),
+                None => format!("do not read {key} from it"),
+            };
+            format!(
+                "Saved {key} to {} (profile {write_profile}), but the active profiles {reader}",
+                target.display()
+            )
+        });
 
         let plain_text = match written.provider() {
             Some(name) => matches!(
@@ -210,7 +198,6 @@ impl Written {
 
         Ok(Saved {
             config: Some(config),
-            value,
             summary,
             warning,
         })
