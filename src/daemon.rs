@@ -723,6 +723,45 @@ pub async fn refresh_with_context(
     Ok(())
 }
 
+/// Clear the cache of every running daemon, if `config` enables the daemon.
+/// `--no-daemon` on `ctx` does not skip this, since other invocations still
+/// read through the daemons. Daemons are
+/// picked by profile and other settings, so after a value changes, others than
+/// the one `ctx` resolves through may hold the old one. Everything is cleared,
+/// not only the changed key: cached secrets may be built from it, through a
+/// `default` reference or a provider's credentials.
+pub async fn clear_everywhere(ctx: &ResolveContext, config: &Config) -> Result<()> {
+    if !config_enables_daemon(config) {
+        return Ok(());
+    }
+    let mut paths = daemon_socket_paths()?;
+    let own = socket_path_for_context(ctx, uses_user_socket(config));
+    if !paths.contains(&own) {
+        paths.push(own);
+    }
+    let mut result = Ok(());
+    for path in paths {
+        // Clear the rest even if one daemon fails
+        let cleared = clear_socket_within(CLEAR_TIMEOUT, path).await;
+        result = result.and(cleared);
+    }
+    result
+}
+
+/// How long [`clear_everywhere`] waits for each daemon. A hung one, or one busy
+/// with a slow resolution, must not leave the caller waiting.
+const CLEAR_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn clear_socket_within(limit: Duration, path: PathBuf) -> Result<()> {
+    let name = path.display().to_string();
+    match tokio::time::timeout(limit, clear_socket(path, &[], true, false)).await {
+        Ok(cleared) => cleared.map(|_| ()),
+        Err(_) => Err(FnoxError::Config(format!(
+            "The daemon at {name} did not answer in time"
+        ))),
+    }
+}
+
 /// Returns whether a daemon was listening on `path`. With `clear_all_fallback`,
 /// a daemon that doesn't accept a keyed clear has its whole cache cleared.
 async fn clear_socket(
@@ -2553,6 +2592,21 @@ pub fn parse_duration(value: &str) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clearing_gives_up_on_a_daemon_that_never_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hung.sock");
+        // Connections queue on the listener and are never answered
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+
+        let error = super::clear_socket_within(std::time::Duration::from_millis(100), path)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("did not answer"), "{error}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn reject_symlink_refuses_links_but_not_directories() {

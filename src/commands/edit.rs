@@ -1,3 +1,4 @@
+use fnox_core::config::SourceBackup;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -281,24 +282,17 @@ impl EditCommand {
             match secret.write_source_file(key, &cli.config) {
                 Ok(Some(backup)) => backups.push(backup),
                 Ok(None) => {}
-                Err(e) => {
-                    backups
-                        .into_iter()
-                        .rev()
-                        .for_each(fnox_core::config::SourceBackup::restore);
-                    return Err(e);
-                }
+                Err(e) => return Err(SourceBackup::restore_all(backups, e)),
             }
         }
         fs::write(&cli.config, output).map_err(|source| {
-            backups
-                .into_iter()
-                .rev()
-                .for_each(fnox_core::config::SourceBackup::restore);
-            FnoxError::ConfigWriteFailed {
-                path: cli.config.clone(),
-                source,
-            }
+            SourceBackup::restore_all(
+                backups,
+                FnoxError::ConfigWriteFailed {
+                    path: cli.config.clone(),
+                    source,
+                },
+            )
         })?;
 
         let check = console::style("✓").green();

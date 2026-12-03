@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::tui::app::{App, EditState, Focus, Popup, SetField, SetState};
@@ -275,6 +275,15 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     // Build status text with optional status message
     let mut status_parts = Vec::new();
 
+    if let Some(key) = app.saving_key() {
+        status_parts.push(Span::styled(
+            format!("Saving {}... │ ", key),
+            Style::default()
+                .fg(Colors::yellow())
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
     if let Some(ref msg) = app.status_message {
         status_parts.push(Span::styled(
             format!("{} │ ", msg),
@@ -331,9 +340,10 @@ fn render_keybindings(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn render_error_popup(frame: &mut Frame, error: &str) {
-    let area = centered_rect(60, 20, frame.area());
+    let area = centered_rect(60, 40, frame.area());
 
     let error_block = Paragraph::new(error)
+        .wrap(Wrap { trim: false })
         .style(Style::default().fg(Colors::red()))
         .block(
             Block::default()

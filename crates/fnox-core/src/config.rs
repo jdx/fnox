@@ -1155,6 +1155,20 @@ impl Config {
         Self::load_smart_with_local_sync(path, true)
     }
 
+    /// As [`Self::load_smart`], discovering profile files for `profiles`
+    /// instead of the profiles the process started with, for callers that
+    /// switch profiles while running.
+    pub fn load_smart_for_profiles<P: AsRef<Path>>(path: P, profiles: &[String]) -> Result<Self> {
+        if uses_config_discovery(path.as_ref()) {
+            let current_dir = env::current_dir().map_err(|e| {
+                FnoxError::Config(format!("Failed to get current directory: {}", e))
+            })?;
+            Self::load_discovered_for_profiles(&current_dir, profiles, true)
+        } else {
+            Self::load_smart(path)
+        }
+    }
+
     /// Load configuration without cached sync entries from local override files.
     pub fn load_smart_without_local_sync<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::load_smart_with_local_sync(path, false)
@@ -1482,8 +1496,19 @@ impl Config {
     /// Load the configuration found from `current_dir` upwards, as `fnox` would
     /// see it when run there.
     pub fn load_discovered_from(current_dir: &Path, include_local_sync: bool) -> Result<Self> {
-        let requested_profiles = Self::get_profiles(&[]);
-        let mut profiles = requested_profiles.clone();
+        Self::load_discovered_for_profiles(
+            current_dir,
+            &Self::get_profiles(&[]),
+            include_local_sync,
+        )
+    }
+
+    fn load_discovered_for_profiles(
+        current_dir: &Path,
+        requested_profiles: &[String],
+        include_local_sync: bool,
+    ) -> Result<Self> {
+        let mut profiles = requested_profiles.to_vec();
         let (mut config, mut found) =
             Self::load_recursive(current_dir, false, &profiles, include_local_sync)?;
 
@@ -1512,7 +1537,7 @@ impl Config {
         // Discovery must be permissive long enough to look for an inherited
         // profile file. Once the fixed point is reached, reject inherited
         // profiles that were neither declared nor discovered.
-        config.resolve_profiles(&requested_profiles)?;
+        config.resolve_profiles(requested_profiles)?;
 
         // Find the nearest directory to cwd that contains a config file.
         // This is the project root used for scoping the lease ledger.
@@ -2132,13 +2157,13 @@ impl Config {
 
         // Write back (preserves all comments and formatting)
         fs::write(&target_file, doc.to_string()).map_err(|source| {
-            if let Some(backup) = backup {
-                backup.restore();
-            }
-            FnoxError::ConfigWriteFailed {
-                path: target_file,
-                source,
-            }
+            SourceBackup::restore_all(
+                backup,
+                FnoxError::ConfigWriteFailed {
+                    path: target_file,
+                    source,
+                },
+            )
         })?;
 
         Ok(())
@@ -2396,20 +2421,19 @@ impl Config {
             match config.write_source_file(name, target_file) {
                 Ok(Some(backup)) => backups.push(backup),
                 Ok(None) => {}
-                Err(e) => {
-                    backups.into_iter().rev().for_each(SourceBackup::restore);
-                    return Err(e);
-                }
+                Err(e) => return Err(SourceBackup::restore_all(backups, e)),
             }
         }
 
         // Write back (preserves all comments and formatting)
         fs::write(target_file, doc.to_string()).map_err(|source| {
-            backups.into_iter().rev().for_each(SourceBackup::restore);
-            FnoxError::ConfigWriteFailed {
-                path: target_file.to_path_buf(),
-                source,
-            }
+            SourceBackup::restore_all(
+                backups,
+                FnoxError::ConfigWriteFailed {
+                    path: target_file.to_path_buf(),
+                    source,
+                },
+            )
         })?;
 
         Ok(())
@@ -4011,18 +4035,43 @@ pub struct SourceBackup {
 impl SourceBackup {
     /// Put the file back as it was, unless another process has changed it since
     /// this one wrote it (its newer ciphertext must not be lost)
-    pub fn restore(self) {
-        if fs::read_to_string(&self.path).ok().as_deref() != Some(self.written.as_str()) {
-            return;
+    pub fn restore(self) -> Result<()> {
+        let read_failed = |source| FnoxError::ConfigReadFailed {
+            path: self.path.clone(),
+            source,
+        };
+        match fs::read_to_string(&self.path) {
+            Ok(current) if current == self.written => {}
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(read_failed(e)),
         }
-        match self.previous {
-            Some(previous) => {
-                let _ = crate::files::write_file(&self.path, &previous);
-            }
-            None => {
-                let _ = fs::remove_file(&self.path);
-            }
+        match &self.previous {
+            Some(previous) => crate::files::write_file(&self.path, previous).map(|_| ()),
+            None => fs::remove_file(&self.path).map_err(|source| FnoxError::ConfigWriteFailed {
+                path: self.path.clone(),
+                source,
+            }),
         }
+    }
+
+    /// Put every backup back, newest first, after a write failed with `error`.
+    /// Returns `error`, saying so if a file could not be restored.
+    pub fn restore_all(
+        backups: impl IntoIterator<Item = Self, IntoIter: DoubleEndedIterator>,
+        error: FnoxError,
+    ) -> FnoxError {
+        backups.into_iter().rev().fold(error, |error, backup| {
+            let path = backup.path.clone();
+            match backup.restore() {
+                Ok(()) => error,
+                Err(restore) => FnoxError::SourceNotRestored {
+                    path,
+                    source: Box::new(error),
+                    restore: Box::new(restore),
+                },
+            }
+        })
     }
 }
 
@@ -4077,6 +4126,22 @@ fn implicit_table() -> toml_edit::Table {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_source_file_that_cannot_be_restored_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file was can be neither read nor replaced
+        let backup = SourceBackup {
+            path: dir.path().to_path_buf(),
+            previous: Some("old".to_string()),
+            written: "new".to_string(),
+        };
+
+        let error = SourceBackup::restore_all(Some(backup), FnoxError::Config("failed".into()));
+
+        assert!(matches!(error, FnoxError::SourceNotRestored { .. }));
+        assert!(error.to_string().contains("may hold the new value"));
+    }
 
     fn plain_secret() -> SecretConfig {
         let mut secret = SecretConfig::new();

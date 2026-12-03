@@ -298,6 +298,34 @@ pub struct SetCommand {
 }
 
 impl SetCommand {
+    /// `fnox set KEY VALUE` with every flag left off, for callers that already
+    /// hold the value, such as `fnox tui`
+    pub(crate) fn with_value(key: &str, value: String) -> Self {
+        Self {
+            key: Some(key.to_string()),
+            value: Some(value),
+            description: None,
+            url: None,
+            open: false,
+            global: false,
+            key_name: None,
+            dry_run: false,
+            provider: None,
+            base64_encode: false,
+            default: None,
+            file: None,
+            force: false,
+            from_file: None,
+            generate: false,
+            generate_type: GenerateKind::Password,
+            if_missing: None,
+            length: None,
+            show: false,
+            sensitive: None,
+            source: None,
+        }
+    }
+
     /// The secret name; `run_at` checks that it is set before anything reads it
     fn key(&self) -> &str {
         self.key.as_deref().unwrap_or_default()
@@ -549,6 +577,13 @@ impl SetCommand {
             )));
         }
 
+        // Read before anything is written, so that failing to is a clean failure
+        let target_secret = Config::target_secret(target_path, &write_profile, self.key())?;
+
+        // Set once a remote provider holds the new value, which a later failure
+        // cannot undo
+        let mut stored_in: Option<String> = None;
+
         // Handle provider-specific behavior (before we get mutable borrow)
         let (encrypted_value, remote_key_name) = if let Some(ref value) = secret_value {
             if let Some(ref provider_name) = provider_name_to_use {
@@ -639,6 +674,7 @@ impl SetCommand {
                             let stored_key = provider
                                 .put_secret_with_options(key_name, value, options)
                                 .await?;
+                            stored_in = Some(provider_name.clone());
 
                             // Store just the key name (without prefix) in config
                             (None, Some(stored_key))
@@ -660,8 +696,6 @@ impl SetCommand {
         } else {
             (None, None)
         };
-
-        let target_secret = Config::target_secret(target_path, &write_profile, self.key())?;
 
         // Now update the config — use the resolved write_profile, not the
         // full stack, so the secret lands in the correct TOML section.
@@ -774,23 +808,34 @@ impl SetCommand {
         // Configs selected explicitly may live under `.config/`. Create the
         // target's parent before writing, including for project configs.
         if !self.dry_run {
-            if let Some(parent) = target_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    FnoxError::Config(format!(
-                        "Failed to create config directory '{}': {}",
-                        parent.display(),
-                        e
-                    ))
-                })?;
-            }
-            config.save_secret_to_source(
-                self.key(),
-                &secret_config,
-                &write_profile,
-                target_path,
-            )?;
+            let save = || -> Result<()> {
+                if let Some(parent) = target_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        FnoxError::Config(format!(
+                            "Failed to create config directory '{}': {}",
+                            parent.display(),
+                            e
+                        ))
+                    })?;
+                }
+                config.save_secret_to_source(
+                    self.key(),
+                    &secret_config,
+                    &write_profile,
+                    target_path,
+                )?;
+                Ok(())
+            };
+            save().map_err(|e| match stored_in {
+                Some(provider) => FnoxError::RemoteWriteNotRecorded {
+                    key: self.key().to_string(),
+                    provider,
+                    source: Box::new(e),
+                },
+                None => e,
+            })?;
         }
 
         Ok(Stored {

@@ -114,6 +114,28 @@ pub enum FnoxError {
     #[diagnostic(help("{help}"))]
     ConfigNotFound { message: String, help: String },
 
+    /// A remote provider took a new value, but the config pointing to it could
+    /// not be updated
+    #[error("Stored '{key}' in provider '{provider}', but failed to update the config: {source}")]
+    #[diagnostic(code(fnox::config::remote_write_not_recorded))]
+    RemoteWriteNotRecorded {
+        key: String,
+        provider: String,
+        #[source]
+        source: Box<FnoxError>,
+    },
+
+    /// A write failed, and a `source` file it had already replaced could not be
+    /// put back
+    #[error("{source}; {} could not be restored and may hold the new value: {restore}", path.display())]
+    #[diagnostic(code(fnox::config::source_not_restored))]
+    SourceNotRestored {
+        path: std::path::PathBuf,
+        #[source]
+        source: Box<FnoxError>,
+        restore: Box<FnoxError>,
+    },
+
     /// Generic config error for cases not covered by specific variants
     #[error("Configuration error: {0}")]
     #[diagnostic(code(fnox::config::error))]
