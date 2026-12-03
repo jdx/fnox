@@ -34,6 +34,7 @@ pub enum Purpose {
     Mcp,
     Proxy,
     CiRedact,
+    Forward,
 }
 
 impl Purpose {
@@ -49,6 +50,7 @@ impl Purpose {
             Self::Mcp => "mcp",
             Self::Proxy => "proxy",
             Self::CiRedact => "ci-redact",
+            Self::Forward => "forward",
         }
     }
 }

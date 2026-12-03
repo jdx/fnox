@@ -9,6 +9,8 @@ use indexmap::IndexMap;
 use std::process::Stdio;
 
 const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
+    // A forwarded socket would hand the child the real values
+    "FNOX_FORWARD_SOCK",
     "FNOX_AGE_KEY",
     "FNOX_AGE_KEY_FILE",
     "OP_SERVICE_ACCOUNT_TOKEN",

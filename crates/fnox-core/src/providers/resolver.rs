@@ -327,8 +327,26 @@ fn resolve_secret_ref<'a>(
         let secrets = config.get_secrets(profile)?;
 
         if let Some(secret_config) = secrets.get(secret_name) {
+            let forwarded = crate::forward::forwards(config, secret_name, secret_config);
+            if forwarded {
+                let answer = crate::forward::read(&[secret_name.to_string()])
+                    .await
+                    .remove(secret_name)
+                    .expect("every requested name has a result");
+                match answer {
+                    Ok(value) => return Ok(value),
+                    Err(error) if secret_config.default.is_none() => {
+                        return Err(settings_failure(error, provider_name, secret_name));
+                    }
+                    Err(error) => {
+                        tracing::warn!("Using the default of secret '{secret_name}': {error}");
+                    }
+                }
+            }
+
             // Secret found in config - resolve it
-            if let Some(secret_provider_name) = secret_config.provider()
+            if !forwarded
+                && let Some(secret_provider_name) = secret_config.provider()
                 && let Some(provider_value) = secret_config.value()
             {
                 // This secret uses a provider - need to resolve that provider first

@@ -17,6 +17,7 @@ pub(crate) mod credential_command;
 pub mod env;
 pub mod error;
 pub mod files;
+pub mod forward;
 pub mod http;
 pub(crate) mod keyring_store;
 pub mod lease;

@@ -19,7 +19,7 @@ Commands by task:
 - Read and run: [get](/cli/get), [list](/cli/list), [exec](/cli/exec), [env](/cli/env), [export](/cli/export), [check](/cli/check)
 - Store and migrate: [set](/cli/set), [remove](/cli/remove), [rename](/cli/rename), [import](/cli/import), [sync](/cli/sync), [push](/cli/push), [reencrypt](/cli/reencrypt), [edit](/cli/edit), [files](/cli/files)
 - Configure: [init](/cli/init), [provider](/cli/provider), [plugin](/cli/plugin), [profiles](/cli/profiles), [config-files](/cli/config-files)
-- Shell and tools: [activate](/cli/activate), [deactivate](/cli/deactivate), [completion](/cli/completion), [tui](/cli/tui), [mcp](/cli/mcp)
+- Shell and tools: [activate](/cli/activate), [deactivate](/cli/deactivate), [completion](/cli/completion), [tui](/cli/tui), [mcp](/cli/mcp), [forward](/cli/forward)
 - Diagnose: [doctor](/cli/doctor), [scan](/cli/scan)
 - Cache and broker: [daemon](/cli/daemon), [lease](/cli/lease), [proxy](/cli/proxy)
 
@@ -85,6 +85,8 @@ Put fnox options before the `--` that starts a child command, as in `fnox -P pro
 - [`fnox files [SUBCOMMAND]`](/cli/files.md)
 - [`fnox files list`](/cli/files/list.md)
 - [`fnox files write [-n --dry-run] [PATHS]…`](/cli/files/write.md)
+- [`fnox forward <SUBCOMMAND>`](/cli/forward.md)
+- [`fnox forward serve [--socket <SOCKET>]`](/cli/forward/serve.md)
 - [`fnox get [FLAGS] [KEY]`](/cli/get.md)
 - [`fnox git-credential [--backend <BACKEND>] <OPERATION>`](/cli/git-credential.md)
 - [`fnox import <FLAGS> [FORMAT]`](/cli/import.md)

@@ -13,7 +13,7 @@ Commands by task:
  - Read and run: get, list, exec, env, export, check
  - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files
  - Configure: init, provider, plugin, profiles, config-files
- - Shell and tools: activate, deactivate, completion, tui, mcp
+ - Shell and tools: activate, deactivate, completion, tui, mcp, forward
  - Diagnose: doctor, scan
  - Cache and broker: daemon, lease, proxy
 
@@ -517,6 +517,37 @@ With PATH arguments, only those files are written.
     example "fnox files" header="List the files of the active profiles"
     example "fnox set --file ~/.kube/config" header="Store a file under its path"
     example "fnox files write" header="Write the files to their paths"
+}
+cmd forward help="Share chosen secrets with another host over SSH" subcommand_required=#true {
+    long_help #"""
+Share chosen secrets with another host over SSH
+
+`fnox forward serve` resolves secrets here, where your password manager and keys are, for a host that reaches it through a forwarded socket. Set `FNOX_FORWARD_SOCK` on that host to the forwarded socket, and fnox reads the secrets listed in `[forward] secrets` from this one. Unix only.
+"""#
+    after_long_help #"""
+See also:
+- Forwarding over SSH: https://fnox.jdx.dev/guide/forwarding
+"""#
+    flag "-h --help" help="Print help" action=help builtin=#true
+    cmd serve help="Answer reads from a forwarded socket until stopped" {
+        long_help #"""
+Answer reads from a forwarded socket until stopped
+
+Serves only the names in `[forward] secrets`, resolved with the config and profile this command started with. Provider prompts appear here, and each request is printed. Restart it to apply a changed list.
+"""#
+        after_long_help #"""
+See also:
+- Forwarding over SSH: https://fnox.jdx.dev/guide/forwarding
+"""#
+        flag --socket help="Socket to listen on; defaults to `forward.sock` in fnox's runtime directory" {
+            arg <SOCKET>
+        }
+        flag "-h --help" help="Print help" action=help builtin=#true
+        complete socket type=path
+        example "fnox forward serve" header="Listen on the default socket"
+        example "fnox -P dev forward serve --socket ~/.fnox-forward.sock" header="Serve a profile on a chosen socket"
+    }
+    example "fnox forward serve" header="Serve the secrets in [forward]"
 }
 cmd get help="Print the resolved value of one secret" {
     long_help #"""
