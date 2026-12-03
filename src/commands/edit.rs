@@ -115,9 +115,31 @@ struct EditedFile<'a> {
     loaded: &'a Config,
     /// The config that values are stored with when the file is saved
     saved: Config,
+    /// The loaded config with the providers of `saved`, to read the entries
+    /// that another file overrides: it may replace their provider too
+    written: Config,
 }
 
-impl EditedFile<'_> {
+impl<'a> EditedFile<'a> {
+    fn new(path: &Path, loaded: &'a Config, saved: Config) -> Self {
+        let mut written = loaded.clone();
+        written.providers = saved.providers.clone();
+        written.provider_sources = saved.provider_sources.clone();
+        written.provider_layers = saved.provider_layers.clone();
+        for (name, saved) in &saved.profiles {
+            let profile = written.profiles.entry(name.clone()).or_default();
+            profile.providers = saved.providers.clone();
+            profile.provider_sources = saved.provider_sources.clone();
+            profile.provider_layers = saved.provider_layers.clone();
+        }
+        Self {
+            path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            loaded,
+            saved,
+            written,
+        }
+    }
+
     /// Whether another file's entry stands in the loaded config for this one
     fn is_overridden(&self, profile: &str, key: &str) -> bool {
         let table = if profile == "default" {
@@ -179,11 +201,8 @@ impl EditCommand {
         // as that file writes them. The loaded config may hold another file's
         // entry under the same key, which must not be shown or saved here.
         let file_config = Config::load(&cli.config)?;
-        let files = EditedFile {
-            path: fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone()),
-            loaded: &config,
-            saved: Self::config_as_saved(&cli.config, &toml_content)?,
-        };
+        let saved = Self::config_as_saved(&cli.config, &toml_content)?;
+        let files = EditedFile::new(&cli.config, &config, saved);
         let mut all_secrets = Vec::new();
         self.collect_secrets(&files, "default", &file_config.secrets, &mut all_secrets)
             .await?;
@@ -198,7 +217,7 @@ impl EditCommand {
         }
 
         // Step 3: Decrypt/fetch the secrets
-        self.resolve_file_secrets(&config, &mut all_secrets).await?;
+        self.resolve_file_secrets(&files, &mut all_secrets).await?;
 
         // Step 4: Create temporary file with decrypted TOML
         let temp_file = self.create_decrypted_temp_file(&doc, &all_secrets)?;
@@ -586,11 +605,15 @@ impl EditCommand {
         secrets: &IndexMap<String, SecretConfig>,
         all_secrets: &mut Vec<SecretEntry>,
     ) -> Result<()> {
-        let config = files.loaded;
         let profile_stack = vec![profile.to_string()];
         for (key, secret_config) in secrets {
             // Determine provider and check if read-only
             let is_overridden = files.is_overridden(profile, key);
+            let config = if is_overridden {
+                &files.written
+            } else {
+                files.loaded
+            };
             let provider_name = if let Some(prov) = secret_config.provider() {
                 Some(prov.to_string())
             } else if is_overridden {
@@ -638,9 +661,10 @@ impl EditCommand {
     /// writing its resolved value into the entry would store it on save.
     async fn resolve_file_secrets(
         &self,
-        config: &Config,
+        files: &EditedFile<'_>,
         all_secrets: &mut [SecretEntry],
     ) -> Result<()> {
+        let config = files.loaded;
         // Everything the loaded config holds, which also sets the environment
         // variables that providers read their credentials from
         let tables = std::iter::once(("default", &config.secrets)).chain(
@@ -676,35 +700,69 @@ impl EditCommand {
                     .cloned()
                     .flatten()
             } else {
-                // Another file overrides this entry: resolve the one written
-                // here, taking what it depends on from the loaded config
-                let profile_stack = vec![entry.profile.clone()];
-                let mut secrets = config.get_secrets(&profile_stack)?;
-                let mut written = Self::require_value(&entry.original_config);
-                if written.provider().is_none() {
-                    written.set_provider(entry.provider_name.clone());
-                }
-                secrets.insert(entry.key.clone(), written);
-                let batch = secret_resolver::dependency_closure(
-                    config,
-                    &profile_stack,
-                    &secrets,
-                    std::slice::from_ref(&entry.key),
-                )?;
-                // Resolving exports what it reads. Put the environment back, so
-                // a value that is overridden cannot replace the effective one
-                // that providers read when saving
-                let environment: Vec<_> = batch
-                    .keys()
-                    .map(|key| (key.clone(), env::var_os(key)))
-                    .collect();
-                let resolved =
-                    secret_resolver::resolve_secrets_batch(config, &profile_stack, &batch).await;
-                Self::restore_environment(environment);
-                resolved?.swap_remove(&entry.key).flatten()
+                self.resolve_overridden(files, entry).await?
             };
         }
         Ok(())
+    }
+
+    /// Resolve the entry the edited file writes under a key that another file
+    /// overrides. What it depends on comes from the loaded config; the entry
+    /// itself is read with the providers that saving the file uses.
+    async fn resolve_overridden(
+        &self,
+        files: &EditedFile<'_>,
+        entry: &SecretEntry,
+    ) -> Result<Option<String>> {
+        let profile_stack = vec![entry.profile.clone()];
+        let mut written = Self::require_value(&entry.original_config);
+        if written.provider().is_none() {
+            written.set_provider(entry.provider_name.clone());
+        }
+        let loaded = files.loaded.get_secrets(&profile_stack)?;
+        let mut secrets = loaded.clone();
+        secrets.insert(entry.key.clone(), written.clone());
+        let dependencies: Vec<String> = secret_resolver::dependency_closure(
+            &files.written,
+            &profile_stack,
+            &secrets,
+            std::slice::from_ref(&entry.key),
+        )?
+        .into_keys()
+        .filter(|key| *key != entry.key)
+        .collect();
+        let batch = secret_resolver::dependency_closure(
+            files.loaded,
+            &profile_stack,
+            &loaded,
+            &dependencies,
+        )?;
+
+        // Resolving exports what it reads. Put the environment back, so a
+        // value that is overridden cannot replace the effective one that
+        // providers read when saving
+        let environment: Vec<_> = batch
+            .keys()
+            .chain(std::iter::once(&entry.key))
+            .map(|key| (key.clone(), env::var_os(key)))
+            .collect();
+        let resolved = async {
+            let mut dependencies =
+                secret_resolver::resolve_secrets_batch(files.loaded, &profile_stack, &batch)
+                    .await?;
+            dependencies.shift_remove(&entry.key);
+            let target = IndexMap::from([(entry.key.clone(), written)]);
+            secret_resolver::resolve_secrets_batch_with_pre_resolved(
+                &files.written,
+                &profile_stack,
+                &target,
+                &dependencies,
+            )
+            .await
+        }
+        .await;
+        Self::restore_environment(environment);
+        Ok(resolved?.swap_remove(&entry.key).flatten())
     }
 
     /// Set each variable back to the value it had, unsetting those that had none

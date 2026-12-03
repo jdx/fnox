@@ -1304,3 +1304,25 @@ EOT
 	run diff fnox.toml.orig fnox.toml
 	assert_success
 }
+
+@test "edit reads an overridden secret with the file's own provider definition" {
+	write_plain_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+EOT
+	cat >fnox.local.toml <<EOT
+[providers.plain]
+type = "age"
+recipients = ["$(grep 'public key:' "$AGE_KEY_FILE" | cut -d: -f2- | xargs)"]
+
+[secrets]
+TOKEN = { default = "local-default" }
+EOT
+	cp fnox.toml fnox.toml.orig
+	printf '#!/bin/sh\ngrep -q \047value = "stored"\047 "$1"\n' >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}
