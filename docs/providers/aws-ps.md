@@ -67,7 +67,7 @@ prefix = "/myapp/prod/"    # optional
 | `endpoint`                | No       | AWS endpoint  | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                             |
 | `non_sensitive_as_string` | No       | `false`       | Write secrets declared with `sensitive = false` as [`String` parameters](#string-parameters).    |
 
-Every field accepts `{ secret = "NAME" }` to take its value from another fnox secret. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
+The string fields accept `{ secret = "NAME" }` to take their value from another fnox secret; `non_sensitive_as_string` takes only `true` or `false`. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
 
 ## `String` parameters
 
