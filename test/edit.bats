@@ -1273,3 +1273,34 @@ EOT
 	run cat "$TEST_DIR/seen"
 	assert_output "effective"
 }
+
+@test "edit reads an overridden secret with the file's own default provider" {
+	cipher="$(grep '^TEST_SECRET' fnox.toml | sed 's/.*value = "\([^"]*\)".*/\1/')"
+	age_provider="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
+	cat >fnox.toml <<EOT
+root = true
+default_provider = "age"
+
+$age_provider
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+TOKEN = { value = "$cipher" }
+EOT
+	cat >fnox.local.toml <<'EOT'
+default_provider = "plain"
+
+[secrets]
+TOKEN = { default = "local-default" }
+EOT
+	cp fnox.toml fnox.toml.orig
+	printf '#!/bin/sh\ngrep -q \047value = "secret123"\047 "$1"\n' >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}
