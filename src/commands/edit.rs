@@ -14,7 +14,7 @@ use crate::commands::set::SetCommand;
 use crate::config::{Config, SecretConfig};
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
-use crate::providers::{ProviderCapability, get_provider_resolved};
+use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
 use crate::secret_resolver;
 use crate::suggest::{find_similar, format_suggestions};
 
@@ -412,6 +412,7 @@ impl EditCommand {
             if_missing: None,
             length: None,
             show: false,
+            sensitive: None,
         };
         // Write the new value back to the file that defines the secret, not the
         // file `fnox set` would pick for the current directory. A profile file such
@@ -871,6 +872,22 @@ impl EditCommand {
                 continue;
             };
 
+            // The edited entry decides, so changing `sensitive` and the value
+            // together takes effect at once
+            let sensitive = value
+                .as_inline_table()
+                .and_then(|t| t.get("sensitive"))
+                .or_else(|| {
+                    value
+                        .as_table()
+                        .and_then(|t| t.get("sensitive"))
+                        .and_then(|i| i.as_value())
+                })
+                .and_then(|v| v.as_bool());
+            let options = WriteOptions {
+                sensitive: sensitive.unwrap_or(true),
+            };
+
             let has_source = value
                 .as_inline_table()
                 .map(|t| t.contains_key("source"))
@@ -965,7 +982,9 @@ impl EditCommand {
                             provider_config,
                         )
                         .await?;
-                        provider.put_secret(&key_str, plaintext).await?
+                        provider
+                            .put_secret_with_options(&key_str, plaintext, options)
+                            .await?
                     } else {
                         return Err(FnoxError::Config(format!(
                             "Provider '{}' not found for secret '{}'",
@@ -1020,7 +1039,9 @@ impl EditCommand {
                 let provider =
                     get_provider_resolved(config, &profile_stack, &provider_name, provider_config)
                         .await?;
-                let encrypted_value = provider.put_secret(&key_str, plaintext).await?;
+                let encrypted_value = provider
+                    .put_secret_with_options(&key_str, plaintext, options)
+                    .await?;
 
                 Self::set_secret_value(value, &encrypted_value);
             }

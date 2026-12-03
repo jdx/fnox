@@ -312,7 +312,7 @@ LOG_LEVEL = { default = "INFO", sensitive = false }   # readable in output
 API_KEY = { provider = "kv", value = "api-key" }      # redacted
 ```
 
-`sensitive = false` applies whatever the value's source, so use it only for values that are not secrets. The usual limits still apply to everything else: `fnox exec` filters only output that is not a terminal (piped or redirected), and `fnox exec` and the MCP `exec` tool skip values shorter than 3 bytes after trimming. `ci-redact` has no length limit but cannot mask multi-line values.
+`sensitive = false` applies whatever the value's source, so use it only for values that are not secrets. An `aws-ps` provider with [`non_sensitive_as_string`](/providers/aws-ps#string-parameters) also writes such a secret as a `String` parameter. `fnox set --sensitive=false` records the setting. The usual limits still apply to everything else: `fnox exec` filters only output that is not a terminal (piped or redirected), and `fnox exec` and the MCP `exec` tool skip values shorter than 3 bytes after trimming. `ci-redact` has no length limit but cannot mask multi-line values.
 
 ### `json_path` and `line` {#json-path}
 

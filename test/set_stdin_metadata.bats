@@ -74,3 +74,20 @@ EOF
 	run grep -E '^[[:space:]]*A[[:space:]]*=.*(value|default)[[:space:]]*=' fnox.toml
 	assert_failure
 }
+
+@test "fnox set --sensitive=false records the setting without asking for a value" {
+	cat >fnox.toml <<EOF2
+root = true
+[providers.plain]
+type = "plain"
+[secrets]
+A = { provider = "plain", value = "info" }
+EOF2
+
+	run bash -c "'$FNOX_BIN' set A --sensitive=false </dev/null"
+	assert_success
+	run grep 'sensitive = false' fnox.toml
+	assert_success
+	run "$FNOX_BIN" get A
+	assert_output "info"
+}

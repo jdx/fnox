@@ -4758,6 +4758,24 @@
             "conflicts": ["VALUE", "--from-file", "--generate"]
           },
           {
+            "name": "sensitive",
+            "usage": "--sensitive <SENSITIVE>",
+            "help": "Whether redacted output hides this secret: `true` or `false`",
+            "help_long": "Whether redacted output hides this secret: `true` or `false`\n\nRecorded with the secret. With `non_sensitive_as_string` on an `aws-ps` provider, `false` also stores the next value as a `String` parameter.",
+            "help_first_line": "Whether redacted output hides this secret: `true` or `false`",
+            "short": [],
+            "long": ["sensitive"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "SENSITIVE",
+              "usage": "<SENSITIVE>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
             "name": "show",
             "usage": "--show",
             "help": "Print the generated value after storing it",
