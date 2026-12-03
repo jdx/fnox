@@ -75,7 +75,6 @@ pub enum Message {
 #[derive(Debug)]
 struct PendingSave {
     key: String,
-    profile_stack: Vec<String>,
     /// The popup the value was entered in, reopened if the save fails
     draft: Popup,
     /// Whether quitting was already requested once during this save
@@ -513,10 +512,10 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('?') => {
+            KeyCode::Char('?') if !self.reject_while_saving() => {
                 self.popup = Popup::Help;
             }
-            KeyCode::Char('P') => {
+            KeyCode::Char('P') if !self.reject_while_saving() => {
                 // Open profile picker
                 self.profile_picker_index = self
                     .available_profiles
@@ -533,7 +532,7 @@ impl App {
                 // Copy secret value to clipboard
                 self.copy_selected_secret();
             }
-            KeyCode::Enter => {
+            KeyCode::Enter if !self.reject_while_saving() => {
                 // Show secret detail view
                 if self.focus == Focus::Secrets
                     && let Some(key) = self.selected_secret()
@@ -541,7 +540,7 @@ impl App {
                     self.popup = Popup::SecretDetail(key.clone());
                 }
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char('d') if !self.reject_while_saving() => {
                 // Delete secret (with confirmation)
                 if self.focus == Focus::Secrets
                     && let Some(key) = self.selected_secret()
@@ -890,7 +889,6 @@ impl App {
         };
         self.pending_save = Some(PendingSave {
             key,
-            profile_stack: self.profile_stack.clone(),
             draft,
             quit_requested: false,
         });
@@ -910,20 +908,27 @@ impl App {
         let Some(pending) = self.pending_save.take() else {
             return;
         };
-        let saved = match result {
+        let mut saved = match result {
             Ok(saved) => saved,
             Err(message) => {
                 self.error_message = Some(format!("Failed to save {}: {message}", pending.key));
-                if self.popup == Popup::None && self.profile_stack == pending.profile_stack {
-                    self.popup = pending.draft;
-                }
+                // Nothing else can open a popup or switch profiles during a save
+                self.searching = false;
+                self.popup = pending.draft;
                 return;
             }
         };
 
+        let Some(config) = saved.config.take() else {
+            // Whatever is shown for the key is out of date
+            self.resolved_values.insert(pending.key, None);
+            self.error_message = saved.warning;
+            return;
+        };
+
         let (secrets, providers) = match (
-            saved.config.get_secrets(&self.profile_stack),
-            saved.config.get_providers(&self.profile_stack),
+            config.get_secrets(&self.profile_stack),
+            config.get_providers(&self.profile_stack),
         ) {
             (Ok(secrets), Ok(providers)) => (secrets, providers),
             (Err(e), _) | (_, Err(e)) => {
@@ -936,8 +941,11 @@ impl App {
         };
 
         let selected = self.selected_secret().cloned();
-        self.add_profile_choices(&saved.config);
-        self.config = saved.config;
+        // Other secrets may have changed on disk since they were resolved
+        let others_changed = Self::definitions(&self.secrets, &pending.key)
+            != Self::definitions(&secrets, &pending.key);
+        self.add_profile_choices(&config);
+        self.config = config;
         self.secrets = secrets;
         self.providers = providers.keys().cloned().collect();
         self.provider_index = self
@@ -957,9 +965,9 @@ impl App {
         let last = filtered.len().saturating_sub(1);
         self.secret_index = index.unwrap_or_else(|| self.secret_index.min(last));
 
-        if self.initial_loading || self.profile_stack != pending.profile_stack {
-            // A running resolution uses the old config, and another profile may
-            // read the key differently
+        if self.initial_loading || others_changed {
+            // A running resolution uses the old config, and cached values may
+            // belong to old definitions
             self.refresh();
         } else if let Some(value) = saved.value {
             self.resolved_values
@@ -970,6 +978,18 @@ impl App {
             Some(warning) => self.error_message = Some(warning),
             None => self.status_message = Some(saved.summary),
         }
+    }
+
+    /// The settings of every secret but `except`, for spotting changes
+    fn definitions(
+        secrets: &IndexMap<String, SecretConfig>,
+        except: &str,
+    ) -> std::collections::BTreeMap<String, String> {
+        secrets
+            .iter()
+            .filter(|(key, _)| *key != except)
+            .map(|(key, secret)| (key.clone(), format!("{:?}", secret.to_inline_table())))
+            .collect()
     }
 
     /// Handle keys in profile picker popup
@@ -1279,6 +1299,74 @@ TOKEN = { provider = "missing", value = "ref" }
     }
 
     #[tokio::test]
+    async fn a_reload_failure_after_the_write_does_not_invite_saving_again() {
+        let (dir, path) = write_config(
+            r#"import = ["extra.toml"]
+
+[providers.store]
+type = "lua"
+plugin = "./store.lua"
+"#,
+        );
+        let extra = dir.path().join("extra.toml");
+        std::fs::write(&extra, "").unwrap();
+        // Storing the value breaks an imported file, so only the reload fails
+        std::fs::write(
+            dir.path().join("store.lua"),
+            format!(
+                r#"return {{
+  get = function(ctx, ref) return nil end,
+  put = function(ctx, key, value)
+    local file = assert(io.open([[{}]], "w"))
+    file:write("not toml [")
+    file:close()
+    return key
+  end,
+}}"#,
+                extra.display()
+            ),
+        )
+        .unwrap();
+        let (mut app, mut rx) = app(&path, "default");
+
+        set_new(&mut app, "TOKEN", "value");
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(
+            error.starts_with("Saved TOKEN") && error.contains("failed to reload"),
+            "{error}"
+        );
+        assert_eq!(app.popup, Popup::None);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("TOKEN"));
+    }
+
+    #[tokio::test]
+    async fn secrets_changed_on_disk_are_resolved_again_after_a_save() {
+        let (_dir, path) = write_config(
+            r#"root = true
+
+[secrets]
+OTHER = { default = "before" }
+"#,
+        );
+        let (mut app, mut rx) = app(&path, "default");
+        std::fs::write(
+            &path,
+            "root = true\n\n[secrets]\nOTHER = { default = \"after\" }\n",
+        )
+        .unwrap();
+
+        set_new(&mut app, "NEW", "value");
+        finish_save(&mut app, &mut rx).await;
+        while app.initial_loading {
+            finish_save(&mut app, &mut rx).await;
+        }
+
+        assert_eq!(app.resolved_values["OTHER"].as_deref(), Some("after"));
+    }
+
+    #[tokio::test]
     async fn unchanged_edit_writes_nothing() {
         let original = r#"[secrets]
 TOKEN = { default = "fallback" }
@@ -1325,8 +1413,15 @@ USER = { default = '{"user":"a","password":"b"}', json_path = "user" }
         let (mut app, mut rx) = app(&path, "default");
 
         set_new(&mut app, "A", "1");
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.popup, Popup::None);
+        for code in [
+            KeyCode::Char('s'),
+            KeyCode::Char('P'),
+            KeyCode::Char('?'),
+            KeyCode::Enter,
+        ] {
+            press(&mut app, code);
+            assert_eq!(app.popup, Popup::None);
+        }
         press(&mut app, KeyCode::Char('q'));
         assert!(app.running);
         press(&mut app, KeyCode::Char('q'));

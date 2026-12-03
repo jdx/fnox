@@ -1,6 +1,6 @@
 //! Saving a value entered in the dashboard, through the `fnox set` write path
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::commands::set::{SetCommand, local_target_path};
 use crate::config::{self, Config, ProviderConfig, SecretConfig};
@@ -23,8 +23,8 @@ pub(super) struct SaveRequest {
 /// The outcome of a [`SaveRequest`]
 #[derive(Debug)]
 pub struct Saved {
-    /// The config as loaded from disk after the write
-    pub config: Config,
+    /// The config as loaded from disk after the write, unless that failed
+    pub config: Option<Config>,
     /// The value the active profiles now read for the key, if they read the
     /// one just written
     pub value: Option<String>,
@@ -89,35 +89,79 @@ impl SaveRequest {
             apply_post_processing(value.clone(), secret)?;
         }
 
+        // Kept for the daemon, which must be told even if reloading fails
+        let before = config.clone();
         let stored = SetCommand::with_value(&key, value.clone())
             .store_at(config, &profile_stack, Some(&write_profile), &target, false)
             .await?;
 
-        // The value is on disk from here on, so later failures are warnings
-        let config =
-            Config::load_smart_for_profiles(&context.config, &profile_stack).map_err(|e| {
-                FnoxError::Config(format!(
-                    "Wrote {}, but failed to reload the config: {e}",
-                    target.display()
-                ))
-            })?;
-        let mut warning =
-            crate::daemon::evict_everywhere(&context, &config, std::slice::from_ref(&key))
+        // The value is stored from here on, so later failures are warnings: an
+        // error would invite saving it again
+        let evicted =
+            crate::daemon::evict_everywhere(&context, &before, std::slice::from_ref(&key))
                 .await
                 .err()
-                .map(|e| format!("Saved {key}, but the daemon may serve the old value: {e}"));
+                .map(|e| format!("Saved {key}, but a daemon may serve the old value: {e}"));
+        let written = Written {
+            key,
+            value,
+            profile_stack,
+            write_profile,
+            target,
+            secret: stored.secret,
+        };
+        let mut saved = written.read_back(&context).unwrap_or_else(|e| Saved {
+            config: None,
+            value: None,
+            summary: String::new(),
+            warning: Some(format!(
+                "Saved {} to {}, but failed to reload the config: {}",
+                written.key,
+                written.target.display(),
+                describe(&e)
+            )),
+        });
+        let warnings: Vec<String> = evicted.into_iter().chain(saved.warning.take()).collect();
+        saved.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
+        Ok(saved)
+    }
+}
 
-        let effective = config.get_secrets(&profile_stack)?.shift_remove(&key);
+/// What [`SaveRequest::run`] wrote
+struct Written {
+    key: String,
+    value: String,
+    profile_stack: Vec<String>,
+    write_profile: String,
+    target: PathBuf,
+    secret: SecretConfig,
+}
+
+impl Written {
+    /// Load the config back and check what the active profiles now read
+    fn read_back(&self, context: &ResolveContext) -> Result<Saved> {
+        let Self {
+            key,
+            value,
+            profile_stack,
+            write_profile,
+            target,
+            secret: written,
+        } = self;
+        let config = Config::load_smart_for_profiles(&context.config, profile_stack)?;
+
+        let effective = config.get_secrets(profile_stack)?.shift_remove(key);
         let in_use = effective.as_ref().filter(|secret| {
             secret
                 .source_path
                 .as_ref()
-                .is_some_and(|source| same_file(source, &target))
-                && secret.value() == stored.secret.value()
-                && secret.provider() == stored.secret.provider()
+                .is_some_and(|source| same_file(source, target))
+                && secret.value() == written.value()
+                && secret.provider() == written.provider()
         });
+        let mut warning = None;
         let value = match in_use {
-            Some(secret) => Some(apply_post_processing(value, secret)?),
+            Some(secret) => Some(apply_post_processing(value.clone(), secret)?),
             None => {
                 let reader = match effective.and_then(|secret| secret.source_path) {
                     Some(source) => {
@@ -133,9 +177,11 @@ impl SaveRequest {
             }
         };
 
-        let plain_text = match stored.secret.provider() {
+        let plain_text = match written.provider() {
             Some(name) => matches!(
-                config.get_providers(write_stack)?.get(name),
+                config
+                    .get_providers(std::slice::from_ref(write_profile))?
+                    .get(name),
                 Some(ProviderConfig::Plain { .. })
             ),
             None => true,
@@ -149,7 +195,7 @@ impl SaveRequest {
         }
 
         Ok(Saved {
-            config,
+            config: Some(config),
             value,
             summary,
             warning,
