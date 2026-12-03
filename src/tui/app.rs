@@ -113,6 +113,10 @@ pub struct App {
     /// `--walk-up`
     walk_up: bool,
 
+    /// Keys saved while the config could not be reloaded, so resolving with
+    /// the old config would show their old values
+    stale_keys: HashSet<String>,
+
     /// The save in progress, if any; only one runs at a time
     pending_save: Option<PendingSave>,
 
@@ -201,6 +205,7 @@ impl App {
             profile_stack,
             write_profile: None,
             walk_up: false,
+            stale_keys: HashSet::new(),
             pending_save: None,
             available_profiles,
             profile_picker_index: 0,
@@ -355,6 +360,9 @@ impl App {
                     return;
                 }
                 self.resolved_values = resolved;
+                for key in &self.stale_keys {
+                    self.resolved_values.insert(key.clone(), None);
+                }
                 self.loading_secrets.clear();
                 self.initial_loading = false;
             }
@@ -920,8 +928,10 @@ impl App {
         };
 
         let Some(config) = saved.config.take() else {
-            // Whatever is shown for the key is out of date
-            self.resolved_values.insert(pending.key, None);
+            // Whatever is shown for the key is out of date, and so is anything
+            // a resolution with the old config still reports
+            self.resolved_values.insert(pending.key.clone(), None);
+            self.stale_keys.insert(pending.key);
             self.error_message = saved.warning;
             return;
         };
@@ -941,9 +951,13 @@ impl App {
         };
 
         let selected = self.selected_secret().cloned();
-        // Other secrets may have changed on disk since they were resolved
+        // Other secrets, or the providers they are read through, may have
+        // changed on disk since they were resolved
         let others_changed = Self::definitions(&self.secrets, &pending.key)
-            != Self::definitions(&secrets, &pending.key);
+            != Self::definitions(&secrets, &pending.key)
+            || Self::provider_settings(&self.config, &self.profile_stack)
+                != Self::provider_settings(&config, &self.profile_stack);
+        self.stale_keys.clear();
         self.add_profile_choices(&config);
         self.config = config;
         self.secrets = secrets;
@@ -989,6 +1003,18 @@ impl App {
             .iter()
             .filter(|(key, _)| *key != except)
             .map(|(key, secret)| (key.clone(), format!("{:?}", secret.to_inline_table())))
+            .collect()
+    }
+
+    /// The providers of `profiles`, for spotting changes
+    fn provider_settings(
+        config: &Config,
+        profiles: &[String],
+    ) -> Option<std::collections::BTreeMap<String, String>> {
+        let providers = config.get_providers(profiles).ok()?;
+        providers
+            .iter()
+            .map(|(name, provider)| Some((name.clone(), serde_json::to_string(provider).ok()?)))
             .collect()
     }
 
@@ -1039,6 +1065,7 @@ impl App {
                 // Success - now update all state
                 self.add_profile_choices(&config);
                 self.config = config;
+                self.stale_keys.clear();
                 self.profile = new_profile;
                 self.profile_stack = profile_stack.clone();
                 self.providers = providers.keys().cloned().collect();
@@ -1339,6 +1366,12 @@ plugin = "./store.lua"
         );
         assert_eq!(app.popup, Popup::None);
         assert!(std::fs::read_to_string(&path).unwrap().contains("TOKEN"));
+        // A resolution started with the old config must not bring a value back
+        app.handle_message(Message::SecretsResolved {
+            resolution_id: app.current_resolution_id,
+            resolved: IndexMap::from([("TOKEN".to_string(), Some("old".to_string()))]),
+        });
+        assert_eq!(app.resolved_values["TOKEN"], None);
     }
 
     #[tokio::test]
@@ -1364,6 +1397,39 @@ OTHER = { default = "before" }
         }
 
         assert_eq!(app.resolved_values["OTHER"].as_deref(), Some("after"));
+    }
+
+    #[tokio::test]
+    async fn secrets_are_resolved_again_when_a_provider_changed_on_disk() {
+        let config = |prefix: &str| {
+            format!(
+                "root = true\n\n[providers.one]\ntype = \"password-store\"\nprefix = \"{prefix}\"\n\n[providers.two]\ntype = \"plain\"\n"
+            )
+        };
+        let (_dir, path) = write_config(&config("before/"));
+        let (mut app, mut rx) = app(&path, "default");
+        std::fs::write(&path, config("after/")).unwrap();
+
+        set_new(&mut app, "NEW", "value");
+        finish_save(&mut app, &mut rx).await;
+
+        assert!(app.initial_loading);
+    }
+
+    #[tokio::test]
+    async fn another_profiles_file_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.prod.toml");
+        let original = "[secrets]\nTOKEN = { default = \"prod\" }\n\n[profiles.staging]\ninherits = [\"prod\"]\n";
+        std::fs::write(&path, original).unwrap();
+        let (mut app, mut rx) = app(&path, "staging");
+
+        set_new(&mut app, "TOKEN", "staging");
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("profile prod"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[tokio::test]

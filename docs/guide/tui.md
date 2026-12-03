@@ -40,6 +40,7 @@ Saving works like [`fnox set KEY VALUE`](/cli/set) with the profile shown in the
 - The value is stored with the secret's current provider, else `default_provider`. An encryption provider such as age writes ciphertext to the config; a remote provider such as AWS Secrets Manager receives the value, and the config records its key there. As with `fnox set`, a secret with no provider and no default is stored in plain text, and the status bar says so.
 - Existing settings such as `description`, `sensitive`, and the remote key name are kept.
 - The config file is the one `fnox set` picks: the current directory's, or the file given with `-c`. `--walk-up` and `--write-profile` apply too. Editing a secret inherited from another config file, or from top-level `[secrets]` while another profile is active, adds an override to the selected file (the parent's with `--walk-up`, if the current directory has no config) or profile, which stores the value at a remote provider under the secret's name.
+- A save into another profile's file, such as `-c fnox.prod.toml` under `-P staging`, is refused, since it would change that profile.
 - If the secret is defined in a file that overrides that one, such as `fnox.local.toml` in the same directory, the dashboard writes to that file instead.
 
 One save runs at a time, and until it finishes you cannot open popups or switch profiles. If it fails, the dashboard shows the error and reopens the popup with what you typed. Saving an unchanged value writes nothing.

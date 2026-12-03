@@ -85,6 +85,18 @@ impl SaveRequest {
             }
         }
 
+        // A profile file is written through its top-level `[secrets]`, which
+        // belongs to that file's profile, so another profile's value would
+        // replace it
+        if let Some(owner) = config::profile_name_from_file(&target)
+            && owner != write_profile
+        {
+            return Err(FnoxError::Config(format!(
+                "{} holds profile {owner}'s secrets, so saving {key} for profile {write_profile} there would change {owner}. Use another config file.",
+                target.display()
+            )));
+        }
+
         // Refuse a value the secret's `json_path` or `line` can't be read from
         let read = config.get_secrets(&profile_stack)?.shift_remove(&key);
         for secret in read.iter().chain(existing) {

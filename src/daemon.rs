@@ -742,10 +742,24 @@ pub async fn evict_everywhere(
     let mut result = Ok(());
     for path in paths {
         // Clear the rest even if one daemon fails
-        let cleared = clear_socket(path, keys, true, true).await.map(|_| ());
+        let cleared = clear_socket_within(EVICT_TIMEOUT, path, keys).await;
         result = result.and(cleared);
     }
     result
+}
+
+/// How long [`evict_everywhere`] waits for each daemon. A hung one, or one busy
+/// with a slow resolution, must not leave the caller waiting.
+const EVICT_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn clear_socket_within(limit: Duration, path: PathBuf, keys: &[String]) -> Result<()> {
+    let name = path.display().to_string();
+    match tokio::time::timeout(limit, clear_socket(path, keys, true, true)).await {
+        Ok(cleared) => cleared.map(|_| ()),
+        Err(_) => Err(FnoxError::Config(format!(
+            "The daemon at {name} did not answer in time"
+        ))),
+    }
 }
 
 /// Returns whether a daemon was listening on `path`. With `clear_all_fallback`,
@@ -2578,6 +2592,25 @@ pub fn parse_duration(value: &str) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn eviction_gives_up_on_a_daemon_that_never_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hung.sock");
+        // Connections queue on the listener and are never answered
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+
+        let error = super::clear_socket_within(
+            std::time::Duration::from_millis(100),
+            path,
+            &["KEY".to_string()],
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("did not answer"), "{error}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn reject_symlink_refuses_links_but_not_directories() {
