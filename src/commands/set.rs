@@ -117,6 +117,21 @@ fn secret_belongs_to_target(
     }
 }
 
+/// Whether writing `key` to `write_profile` in `target` must be refused: the
+/// active config protects it, or the file that receives the write does
+pub(crate) fn is_write_refused(
+    config: &Config,
+    active: &[String],
+    write_profile: &str,
+    target: &Path,
+    key: &str,
+) -> Result<bool> {
+    Ok(
+        config.is_secret_write_protected(active, write_profile, key)?
+            || Config::target_protects_secret(target, write_profile, key)?,
+    )
+}
+
 /// Store a secret and add it to the config
 ///
 /// Stores the value with a provider and records KEY in the config file in the
@@ -394,7 +409,8 @@ impl SetCommand {
 
         // Refuse a read-only secret before asking for its value. Only changes to
         // metadata, which leave the value and where it is stored alone, pass.
-        let read_only = config.is_secret_write_protected(profile, &write_profile, self.key())?;
+        let read_only =
+            is_write_refused(&config, profile, &write_profile, target_path, self.key())?;
         let writes_value = !has_metadata
             || self.value.is_some()
             || self.generate
@@ -627,6 +643,8 @@ impl SetCommand {
             (None, None)
         };
 
+        let target_secret = Config::target_secret(target_path, &write_profile, self.key())?;
+
         // Now update the config — use the resolved write_profile, not the
         // full stack, so the secret lands in the correct TOML section.
         let profile_secrets = config.get_secrets_mut(&write_profile_stack);
@@ -707,6 +725,12 @@ impl SetCommand {
                 secret_config.set_value(Some(value.clone()));
                 secret_config.default = Some(value.clone());
             }
+        }
+
+        // An entry seeded from another file must not change what this one says
+        // about writing it
+        if let Some(target_secret) = &target_secret {
+            secret_config.read_only = target_secret.read_only;
         }
 
         let secret_config = profile_secrets.get(self.key()).unwrap().clone();

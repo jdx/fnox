@@ -344,7 +344,7 @@ fnox reads, checks and injects a read-only secret like any other, but refuses to
 
 `fnox sync`, `fnox reencrypt` and `fnox push` still work, because they do not change the value at its source. `fnox remove` still removes the entry from the config.
 
-An entry that overrides a read-only one in a [profile](/guide/profiles) or a later config file stays read-only, even when it changes the provider. Set `read_only = false` on the override to allow writes.
+An entry that overrides a read-only one in a [profile](/guide/profiles) or a later config file stays read-only, even when it changes the provider. Set `read_only = false` on the override to allow writes to it. A write that would change a file that itself marks the secret read-only, such as `fnox set --global`, is still refused.
 
 This guards against mistakes; it is not access control. Anyone who can edit the config can remove it, and it does not stop another entry that points at the same item from writing it. Use your provider's permissions to enforce who can write.
 

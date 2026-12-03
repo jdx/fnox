@@ -13,7 +13,9 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use tokio::sync::{OnceCell, RwLock};
 
-use crate::commands::set::{SetCommand, local_target_path, storage_provider, stores_securely};
+use crate::commands::set::{
+    SetCommand, is_write_refused, local_target_path, storage_provider, stores_securely,
+};
 use crate::config::{self, Config, SecretConfig};
 use crate::daemon::{Purpose, ResolveContext};
 use crate::error::{FnoxError, Result};
@@ -359,7 +361,13 @@ impl SecretSession {
     pub async fn storage_provider(&self, config: &Config, name: &str) -> Result<StorageProvider> {
         let write_profile = self.write_profile()?;
         let write_stack = std::slice::from_ref(&write_profile);
-        if config.is_secret_write_protected(&self.profile, &write_profile, name)? {
+        if is_write_refused(
+            config,
+            &self.profile,
+            &write_profile,
+            &self.target_path()?,
+            name,
+        )? {
             return Ok(StorageProvider::Refused(format!(
                 "Secret '{name}' is read-only: its value is managed outside fnox, so fnox cannot store it. Don't ask for the value; the user has to set it where it is managed."
             )));

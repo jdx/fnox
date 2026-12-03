@@ -917,6 +917,8 @@ impl EditCommand {
             let managed_externally = match file_entry {
                 Some(_) => {
                     config.is_secret_read_only(&profile_stack, &key_str)?
+                        // Another file may protect the key in a lower layer
+                        || configs.opened.is_secret_read_only(&profile_stack, &key_str)?
                         || secrets_map
                             .get(&lookup_key)
                             .is_some_and(|e| e.original_config.is_read_only())

@@ -2787,6 +2787,55 @@ impl Config {
             .unwrap_or(false))
     }
 
+    /// The config in `target`, a file about to be written, without the other
+    /// files that may override it. The global config includes its imports.
+    fn load_write_target(target: &Path) -> Result<Option<Self>> {
+        if !target.exists() {
+            return Ok(None);
+        }
+        if target == Self::global_config_path() {
+            Self::load_global_only().map(Some)
+        } else {
+            Self::load(target).map(Some)
+        }
+    }
+
+    /// Whether `target` itself marks `key` read-only for `write_profile`, even
+    /// if a file that overrides it lifts that.
+    pub fn target_protects_secret(target: &Path, write_profile: &str, key: &str) -> Result<bool> {
+        let Some(config) = Self::load_write_target(target)? else {
+            return Ok(false);
+        };
+        let in_profile = config
+            .profiles
+            .get(write_profile)
+            .filter(|_| write_profile != "default")
+            .and_then(|p| p.secrets.get(key));
+        Ok(in_profile
+            .and_then(SecretConfig::read_only_setting)
+            .or_else(|| config.secrets.get(key)?.read_only_setting())
+            .unwrap_or(false))
+    }
+
+    /// The entry for `key` that `target` itself declares for `write_profile`
+    pub fn target_secret(
+        target: &Path,
+        write_profile: &str,
+        key: &str,
+    ) -> Result<Option<SecretConfig>> {
+        let Some(mut config) = Self::load_write_target(target)? else {
+            return Ok(None);
+        };
+        Ok(if write_profile == "default" {
+            config.secrets.shift_remove(key)
+        } else {
+            config
+                .profiles
+                .get_mut(write_profile)
+                .and_then(|p| p.secrets.shift_remove(key))
+        })
+    }
+
     /// Get effective secrets (mutable) for the write target profile.
     ///
     /// The write target is the last active profile. If it is `default` (or the

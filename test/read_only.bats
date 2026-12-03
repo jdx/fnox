@@ -234,6 +234,62 @@ EOF2
 	assert_success
 }
 
+# A global config holding a read-only TOKEN, and a project entry overriding it
+global_read_only() {
+	mkdir global
+	cat >global/config.toml <<'EOF2'
+[secrets]
+TOKEN = { default = "global", read_only = true }
+EOF2
+	cp global/config.toml global.orig
+	export FNOX_CONFIG_DIR="$PWD/global"
+	echo "TOKEN = { default = \"project\"$1 }" >>fnox.toml
+}
+
+@test "--global writes respect read_only in the global config" {
+	global_read_only ", read_only = false"
+	run "$FNOX_BIN" set --global TOKEN changed --provider age
+	assert_refused
+	printf 'TOKEN=changed\n' >.env
+	run "$FNOX_BIN" import --global -i .env -p age --force
+	assert_refused
+	run cmp global/config.toml global.orig
+	assert_success
+}
+
+@test "a --global metadata update keeps the global read_only" {
+	global_read_only ""
+	run sh -c '"$FNOX_BIN" set --global TOKEN --description updated </dev/null'
+	assert_success
+	run grep TOKEN global/config.toml
+	assert_output --partial 'updated'
+	assert_output --partial 'read_only = true'
+}
+
+@test "edit of a profile file keeps read_only from global top-level secrets" {
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+		echo '[secrets]'
+		grep '^MANAGED' fnox.toml | sed 's/^MANAGED/TOKEN/; s/, read_only = true//'
+	} >fnox.prod.toml
+	cp fnox.prod.toml fnox.prod.toml.orig
+	global_read_only ""
+	# The global default profile needs a provider of its own
+	printf '[providers.plain]\ntype = "plain"\n' >>global/config.toml
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed 's/original/changed/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" -c ./fnox.prod.toml edit
+	assert_refused
+	run cmp fnox.prod.toml fnox.prod.toml.orig
+	assert_success
+}
+
 @test "read_only set between a parent config and a local override holds" {
 	mkdir project
 	cd project || exit 1
