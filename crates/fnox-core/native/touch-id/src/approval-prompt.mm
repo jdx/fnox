@@ -930,7 +930,9 @@ NSArray<NSArray<NSString*>*>* RequestDetailRows(const RunOptions& options,
       : fnox::IsScreenshotMode() ? @"Touch ID" : @"Touch ID · Shift + Return in preview";
   NSString* request = MakeString(request_id);
   if (request.length > 12) request = [request substringToIndex:12];
-  return @[
+  NSString* fullNeededFor = SafeDisplayValue(MakeString(options.needed_for) ?: @"");
+  NSString* neededFor = BoundedDisplayValue(fullNeededFor, 320);
+  NSMutableArray<NSArray<NSString*>*>* rows = [@[
     @[ @"Fnox request", request, request ],
     @[ @"Action", operation, operation ],
     @[ @"Command (unverified)", command, fullCommand ],
@@ -939,7 +941,12 @@ NSArray<NSArray<NSString*>*>* RequestDetailRows(const RunOptions& options,
     @[ @"Secret", secret, secret ],
     @[ @"Credential source", source, source ],
     @[ @"Approval", approval, approval ],
-  ];
+  ] mutableCopy];
+  if (fullNeededFor.length > 0) {
+    // Right after "Action", so what is being unlocked is read first.
+    [rows insertObject:@[ @"Needed for (unverified)", neededFor, fullNeededFor ] atIndex:2];
+  }
+  return rows;
 }
 
 NSScrollView* DetailRowsView(NSArray<NSArray<NSString*>*>* rows) {

@@ -813,7 +813,11 @@ async fn resolve_secret_raw(
             Err(error) => Err(error),
         }
     } else {
-        try_resolve_from_provider(config, profile, secret_config).await
+        crate::providers::unlocking::for_secrets(
+            vec![key.to_string()],
+            try_resolve_from_provider(config, profile, secret_config),
+        )
+        .await
     };
     let provider_value = match from_provider {
         Ok(value) => value,
@@ -1071,13 +1075,39 @@ pub async fn resolve_secrets_batch_with_pre_resolved(
     secrets: &IndexMap<String, SecretConfig>,
     pre_resolved: &IndexMap<String, Option<String>>,
 ) -> Result<IndexMap<String, Option<String>>> {
-    crate::providers::age::with_decrypt_scope(resolve_secrets_batch_in_scope(
-        config,
-        profile,
-        secrets,
-        pre_resolved,
+    let requested = age_values(config, profile, secrets)?;
+    let resolve = resolve_secrets_batch_in_scope(config, profile, secrets, pre_resolved);
+    crate::providers::age::with_decrypt_scope(crate::providers::unlocking::for_request(
+        requested, resolve,
     ))
     .await
+}
+
+/// The secrets resolved through an age provider, with the value each one
+/// decrypts. Only these can reuse one another's decrypts.
+fn age_values(
+    config: &Config,
+    profile: &[String],
+    secrets: &IndexMap<String, SecretConfig>,
+) -> Result<Vec<(String, String)>> {
+    let providers = config.get_providers(profile)?;
+    let default_provider = config.get_default_provider(profile).ok().flatten();
+    let values = secrets.iter().filter_map(|(key, secret)| {
+        // Nothing is decrypted here for a forwarded secret
+        if crate::forward::forwards(config, key, secret) {
+            return None;
+        }
+        let (provider, value) = match &secret.sync {
+            Some(sync) => (sync.provider.as_str(), sync.value.as_str()),
+            None => (
+                secret.provider().or(default_provider.as_deref())?,
+                secret.value()?,
+            ),
+        };
+        (providers.get(provider)?.provider_type() == "age")
+            .then(|| (key.clone(), value.to_string()))
+    });
+    Ok(values.collect())
 }
 
 async fn resolve_secrets_batch_in_scope(
@@ -1787,15 +1817,22 @@ async fn try_get_secrets_batch(
     provider_secrets: &[(String, String)],
     auth_command: &mut Option<String>,
 ) -> Result<HashMap<String, Result<String>>> {
-    let provider = get_provider_resolved(
-        ctx.config,
-        ctx.profile,
-        ctx.provider_name,
-        ctx.provider_config,
-    )
-    .await?;
-    *auth_command = provider.auth_command();
-    Ok(provider.get_secrets_batch(provider_secrets).await)
+    let names: Vec<_> = provider_secrets
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect();
+    crate::providers::unlocking::for_secrets(names, async {
+        let provider = get_provider_resolved(
+            ctx.config,
+            ctx.profile,
+            ctx.provider_name,
+            ctx.provider_config,
+        )
+        .await?;
+        *auth_command = provider.auth_command();
+        Ok(provider.get_secrets_batch(provider_secrets).await)
+    })
+    .await
 }
 
 /// Process batch results and populate the results map
@@ -2209,6 +2246,32 @@ mod tests {
                 .and_then(|value| value.as_ref()),
             Some(&"postgres://cached-user@localhost/fnox".to_string())
         );
+    }
+
+    #[test]
+    fn only_age_secrets_can_share_a_decrypt() {
+        let config: Config = toml_edit::de::from_str(
+            r#"
+            default_provider = "age"
+            [providers.age]
+            type = "age"
+            recipients = []
+            [providers.plain]
+            type = "plain"
+            [secrets]
+            NAMED = { provider = "age", value = "ciphertext" }
+            DEFAULTED = { value = "ciphertext" }
+            EXPORTED = { provider = "plain", value = "ciphertext" }
+            "#,
+        )
+        .unwrap();
+        let profile = profile("default");
+        let secrets = config.get_secrets(&profile).unwrap();
+
+        let values = age_values(&config, &profile, &secrets).unwrap();
+
+        let names: Vec<_> = values.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["NAMED", "DEFAULTED"]);
     }
 
     #[tokio::test]

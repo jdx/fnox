@@ -204,7 +204,7 @@ int fnox_touch_id_validate_helper(const char *path_utf8, char **error_out) {
 int fnox_touch_id_get(const char *service_utf8, const char *account_utf8,
                       const char *reason_utf8, const char *executable_utf8,
                       const char *project_utf8, const char *command_utf8,
-                      char **value_out,
+                      const char *needed_for_utf8, char **value_out,
                       size_t *length_out, char **error_out) {
   @autoreleasepool {
     NSString *service = [NSString stringWithUTF8String:service_utf8];
@@ -213,7 +213,8 @@ int fnox_touch_id_get(const char *service_utf8, const char *account_utf8,
     NSString *executable = [NSString stringWithUTF8String:executable_utf8];
     NSString *project = [NSString stringWithUTF8String:project_utf8];
     NSString *command = [NSString stringWithUTF8String:command_utf8];
-    if (!service || !account || !reason || !executable || !project || !command ||
+    NSString *needed_for = [NSString stringWithUTF8String:needed_for_utf8];
+    if (!service || !account || !reason || !executable || !project || !command || !needed_for ||
         !value_out || !length_out || !error_out) {
       if (error_out) *error_out = fnox_copy_error(@"Invalid Touch ID Keychain request");
       return (int)errSecParam;
@@ -224,6 +225,7 @@ int fnox_touch_id_get(const char *service_utf8, const char *account_utf8,
     options.executable.canonical_path = executable.UTF8String ?: "";
     options.invoking_command = command.UTF8String ?: "";
     options.project_directory = project.UTF8String ?: "";
+    options.needed_for = needed_for.UTF8String ?: "";
     options.credential_source = "macOS Keychain · Touch ID protected";
     options.credential_scope = service.UTF8String ?: "";
     options.credential_access = true;

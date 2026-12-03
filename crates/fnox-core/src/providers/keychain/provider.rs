@@ -213,6 +213,7 @@ impl crate::providers::Provider for KeychainProvider {
                 )
                 .expect("current directory cannot contain NUL bytes");
                 let command_c = invoking_command_cstring();
+                let needed_for = crate::providers::unlocking::describe();
                 let result = spawn_keychain_blocking(move || {
                     get(
                         &service_c,
@@ -221,6 +222,7 @@ impl crate::providers::Provider for KeychainProvider {
                         &executable_c,
                         &project_c,
                         &command_c,
+                        needed_for.as_deref(),
                     )
                 })
                 .await?;
@@ -298,7 +300,9 @@ impl crate::providers::Provider for KeychainProvider {
     ) -> HashMap<String, Result<String>> {
         let mut results = HashMap::with_capacity(secrets.len());
         for (key, value) in secrets {
-            results.insert(key.clone(), self.get_secret(value).await);
+            let read = self.get_secret(value);
+            let result = crate::providers::unlocking::for_secrets(vec![key.clone()], read).await;
+            results.insert(key.clone(), result);
         }
         results
     }
@@ -378,6 +382,7 @@ impl crate::providers::Provider for KeychainProvider {
                             &executable_c,
                             &project_c,
                             &command_c,
+                            None,
                         );
                         let cleanup = delete(&service_c, &account_c);
                         (read, cleanup)

@@ -2,6 +2,12 @@
 #[doc(hidden)]
 pub const TOUCH_ID_HELPER_APPROVAL: u8 = 0xA5;
 
+/// Names the secrets a helper read is for. An environment variable rather than
+/// an argument, so a CLI and a `Fnox.app` helper of different versions still
+/// understand each other.
+#[cfg(target_os = "macos")]
+const NEEDED_FOR_ENV: &str = "FNOX_TOUCH_ID_NEEDED_FOR";
+
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub fn read_touch_id_for_helper(
@@ -14,7 +20,9 @@ pub fn read_touch_id_for_helper(
 ) -> std::result::Result<String, (i32, String)> {
     let to_c_string =
         |value: &str| std::ffi::CString::new(value).map_err(|error| (-50, error.to_string()));
+    let needed_for = crate::env::var(NEEDED_FOR_ENV).unwrap_or_default();
     native::get_on_main_thread(
+        &to_c_string(&needed_for)?,
         &to_c_string(service)?,
         &to_c_string(account)?,
         &to_c_string(reason)?,
@@ -118,6 +126,7 @@ pub(super) mod native {
             executable: *const c_char,
             project: *const c_char,
             command: *const c_char,
+            needed_for: *const c_char,
             value_out: *mut *mut c_char,
             length_out: *mut usize,
             error_out: *mut *mut c_char,
@@ -158,6 +167,7 @@ pub(super) mod native {
         executable: &CString,
         project: &CString,
         command: &CString,
+        needed_for: Option<&str>,
     ) -> std::result::Result<String, (i32, String)> {
         let output = run_touch_id_helper(
             &[
@@ -170,6 +180,7 @@ pub(super) mod native {
                 command.to_str().unwrap_or_default(),
             ],
             None,
+            needed_for,
         )?;
         String::from_utf8(output).map_err(|error| (-1, error.to_string()))
     }
@@ -187,6 +198,7 @@ pub(super) mod native {
     }
 
     pub(super) fn get_on_main_thread(
+        needed_for: &CString,
         service: &CString,
         account: &CString,
         reason: &CString,
@@ -207,6 +219,7 @@ pub(super) mod native {
                 executable.as_ptr(),
                 project.as_ptr(),
                 command.as_ptr(),
+                needed_for.as_ptr(),
                 &mut value,
                 &mut length,
                 &mut error,
@@ -243,6 +256,7 @@ pub(super) mod native {
                     reason.to_str().unwrap_or_default(),
                 ],
                 Some(value),
+                None,
             )?;
             return Ok(());
         }
@@ -297,6 +311,7 @@ pub(super) mod native {
                     service.to_str().unwrap_or_default(),
                     account.to_str().unwrap_or_default(),
                 ],
+                None,
                 None,
             )?;
             return Ok(());
@@ -394,6 +409,7 @@ pub(super) mod native {
     fn run_touch_id_helper(
         args: &[&str],
         input: Option<&[u8]>,
+        needed_for: Option<&str>,
     ) -> std::result::Result<Vec<u8>, (i32, String)> {
         use std::io::Write;
         use std::process::{Command, Stdio};
@@ -402,6 +418,10 @@ pub(super) mod native {
         validate_helper_signature(&executable)?;
         let mut command = Command::new(executable);
         command.args(args);
+        match needed_for {
+            Some(names) => command.env(super::NEEDED_FOR_ENV, names),
+            None => command.env_remove(super::NEEDED_FOR_ENV),
+        };
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         command.stdin(Stdio::piped());
         let mut child = command
