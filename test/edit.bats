@@ -1235,31 +1235,6 @@ EOT
 	assert_edit_leaves_file_unchanged --if-missing warn
 }
 
-@test "edit shows an overridden secret as stored and encrypts a value typed over it" {
-	cipher="$(grep '^TEST_SECRET' fnox.toml | sed 's/.*value = "\([^"]*\)".*/\1/')"
-	cat >fnox.local.toml <<'EOT'
-[secrets]
-TEST_SECRET = { default = "local-default" }
-EOT
-	cat >"$TEST_DIR/editor.sh" <<EOT
-#!/bin/sh
-grep -q 'value = "$cipher"' "\$1" || exit 1
-# Not sed: BSD sed rejects a substitution as long as an age ciphertext
-OLD='$cipher' perl -pi -e 's/\Q\$ENV{OLD}\E/changed789/' "\$1"
-EOT
-	chmod +x "$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep changed789 fnox.toml
-	assert_failure
-
-	rm fnox.local.toml
-	run fnox get TEST_SECRET
-	assert_success
-	assert_output "changed789"
-}
-
 @test "edit leaves an overridden secret alone when the override replaces its provider" {
 	write_plain_config <<'EOT'
 TOKEN = { provider = "plain", value = "stored" }
@@ -1286,187 +1261,63 @@ EOT
 	assert_edit_leaves_file_unchanged
 }
 
-@test "edit refuses to change the provider of an overridden secret without a new value" {
-	write_plain_config <<'EOT'
+# Run `fnox edit` with the given `sed` script applied, and expect a refusal
+assert_edit_refuses() {
+	cp fnox.toml fnox.toml.orig
+	printf '%s\n' "$1" >"$TEST_DIR/script.sed"
+	printf '#!/bin/sh\nsed -f "%s/script.sed" "$1" >"$1.new" && cat "$1.new" >"$1"\n' "$TEST_DIR" >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_failure
+	assert_output --partial "Cannot change the value or provider of secret 'TOKEN'"
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}
+
+write_overridden_config() {
+	write_plain_config
+	printf '[secrets]\nTOKEN = { default = "local-default" }\n' >fnox.local.toml
+}
+
+@test "edit refuses to change the value of an overridden secret" {
+	write_overridden_config <<'EOT'
 TOKEN = { provider = "plain", value = "stored" }
 EOT
-	printf '[secrets]\nTOKEN = { default = "local-default" }\n' >fnox.local.toml
-	cp fnox.toml fnox.toml.orig
-	printf '#!/bin/sh\nsed \047s/provider = "plain", value/provider = "other", value/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
-	chmod +x "$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_failure
-	assert_output --partial "Cannot change the provider of secret 'TOKEN'"
-	run diff fnox.toml.orig fnox.toml
-	assert_success
+	assert_edit_refuses 's/"stored"/"changed"/'
 }
 
-@test "edit refuses to name a provider for an overridden secret that uses the default one" {
-	write_plain_config <<'EOT'
+@test "edit refuses to change the provider of an overridden secret" {
+	write_overridden_config <<'EOT'
 TOKEN = { value = "stored" }
 EOT
-	printf '[secrets]\nTOKEN = { default = "local-default" }\n' >fnox.local.toml
-	cp fnox.toml fnox.toml.orig
-	printf '#!/bin/sh\nsed \047s/{ value = "stored"/{ provider = "plain", value = "stored"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
+	assert_edit_refuses 's/{ value/{ provider = "plain", value/'
+}
+
+@test "edit refuses to remove or add the value of an overridden secret" {
+	write_overridden_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+EOT
+	assert_edit_refuses 's/, value = "stored"//'
+
+	write_overridden_config <<'EOT'
+TOKEN = { default = "shared" }
+EOT
+	assert_edit_refuses 's/"shared"/"shared", value = "added"/'
+}
+
+@test "edit saves other changes to a file with an overridden secret" {
+	write_overridden_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+OTHER = { provider = "plain", value = "before" }
+EOT
+	printf '#!/bin/sh\nsed -e \047s/"before"/"after"/\047 -e \047s/value = "stored"/value = "stored", description = "d"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
 	chmod +x "$TEST_DIR/editor.sh"
 
 	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_failure
-	assert_output --partial "Cannot change the provider of secret 'TOKEN'"
-	run diff fnox.toml.orig fnox.toml
 	assert_success
-}
-
-# A secret naming no provider, overridden by a file whose default is `plain`
-write_overridden_without_provider() {
-	cat >fnox.toml <<EOT
-root = true
-$1
-
-$(printf '%s\n' "$AGE_PROVIDER")
-
-[secrets]
-TOKEN = { value = "stored" }
-EOT
-	cat >fnox.local.toml <<'EOT'
-default_provider = "plain"
-
-[providers.plain]
-type = "plain"
-
-[secrets]
-TOKEN = { default = "local-default" }
-EOT
-	printf '#!/bin/sh\nsed \047s/"stored"/"changed789"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
-	chmod +x "$TEST_DIR/editor.sh"
-}
-
-@test "edit does not store an overridden secret's new value with the overriding default provider" {
-	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	write_overridden_without_provider ""
-	cp fnox.toml fnox.toml.orig
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_failure
-	assert_output --partial "set \`provider\` on the secret"
-	run diff fnox.toml.orig fnox.toml
+	run grep 'value = "stored", description = "d"' fnox.toml
 	assert_success
-}
-
-@test "edit stores an overridden secret's new value with the file's own default provider" {
-	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	write_overridden_without_provider 'default_provider = "age"'
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep changed789 fnox.toml
-	assert_failure
-	rm fnox.local.toml
-	run fnox get TOKEN
-	assert_success
-	assert_output "changed789"
-}
-
-@test "edit uses a default provider changed in the editor for an overridden secret" {
-	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	write_overridden_without_provider 'default_provider = "age"'
-	printf '\n[providers.mine]\ntype = "plain"\n' >>fnox.toml
-	printf '#!/bin/sh\nsed -e \047s/"stored"/"changed789"/\047 -e \047s/^default_provider = "age"/default_provider = "mine"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep 'value = "changed789"' fnox.toml
-	assert_success
-}
-
-@test "edit follows an inherited default provider for an overridden profile secret" {
-	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	write_overridden_without_provider 'default_provider = "age"'
-	cat >>fnox.toml <<'EOT'
-
-[providers.mine]
-type = "plain"
-
-[profiles.base]
-default_provider = "mine"
-
-[profiles.prod]
-inherits = ["base"]
-
-[profiles.prod.secrets]
-PROD_TOKEN = { value = "stored-prod" }
-EOT
-	printf '\n[profiles.prod.secrets]\nPROD_TOKEN = { default = "local" }\n' >>fnox.local.toml
-	printf '#!/bin/sh\nsed \047s/"stored-prod"/"changed-prod"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep 'value = "changed-prod"' fnox.toml
-	assert_success
-}
-
-@test "edit uses a profile's own default provider when it inherits a profile from another file" {
-	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	write_overridden_without_provider 'default_provider = "age"'
-	cat >>fnox.toml <<'EOT'
-
-[providers.mine]
-type = "plain"
-
-[profiles.prod]
-default_provider = "mine"
-inherits = ["shared"]
-
-[profiles.prod.secrets]
-PROD_TOKEN = { value = "stored-prod" }
-EOT
-	cat >>fnox.local.toml <<'EOT'
-
-[profiles.shared.secrets]
-SHARED = { default = "shared" }
-
-[profiles.prod.secrets]
-PROD_TOKEN = { default = "local" }
-EOT
-	printf '#!/bin/sh\nsed \047s/"stored-prod"/"changed-prod"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep 'value = "changed-prod"' fnox.toml
-	assert_success
-}
-
-@test "edit uses an inherited default provider when a less specific profile is in another file" {
-	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
-	write_overridden_without_provider ""
-	cat >>fnox.toml <<'EOT'
-
-[providers.mine]
-type = "plain"
-
-[profiles.base]
-default_provider = "mine"
-inherits = ["shared"]
-
-[profiles.prod]
-inherits = ["base"]
-
-[profiles.prod.secrets]
-PROD_TOKEN = { value = "stored-prod" }
-EOT
-	cat >>fnox.local.toml <<'EOT'
-
-[profiles.shared.secrets]
-SHARED = { default = "shared" }
-
-[profiles.prod.secrets]
-PROD_TOKEN = { default = "local" }
-EOT
-	printf '#!/bin/sh\nsed \047s/"stored-prod"/"changed-prod"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
-
-	EDITOR="$TEST_DIR/editor.sh" run fnox edit
-	assert_success
-	run grep 'value = "changed-prod"' fnox.toml
+	run grep 'value = "after"' fnox.toml
 	assert_success
 }

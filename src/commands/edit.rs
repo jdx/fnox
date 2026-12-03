@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::Write as _;
@@ -35,10 +35,10 @@ const TEMP_FILE_HEADER: &str = "\
 /// `$VISUAL`, then `vi`, or `notepad` on Windows). An entry without a stored
 /// value, such as one with only a `default`, is shown as written. So is an
 /// entry that another file such as `fnox.local.toml` overrides: its stored
-/// value is not decrypted, and a value you type over it is stored with this
-/// entry's provider. When the editor exits, fnox stores each new or changed
-/// value with its provider and writes the file back, keeping your comments and
-/// formatting. Unchanged values keep their existing ciphertext.
+/// value is not decrypted, and changing its value or provider is refused until
+/// the override is removed. When the editor exits, fnox stores each new or
+/// changed value with its provider and writes the file back, keeping your
+/// comments and formatting. Unchanged values keep their existing ciphertext.
 ///
 /// With KEY, only that secret's resolved value is written, raw and without TOML,
 /// to a private temporary file for the active profile. If you change it, fnox
@@ -126,9 +126,6 @@ struct SecretEntry {
     /// Whether another file overrides this entry, which is then shown with its
     /// stored value as written
     is_overridden: bool,
-    /// For an overridden entry, the `default_provider` the edited file itself
-    /// declares for it, as saved
-    own_default_provider: Option<String>,
 }
 
 impl EditCommand {
@@ -217,12 +214,6 @@ impl EditCommand {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_default();
         let mut modified_config = edited_config.with_imports(&config_dir)?;
-        // What the file itself says, as saved, before taking anything from
-        // other files such as the one that overrides an entry
-        for entry in all_secrets.iter_mut().filter(|e| e.is_overridden) {
-            entry.own_default_provider =
-                Self::declared_default_provider(&modified_config, &entry.profile);
-        }
         // Providers that other files declare or add fields to are still needed to
         // re-encrypt secrets, so take them from the config as it will be saved
         modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
@@ -573,8 +564,7 @@ impl EditCommand {
         let profile_stack = vec![profile.to_string()];
         for (key, secret_config) in secrets {
             if Self::is_overridden(config, path, profile, key) {
-                // Nothing is read for it; its provider is checked if its value
-                // changes
+                // Nothing is read for it, and its value cannot be changed
                 all_secrets.push(SecretEntry {
                     profile: profile.to_string(),
                     key: key.clone(),
@@ -583,7 +573,6 @@ impl EditCommand {
                     is_read_only: false,
                     provider_name: secret_config.provider().map(String::from),
                     is_overridden: true,
-                    own_default_provider: None,
                 });
                 continue;
             }
@@ -602,7 +591,10 @@ impl EditCommand {
                     let provider =
                         get_provider_resolved(config, &profile_stack, prov_name, provider_config)
                             .await?;
-                    let is_read_only = Self::is_read_only_provider(&provider.capabilities());
+                    let capabilities = provider.capabilities();
+                    let is_read_only = capabilities.contains(&ProviderCapability::RemoteRead)
+                        && !capabilities.contains(&ProviderCapability::Encryption)
+                        && !capabilities.contains(&ProviderCapability::RemoteStorage);
                     (is_read_only, Some(prov_name.clone()))
                 } else {
                     (false, provider_name)
@@ -619,7 +611,6 @@ impl EditCommand {
                 is_read_only,
                 provider_name: resolved_provider_name,
                 is_overridden: false,
-                own_default_provider: None,
             });
         }
         Ok(())
@@ -688,44 +679,6 @@ impl EditCommand {
                 .flatten();
         }
         Ok(())
-    }
-
-    /// The `default_provider` that `config` names for `profile`, following the
-    /// profiles it inherits. None if it names none, or if a profile it does not
-    /// hold applies over every one that does, so the default cannot be known.
-    fn declared_default_provider(config: &Config, profile: &str) -> Option<String> {
-        // Stand in empty profiles for the missing ones, to order the chain
-        let mut chain = config.clone();
-        let mut missing = HashSet::new();
-        let stack = loop {
-            match chain.resolve_profiles(&[profile.to_string()]) {
-                Ok(stack) => break stack,
-                Err(FnoxError::ProfileNotFound { profile, .. })
-                    if missing.insert(profile.clone()) =>
-                {
-                    chain
-                        .profiles
-                        .insert(profile, crate::config::ProfileConfig::new());
-                }
-                Err(_) => return None,
-            }
-        };
-        for name in stack.iter().rev().filter(|name| *name != "default") {
-            if missing.contains(name) {
-                return None;
-            }
-            if let Some(default) = chain.profiles.get(name).and_then(|p| p.default_provider()) {
-                return Some(default.to_string());
-            }
-        }
-        config.default_provider().map(String::from)
-    }
-
-    /// Whether a provider with these capabilities can only be read
-    fn is_read_only_provider(capabilities: &[ProviderCapability]) -> bool {
-        capabilities.contains(&ProviderCapability::RemoteRead)
-            && !capabilities.contains(&ProviderCapability::Encryption)
-            && !capabilities.contains(&ProviderCapability::RemoteStorage)
     }
 
     /// Create a temporary file with decrypted secrets
@@ -977,6 +930,26 @@ impl EditCommand {
                 )));
             }
 
+            // An overridden entry was shown as written. Which provider a new
+            // value would belong to depends on files this entry does not see,
+            // so its value and provider stay as they are.
+            if let Some(entry) = secrets_map.get(&lookup_key)
+                && entry.is_overridden
+            {
+                let original = &entry.original_config;
+                // A `source` value lives in its own file, never in the entry
+                let written = original.value().filter(|_| original.source.is_none());
+                let holds_value = plaintext.is_some() || original.value().is_some();
+                if plaintext != written
+                    || (holds_value && explicit_provider.as_deref() != original.provider())
+                {
+                    return Err(FnoxError::Config(format!(
+                        "Cannot change the value or provider of secret '{key_str}' while another file such as `fnox.local.toml` overrides it; remove the override first"
+                    )));
+                }
+                continue;
+            }
+
             let Some(plaintext) = plaintext else {
                 continue;
             };
@@ -1035,8 +1008,7 @@ impl EditCommand {
             // Check if this is an existing secret or a new one
             if let Some(secret_entry) = secrets_map.get(&lookup_key) {
                 // The editor showed the plaintext, or left the stored value when
-                // the entry is overridden or nothing resolved (say,
-                // `--if-missing warn`)
+                // nothing resolved (say, `--if-missing warn`)
                 let shown = secret_entry
                     .plaintext_value
                     .as_deref()
@@ -1080,12 +1052,10 @@ impl EditCommand {
                     continue;
                 }
 
-                // Re-encrypting the stored value would encrypt it a second time.
-                // An overridden entry's `default_provider` is not looked up, so
-                // its value may be stored with one even if it names none.
+                // Re-encrypting the stored value would encrypt it a second time
                 if !value_changed
                     && secret_entry.plaintext_value.is_none()
-                    && (secret_entry.is_overridden || secret_entry.provider_name.is_some())
+                    && secret_entry.provider_name.is_some()
                 {
                     return Err(FnoxError::Config(format!(
                         "Cannot change the provider of secret '{key_str}' while its value is not decrypted; enter a new value as well"
@@ -1097,17 +1067,8 @@ impl EditCommand {
                 tracing::debug!("Secret '{}' changed, re-encrypting", key_str);
                 let provider_to_use = if let Some(ref prov) = explicit_provider {
                     Some(prov.clone())
-                } else if !secret_entry.is_overridden {
-                    config.get_default_provider(&profile_stack)?
-                } else if let Some(ref own) = secret_entry.own_default_provider {
-                    Some(own.clone())
-                } else if config.get_default_provider(&profile_stack)?.is_none() {
-                    None
                 } else {
-                    // The default may be the overriding file's, such as `plain`
-                    return Err(FnoxError::Config(format!(
-                        "Secret '{key_str}' is overridden by another file and this file sets no `default_provider` for it; set `provider` on the secret to store a new value"
-                    )));
+                    config.get_default_provider(&profile_stack)?
                 };
                 let encrypted_value = if let Some(provider_name) = provider_to_use {
                     let providers = config.get_providers(&profile_stack)?;
@@ -1119,15 +1080,6 @@ impl EditCommand {
                             provider_config,
                         )
                         .await?;
-                        // An overridden entry's provider was not looked at
-                        // when it was collected
-                        if secret_entry.is_overridden
-                            && Self::is_read_only_provider(&provider.capabilities())
-                        {
-                            return Err(FnoxError::Config(format!(
-                                "Cannot modify read-only secret '{key_str}' from provider '{provider_name}'"
-                            )));
-                        }
                         provider
                             .put_secret_with_options(&key_str, plaintext, options)
                             .await?
