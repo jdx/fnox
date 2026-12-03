@@ -29,6 +29,8 @@ pub struct Saved {
     pub summary: String,
     /// Set when the value was written but something still needs attention
     pub warning: Option<String>,
+    /// A daemon could not be cleared, so its cache may predate this save
+    pub daemon_stale: bool,
 }
 
 impl SaveRequest {
@@ -122,6 +124,7 @@ impl SaveRequest {
         let mut saved = written.read_back(&context).unwrap_or_else(|e| Saved {
             config: None,
             summary: String::new(),
+            daemon_stale: false,
             warning: Some(format!(
                 "Saved {} to {}, but failed to reload the config: {}",
                 written.key,
@@ -129,6 +132,7 @@ impl SaveRequest {
                 describe(&e)
             )),
         });
+        saved.daemon_stale = cleared.is_some();
         let warnings: Vec<String> = cleared.into_iter().chain(saved.warning.take()).collect();
         saved.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         Ok(saved)
@@ -200,6 +204,7 @@ impl Written {
             config: Some(config),
             summary,
             warning,
+            daemon_stale: false,
         })
     }
 }
