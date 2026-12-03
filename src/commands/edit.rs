@@ -939,10 +939,7 @@ impl EditCommand {
                 let original = &entry.original_config;
                 // A `source` value lives in its own file, never in the entry
                 let written = original.value().filter(|_| original.source.is_none());
-                let holds_value = plaintext.is_some() || original.value().is_some();
-                if plaintext != written
-                    || (holds_value && explicit_provider.as_deref() != original.provider())
-                {
+                if plaintext != written || explicit_provider.as_deref() != original.provider() {
                     return Err(FnoxError::Config(format!(
                         "Cannot change the value or provider of secret '{key_str}' while another file such as `fnox.local.toml` overrides it; remove the override first"
                     )));

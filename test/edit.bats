@@ -1306,6 +1306,13 @@ EOT
 	assert_edit_refuses 's/"shared"/"shared", value = "added"/'
 }
 
+@test "edit refuses to add a provider to an overridden secret without a value" {
+	write_overridden_config <<'EOT'
+TOKEN = { default = "shared" }
+EOT
+	assert_edit_refuses 's/"shared"/"shared", provider = "plain"/'
+}
+
 @test "edit saves other changes to a file with an overridden secret" {
 	write_overridden_config <<'EOT'
 TOKEN = { provider = "plain", value = "stored" }
