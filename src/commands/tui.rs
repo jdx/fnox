@@ -22,9 +22,9 @@ impl Drop for TerminalGuard {
 /// Browse secrets in an interactive terminal dashboard
 ///
 /// Opens a full-screen view of the active profile's secrets and providers, where
-/// you can filter, switch profiles, reveal values, and copy them. Edits made in
-/// the dashboard are not saved; use `fnox set` or `fnox remove` to change the
-/// config. Providers that need a touch or PIN are skipped.
+/// you can filter, switch profiles, reveal values, copy them, and edit or add
+/// secrets. Edits are saved the way `fnox set` saves them; use `fnox remove` to
+/// delete a secret. Providers that need a touch or PIN are skipped.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox tui", header = "Open the dashboard"),
@@ -53,7 +53,8 @@ impl TuiCommand {
 
         // Create app state
         let daemon_context = crate::daemon::ResolveContext::from_cli(cli);
-        let mut app = App::new(config, profile, daemon_context)?;
+        let mut app = App::new(config, profile, daemon_context)?
+            .with_write_options(cli.write_profile.clone(), cli.walk_up);
 
         // Create event handler
         let mut events = EventHandler::new(Duration::from_millis(250));

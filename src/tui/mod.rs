@@ -4,6 +4,7 @@
 
 mod app;
 mod event;
+mod save;
 pub mod terminal;
 pub mod ui;
 

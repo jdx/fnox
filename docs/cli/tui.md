@@ -10,7 +10,7 @@ description: "Browse secrets in an interactive terminal dashboard. Usage, flags,
 
 Browse secrets in an interactive terminal dashboard
 
-Opens a full-screen view of the active profile's secrets and providers, where you can filter, switch profiles, reveal values, and copy them. Edits made in the dashboard are not saved; use `fnox set` or `fnox remove` to change the config. Providers that need a touch or PIN are skipped.
+Opens a full-screen view of the active profile's secrets and providers, where you can filter, switch profiles, reveal values, copy them, and edit or add secrets. Edits are saved the way `fnox set` saves them; use `fnox remove` to delete a secret. Providers that need a touch or PIN are skipped.
 
 ## Flags
 

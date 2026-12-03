@@ -101,7 +101,7 @@ pub(crate) fn stores_securely(
 }
 
 /// Return whether a loaded secret came from the table this command will update.
-fn secret_belongs_to_target(
+pub(crate) fn secret_belongs_to_target(
     secret: &config::SecretConfig,
     target_path: &Path,
     write_profile: &str,
@@ -276,6 +276,33 @@ pub struct SetCommand {
 }
 
 impl SetCommand {
+    /// `fnox set KEY VALUE` with every flag left off, for callers that already
+    /// hold the value, such as `fnox tui`
+    pub(crate) fn with_value(key: &str, value: String) -> Self {
+        Self {
+            key: Some(key.to_string()),
+            value: Some(value),
+            description: None,
+            url: None,
+            open: false,
+            global: false,
+            key_name: None,
+            dry_run: false,
+            provider: None,
+            base64_encode: false,
+            default: None,
+            file: None,
+            force: false,
+            from_file: None,
+            generate: false,
+            generate_type: GenerateKind::Password,
+            if_missing: None,
+            length: None,
+            show: false,
+            source: None,
+        }
+    }
+
     /// The secret name; `run_at` checks that it is set before anything reads it
     fn key(&self) -> &str {
         self.key.as_deref().unwrap_or_default()

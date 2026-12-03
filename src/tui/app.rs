@@ -11,6 +11,7 @@ use crate::config::{Config, SecretConfig};
 use crate::daemon::{Purpose, ResolveContext};
 use crate::error::Result;
 use crate::tui::event::Event;
+use crate::tui::save::{SaveRequest, Saved, describe};
 
 /// Focus area in the TUI
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub enum Popup {
 pub struct EditState {
     pub key: String,
     pub value: String,
+    /// Value when the popup opened; saving it unchanged writes nothing
+    pub original: String,
     pub cursor: usize,
 }
 
@@ -64,6 +67,19 @@ pub enum Message {
     },
     /// Error occurred (includes resolution_id to handle race conditions)
     Error { resolution_id: u64, message: String },
+    /// A save started from the edit or set popup has finished
+    SecretSaved(Box<std::result::Result<Saved, String>>),
+}
+
+/// A save that is still running
+#[derive(Debug)]
+struct PendingSave {
+    key: String,
+    profile_stack: Vec<String>,
+    /// The popup the value was entered in, reopened if the save fails
+    draft: Popup,
+    /// Whether quitting was already requested once during this save
+    quit_requested: bool,
 }
 
 /// Main application state
@@ -88,6 +104,18 @@ pub struct App {
 
     /// Active profile overlay stack used for secret resolution.
     pub profile_stack: Vec<String>,
+
+    /// `--write-profile`, which applies while the starting profiles are active
+    write_profile: Option<String>,
+
+    /// The profiles the dashboard started with
+    initial_profile_stack: Vec<String>,
+
+    /// `--walk-up`
+    walk_up: bool,
+
+    /// The save in progress, if any; only one runs at a time
+    pending_save: Option<PendingSave>,
 
     /// Available profiles
     pub available_profiles: Vec<String>,
@@ -161,11 +189,7 @@ impl App {
             .collect();
         let secrets = config.get_secrets(&profile_stack)?;
 
-        // Build list of available profiles
-        let mut available_profiles = vec!["default".to_string()];
-        available_profiles.extend(config.profiles.keys().cloned());
-        available_profiles.sort();
-        available_profiles.dedup();
+        let available_profiles = Self::profile_choices(&config);
 
         Ok(Self {
             running: true,
@@ -174,7 +198,11 @@ impl App {
             config,
             daemon_context,
             profile,
+            initial_profile_stack: profile_stack.clone(),
             profile_stack,
+            write_profile: None,
+            walk_up: false,
+            pending_save: None,
             available_profiles,
             profile_picker_index: 0,
             providers,
@@ -196,6 +224,26 @@ impl App {
             providers_scroll_offset: 0,
             secrets_scroll_offset: 0,
         })
+    }
+
+    /// Set the flags that decide where a saved value goes, as for `fnox set`
+    pub fn with_write_options(mut self, write_profile: Option<String>, walk_up: bool) -> Self {
+        self.write_profile = write_profile;
+        self.walk_up = walk_up;
+        self
+    }
+
+    /// The secret being saved, if a save is running
+    pub fn saving_key(&self) -> Option<&str> {
+        self.pending_save.as_ref().map(|save| save.key.as_str())
+    }
+
+    fn profile_choices(config: &Config) -> Vec<String> {
+        let mut profiles = vec!["default".to_string()];
+        profiles.extend(config.profiles.keys().cloned());
+        profiles.sort();
+        profiles.dedup();
+        profiles
     }
 
     /// Set the event channel sender
@@ -314,6 +362,7 @@ impl App {
                 self.loading_secrets.clear();
                 self.initial_loading = false;
             }
+            Message::SecretSaved(result) => self.finish_save(*result),
         }
     }
 
@@ -322,8 +371,9 @@ impl App {
         // Clear status message on any keypress
         self.status_message = None;
 
-        // Clear error on any keypress
-        if self.error_message.is_some() && self.popup == Popup::None && !self.searching {
+        // Clear error on any keypress. A save error sits on top of the reopened
+        // popup, so the key must not reach it.
+        if self.error_message.is_some() && !self.searching {
             self.error_message = None;
             return;
         }
@@ -411,10 +461,10 @@ impl App {
         // Normal mode
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => {
-                self.running = false;
+                self.quit();
             }
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.running = false;
+                self.quit();
             }
             KeyCode::Tab => {
                 self.focus = match self.focus {
@@ -495,7 +545,7 @@ impl App {
                 if self.focus == Focus::Secrets => {
                     self.open_edit_secret();
                 }
-            KeyCode::Char('s') => {
+            KeyCode::Char('s') if !self.reject_while_saving() => {
                 // Set/create a new secret
                 self.popup = Popup::SetSecret(SetState {
                     key: String::new(),
@@ -620,11 +670,57 @@ impl App {
         }
     }
 
+    /// Quit, asking for a second keypress if a save would be cut off
+    fn quit(&mut self) {
+        match &mut self.pending_save {
+            Some(save) if !save.quit_requested => {
+                save.quit_requested = true;
+                self.status_message = Some(format!(
+                    "Still saving {}; press q again to quit anyway",
+                    save.key
+                ));
+            }
+            _ => self.running = false,
+        }
+    }
+
+    /// Whether a running save blocks starting another one
+    fn reject_while_saving(&mut self) -> bool {
+        let Some(save) = &self.pending_save else {
+            return false;
+        };
+        self.status_message = Some(format!("Still saving {}", save.key));
+        true
+    }
+
     /// Open edit dialog for selected secret
     fn open_edit_secret(&mut self) {
+        if self.reject_while_saving() {
+            return;
+        }
         let Some(key) = self.selected_secret().cloned() else {
             return;
         };
+
+        // The popup is filled with the resolved value, which for these is only
+        // part of what is stored; saving it would drop the rest
+        if self
+            .secrets
+            .get(&key)
+            .is_some_and(|secret| secret.json_path.is_some() || secret.line.is_some())
+        {
+            self.error_message = Some(format!(
+                "{key} reads part of its stored value (json_path or line). Press s to enter the whole value, or use fnox set."
+            ));
+            return;
+        }
+
+        // An empty popup for a value that is still loading would look like an
+        // empty secret
+        if self.initial_loading {
+            self.error_message = Some("Secrets are still loading".to_string());
+            return;
+        }
 
         // Get current value if resolved
         let current_value = self
@@ -636,6 +732,7 @@ impl App {
         let cursor = current_value.chars().count();
         self.popup = Popup::EditSecret(EditState {
             key,
+            original: current_value.clone(),
             value: current_value,
             cursor,
         });
@@ -653,14 +750,14 @@ impl App {
             }
             KeyCode::Enter => {
                 // Save the edited value
+                if state.value == state.original {
+                    self.popup = Popup::None;
+                    self.status_message = Some("No changes".to_string());
+                    return;
+                }
                 let key = state.key.clone();
                 let value = state.value.clone();
-                self.popup = Popup::None;
-
-                // Note: Actually saving would require modifying the config file
-                // For now, just update the in-memory resolved value
-                self.resolved_values.insert(key.clone(), Some(value));
-                self.status_message = Some(format!("Updated {} (in memory only)", key));
+                self.start_save(key, value);
             }
             KeyCode::Backspace if state.cursor > 0 => {
                 Self::remove_char_at(&mut state.value, state.cursor - 1);
@@ -695,11 +792,6 @@ impl App {
             return;
         };
 
-        // Clear error on any keypress except Esc (which closes the popup)
-        if key.code != KeyCode::Esc {
-            self.error_message = None;
-        }
-
         match key.code {
             KeyCode::Esc => {
                 self.popup = Popup::None;
@@ -726,15 +818,7 @@ impl App {
                 // Save the new secret
                 let key = state.key.clone();
                 let value = state.value.clone();
-                self.popup = Popup::None;
-
-                // Note: Actually saving would require modifying the config file
-                // For now, just update the in-memory state
-                let mut secret_config = SecretConfig::new();
-                secret_config.set_value(Some(value.clone()));
-                self.secrets.insert(key.clone(), secret_config);
-                self.resolved_values.insert(key.clone(), Some(value));
-                self.status_message = Some(format!("Set {} (in memory only)", key));
+                self.start_save(key, value);
             }
             KeyCode::Backspace if state.cursor > 0 => {
                 let field = match state.field {
@@ -772,6 +856,110 @@ impl App {
                 state.cursor += 1;
             }
             _ => {}
+        }
+    }
+
+    /// Close the popup and store `value` in the background, since a provider
+    /// can take a while
+    fn start_save(&mut self, key: String, value: String) {
+        let Some(tx) = self.event_tx.clone() else {
+            self.error_message = Some("Cannot save: the event loop is not running".to_string());
+            return;
+        };
+        let draft = std::mem::replace(&mut self.popup, Popup::None);
+        let write_profile = self
+            .write_profile
+            .clone()
+            .filter(|_| self.profile_stack == self.initial_profile_stack);
+        let request = SaveRequest {
+            context: self.daemon_context.clone(),
+            profile_stack: self.profile_stack.clone(),
+            write_profile,
+            walk_up: self.walk_up,
+            key: key.clone(),
+            value,
+        };
+        self.pending_save = Some(PendingSave {
+            key,
+            profile_stack: self.profile_stack.clone(),
+            draft,
+            quit_requested: false,
+        });
+        tokio::spawn(async move {
+            // A second task, so a panic is reported instead of leaving the save
+            // pending forever
+            let result = match tokio::spawn(request.run()).await {
+                Ok(result) => result.map_err(|e| describe(&e)),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(Event::Message(Message::SecretSaved(Box::new(result))));
+        });
+    }
+
+    /// Show the outcome of a save and pick up the config it wrote
+    fn finish_save(&mut self, result: std::result::Result<Saved, String>) {
+        let Some(pending) = self.pending_save.take() else {
+            return;
+        };
+        let saved = match result {
+            Ok(saved) => saved,
+            Err(message) => {
+                self.error_message = Some(format!("Failed to save {}: {message}", pending.key));
+                if self.popup == Popup::None && self.profile_stack == pending.profile_stack {
+                    self.popup = pending.draft;
+                }
+                return;
+            }
+        };
+
+        let (secrets, providers) = match (
+            saved.config.get_secrets(&self.profile_stack),
+            saved.config.get_providers(&self.profile_stack),
+        ) {
+            (Ok(secrets), Ok(providers)) => (secrets, providers),
+            (Err(e), _) | (_, Err(e)) => {
+                self.error_message = Some(format!(
+                    "Saved {}, but failed to reload the config: {e}",
+                    pending.key
+                ));
+                return;
+            }
+        };
+
+        let selected = self.selected_secret().cloned();
+        self.available_profiles = Self::profile_choices(&saved.config);
+        self.config = saved.config;
+        self.secrets = secrets;
+        self.providers = providers.keys().cloned().collect();
+        self.provider_index = self
+            .provider_index
+            .min(self.providers.len().saturating_sub(1));
+
+        // Select the saved secret if it is listed, else keep the selection
+        let filtered = self.filtered_secrets();
+        let index = filtered
+            .iter()
+            .position(|key| **key == pending.key)
+            .or_else(|| {
+                filtered
+                    .iter()
+                    .position(|key| Some(*key) == selected.as_ref())
+            });
+        let last = filtered.len().saturating_sub(1);
+        self.secret_index = index.unwrap_or_else(|| self.secret_index.min(last));
+
+        if self.initial_loading || self.profile_stack != pending.profile_stack {
+            // A running resolution uses the old config, and another profile may
+            // read the key differently
+            self.refresh();
+        } else if let Some(value) = saved.value {
+            self.resolved_values
+                .insert(pending.key.clone(), Some(value));
+        }
+
+        match saved.warning {
+            Some(warning) => self.error_message = Some(warning),
+            None => self.status_message = Some(saved.summary),
         }
     }
 
@@ -857,5 +1045,261 @@ impl App {
                 self.secret_index = new_index.clamp(0, filtered.len() as i32 - 1) as usize;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    const AGE_RECIPIENT: &str = "age1cdk0klj88zzhg0ncfhe4ul9ja5k58w2st3fpkhmy0f46vlsuh5wq0s0gr9";
+
+    /// An app over `config`, as `fnox -c <config> tui` would start it
+    fn app(config: &Path, profile: &str) -> (App, mpsc::UnboundedReceiver<Event>) {
+        let context = ResolveContext {
+            config: config.to_path_buf(),
+            profile: vec![profile.to_string()],
+            age_key_file: None,
+            if_missing: None,
+            no_defaults: false,
+            non_interactive: true,
+            no_daemon: true,
+        };
+        let mut app = App::new(
+            Config::load_smart(config).unwrap(),
+            vec![profile.to_string()],
+            context,
+        )
+        .unwrap();
+        app.initial_loading = false;
+        let (tx, rx) = mpsc::unbounded_channel();
+        app.set_event_tx(tx);
+        (app, rx)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        text.chars().for_each(|c| press(app, KeyCode::Char(c)));
+    }
+
+    async fn finish_save(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
+        let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("the save should finish")
+            .unwrap();
+        let Event::Message(message) = event else {
+            panic!("unexpected event: {event:?}");
+        };
+        app.handle_message(message);
+    }
+
+    fn set_new(app: &mut App, key: &str, value: &str) {
+        press(app, KeyCode::Char('s'));
+        type_text(app, key);
+        press(app, KeyCode::Tab);
+        type_text(app, value);
+        press(app, KeyCode::Enter);
+    }
+
+    /// Edit the first secret, whose resolved value is `current`
+    fn edit_first(app: &mut App, current: &str, appended: &str) {
+        let key = app.selected_secret().unwrap().clone();
+        app.resolved_values.insert(key, Some(current.to_string()));
+        press(app, KeyCode::Char('e'));
+        type_text(app, appended);
+        press(app, KeyCode::Enter);
+    }
+
+    fn write_config(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.toml");
+        std::fs::write(&path, content).unwrap();
+        (dir, path)
+    }
+
+    #[tokio::test]
+    async fn new_secret_is_encrypted_with_the_default_provider_and_survives_a_restart() {
+        let (_dir, path) = write_config(&format!(
+            r#"# keep this comment
+default_provider = "age"
+
+[providers.age]
+type = "age"
+recipients = ["{AGE_RECIPIENT}"]
+"#
+        ));
+        let (mut app, mut rx) = app(&path, "default");
+
+        set_new(&mut app, "API_TOKEN", "hunter2");
+        assert_eq!(app.saving_key(), Some("API_TOKEN"));
+        finish_save(&mut app, &mut rx).await;
+
+        assert_eq!(app.error_message, None);
+        assert_eq!(app.selected_secret().unwrap(), "API_TOKEN");
+        assert_eq!(app.resolved_values["API_TOKEN"].as_deref(), Some("hunter2"));
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("# keep this comment"));
+        assert!(!content.contains("hunter2"));
+        let restarted = Config::load_smart(&path).unwrap();
+        let secret = &restarted.secrets["API_TOKEN"];
+        assert_eq!(secret.provider(), Some("age"));
+        assert!(secret.value().is_some());
+    }
+
+    #[tokio::test]
+    async fn edit_keeps_the_settings_and_remote_key_name_in_the_active_profile() {
+        let (dir, path) = write_config(
+            r#"[providers.store]
+type = "lua"
+plugin = "./store.lua"
+
+[profiles.staging.secrets]
+DB = { provider = "store", value = "prod/db", description = "database", sensitive = false }
+"#,
+        );
+        let stored = dir.path().join("stored");
+        std::fs::write(
+            dir.path().join("store.lua"),
+            format!(
+                r#"return {{
+  get = function(ctx, ref) return "old" end,
+  put = function(ctx, key, value)
+    local file = assert(io.open([[{}]], "w"))
+    file:write(key, "=", value)
+    file:close()
+    return key
+  end,
+}}"#,
+                stored.display()
+            ),
+        )
+        .unwrap();
+        let (mut app, mut rx) = app(&path, "staging");
+
+        edit_first(&mut app, "old", "er");
+        finish_save(&mut app, &mut rx).await;
+
+        assert_eq!(app.error_message, None);
+        assert_eq!(std::fs::read_to_string(&stored).unwrap(), "prod/db=older");
+        assert_eq!(app.resolved_values["DB"].as_deref(), Some("older"));
+        let restarted = Config::load_smart(&path).unwrap();
+        assert!(!restarted.secrets.contains_key("DB"));
+        let secret = &restarted.profiles["staging"].secrets["DB"];
+        assert_eq!(secret.provider(), Some("store"));
+        assert_eq!(secret.value(), Some("prod/db"));
+        assert_eq!(secret.description.as_deref(), Some("database"));
+        assert_eq!(secret.sensitive, Some(false));
+    }
+
+    #[tokio::test]
+    async fn without_a_default_provider_the_value_is_saved_in_plain_text_and_said_so() {
+        // With one provider fnox would pick it; with two and no default, none
+        let (_dir, path) = write_config(
+            r#"[providers.one]
+type = "plain"
+
+[providers.two]
+type = "plain"
+"#,
+        );
+        let (mut app, mut rx) = app(&path, "default");
+
+        set_new(&mut app, "LOG_LEVEL", "debug");
+        finish_save(&mut app, &mut rx).await;
+
+        assert_eq!(app.error_message, None);
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .ends_with("in plain text")
+        );
+        let restarted = Config::load_smart(&path).unwrap();
+        assert_eq!(restarted.secrets["LOG_LEVEL"].value(), Some("debug"));
+    }
+
+    #[tokio::test]
+    async fn failed_save_shows_the_error_and_keeps_the_typed_value() {
+        let original = r#"[secrets]
+TOKEN = { provider = "missing", value = "ref" }
+"#;
+        let (_dir, path) = write_config(original);
+        let (mut app, mut rx) = app(&path, "default");
+
+        edit_first(&mut app, "old", "er");
+        finish_save(&mut app, &mut rx).await;
+
+        let error = app.error_message.clone().unwrap();
+        assert!(error.contains("Failed to save TOKEN"), "{error}");
+        assert!(error.contains("missing"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        // The first key dismisses the error without touching the value
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.error_message, None);
+        let Popup::EditSecret(state) = &app.popup else {
+            panic!("the edit popup should reopen");
+        };
+        assert_eq!(state.value, "older");
+    }
+
+    #[tokio::test]
+    async fn unchanged_edit_writes_nothing() {
+        let original = r#"[secrets]
+TOKEN = { default = "fallback" }
+"#;
+        let (_dir, path) = write_config(original);
+        let (mut app, _rx) = app(&path, "default");
+
+        edit_first(&mut app, "fallback", "");
+
+        assert_eq!(app.saving_key(), None);
+        assert_eq!(app.popup, Popup::None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn json_path_secret_cannot_be_overwritten_with_its_extracted_part() {
+        let original = r#"[secrets]
+USER = { default = '{"user":"a","password":"b"}', json_path = "user" }
+"#;
+        let (_dir, path) = write_config(original);
+        let (mut app, mut rx) = app(&path, "default");
+
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.popup, Popup::None);
+        assert!(app.error_message.as_deref().unwrap().contains("json_path"));
+
+        press(&mut app, KeyCode::Esc);
+        set_new(&mut app, "bad=name", "value");
+        finish_save(&mut app, &mut rx).await;
+        assert!(app.error_message.as_deref().unwrap().contains("bad=name"));
+
+        press(&mut app, KeyCode::Esc);
+        app.popup = Popup::None;
+        set_new(&mut app, "USER", "not json");
+        finish_save(&mut app, &mut rx).await;
+
+        assert!(app.error_message.is_some());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn quitting_during_a_save_takes_a_second_keypress() {
+        let (_dir, path) = write_config("");
+        let (mut app, mut rx) = app(&path, "default");
+
+        set_new(&mut app, "A", "1");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.popup, Popup::None);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.running);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.running);
+        finish_save(&mut app, &mut rx).await;
     }
 }

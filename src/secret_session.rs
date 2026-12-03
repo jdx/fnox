@@ -17,7 +17,6 @@ use crate::commands::set::{SetCommand, local_target_path, storage_provider, stor
 use crate::config::{self, Config, SecretConfig};
 use crate::daemon::{Purpose, ResolveContext};
 use crate::error::{FnoxError, Result};
-use crate::generate::GenerateKind;
 
 /// Where a new value for a secret would be stored
 pub enum StorageProvider {
@@ -427,28 +426,7 @@ impl SecretSession {
         value: String,
         target: &Path,
     ) -> Result<()> {
-        let set = SetCommand {
-            key: Some(name.to_string()),
-            value: Some(value),
-            description: None,
-            url: None,
-            open: false,
-            global: false,
-            key_name: None,
-            dry_run: false,
-            provider: None,
-            base64_encode: false,
-            default: None,
-            file: None,
-            force: false,
-            from_file: None,
-            generate: false,
-            generate_type: GenerateKind::Password,
-            if_missing: None,
-            length: None,
-            show: false,
-            source: None,
-        };
+        let set = SetCommand::with_value(name, value);
         set.store_at(
             config,
             &self.profile,
