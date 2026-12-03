@@ -1258,3 +1258,18 @@ EOT
 
 	assert_edit_leaves_file_unchanged --if-missing warn
 }
+
+@test "edit keeps the effective value in the environment for an overridden secret" {
+	write_plain_config <<'EOT'
+TOKEN = { provider = "plain", value = "stored" }
+EOT
+	printf '[secrets]\nTOKEN = { provider = "plain", value = "effective" }\n' >fnox.local.toml
+	# The editor inherits the environment that providers read when saving
+	printf '#!/bin/sh\nprintf "%%s" "$TOKEN" >"%s/seen"\n' "$TEST_DIR" >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run cat "$TEST_DIR/seen"
+	assert_output "effective"
+}

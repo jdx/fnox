@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -12,6 +11,7 @@ use toml_edit::{DocumentMut, Table, Value};
 use crate::commands::Cli;
 use crate::commands::set::SetCommand;
 use crate::config::{Config, SecretConfig};
+use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
 use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
@@ -657,13 +657,33 @@ impl EditCommand {
                     &secrets,
                     std::slice::from_ref(&entry.key),
                 )?;
-                secret_resolver::resolve_secrets_batch(config, &profile_stack, &batch)
-                    .await?
-                    .swap_remove(&entry.key)
-                    .flatten()
+                // Resolving exports what it reads. Put the environment back, so
+                // a value that is overridden cannot replace the effective one
+                // that providers read when saving
+                let environment: Vec<_> = batch
+                    .keys()
+                    .map(|key| (key.clone(), env::var_os(key)))
+                    .collect();
+                let resolved =
+                    secret_resolver::resolve_secrets_batch(config, &profile_stack, &batch).await;
+                Self::restore_environment(environment);
+                resolved?.swap_remove(&entry.key).flatten()
             };
         }
         Ok(())
+    }
+
+    /// Set each variable back to the value it had, unsetting those that had none
+    fn restore_environment(environment: Vec<(String, Option<std::ffi::OsString>)>) {
+        for (key, value) in environment {
+            if env::var_os(&key) == value {
+                continue;
+            }
+            match value {
+                Some(value) => env::set_var(key, value),
+                None => env::remove_var(key),
+            }
+        }
     }
 
     /// In edit mode, `if_missing` is "error" to get the actual error
