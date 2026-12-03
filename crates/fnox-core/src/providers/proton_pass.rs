@@ -265,6 +265,9 @@ fn classify_cli_error(stderr: &str, secret_ref: Option<&str>) -> FnoxError {
     if stderr_lower.contains("not logged in")
         || stderr_lower.contains("session expired")
         || stderr_lower.contains("login required")
+        // pass-cli 2.7.0 wording for a missing or ended session
+        || stderr_lower.contains("there is no session")
+        || stderr_lower.contains("requires an authenticated client")
     {
         return FnoxError::ProviderAuthFailed {
             provider: "Proton Pass".to_string(),
@@ -700,6 +703,21 @@ mod tests {
         let error = classify_cli_error("Not logged in", None);
 
         assert!(matches!(error, FnoxError::ProviderAuthFailed { .. }));
+    }
+
+    #[test]
+    fn test_classify_cli_error_no_session() {
+        for stderr in [
+            "ERROR pass-cli/src/main.rs:360: Command is not logout there is no session",
+            "Error: This operation requires an authenticated client",
+        ] {
+            let error = classify_cli_error(stderr, None);
+
+            assert!(
+                matches!(error, FnoxError::ProviderAuthFailed { .. }),
+                "expected ProviderAuthFailed for {stderr:?}, got {error:?}"
+            );
+        }
     }
 
     #[test]
