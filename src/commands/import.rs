@@ -1,12 +1,15 @@
 use crate::commands::Cli;
 use crate::config::{self, Config};
 use crate::error::{FnoxError, Result};
-use crate::secret_file::SecretFileFormat;
+use crate::secret_file::{self, SecretFileFormat};
 use console;
 use indexmap::IndexMap;
 use regex::Regex;
 use std::io::{self, Read};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+};
 use strum::{Display, EnumString, VariantNames};
 
 /// Supported import formats
@@ -92,7 +95,7 @@ impl ImportCommand {
         );
 
         let input = self.read_input()?;
-        let mut secrets = self.parse_input(&input)?;
+        let (mut secrets, references) = self.parse_input(&input)?;
 
         // When importing from stdin, --force or --dry-run is required because stdin is consumed
         // by read_input() and won't be available for the confirmation prompt
@@ -173,6 +176,23 @@ impl ImportCommand {
                     help: "Provider does not support encryption or remote storage".to_string(),
                 });
             }
+        }
+
+        // Warn before the dry-run exit and the confirmation prompt, so the user
+        // can still back out. Filtered-out keys are no longer in `secrets`.
+        let prefix = self.prefix.as_deref().unwrap_or_default();
+        let referencing = references
+            .iter()
+            .map(|key| format!("{prefix}{key}"))
+            .filter(|key| secrets.contains_key(key))
+            .collect::<Vec<_>>();
+        if !referencing.is_empty() {
+            tracing::warn!(
+                "${{...}} references are imported as literal text, not expanded: {}. \
+                 To build a value from other secrets, replace its `provider` and `value` \
+                 with a `default` containing `${{NAME}}` (a default is stored unencrypted).",
+                referencing.join(", ")
+            );
         }
 
         // In dry-run mode, show what would be imported and exit
@@ -321,7 +341,9 @@ impl ImportCommand {
         }
     }
 
-    fn parse_input(&self, input: &str) -> Result<HashMap<String, String>> {
+    /// The parsed secrets and, for dotenv input, the keys whose values hold a
+    /// `${NAME}` reference.
+    fn parse_input(&self, input: &str) -> Result<(HashMap<String, String>, BTreeSet<String>)> {
         let source_name = self
             .input
             .as_ref()
@@ -329,11 +351,11 @@ impl ImportCommand {
             .unwrap_or_else(|| "<stdin>".to_string());
 
         let format = match self.format {
-            ImportFormat::Env => SecretFileFormat::Env,
+            ImportFormat::Env => return secret_file::parse_env_with_references(input),
             ImportFormat::Json => SecretFileFormat::Json,
             ImportFormat::Yaml => SecretFileFormat::Yaml,
             ImportFormat::Toml => SecretFileFormat::Toml,
         };
-        format.parse(input, &source_name)
+        Ok((format.parse(input, &source_name)?, BTreeSet::new()))
     }
 }
