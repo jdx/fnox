@@ -229,6 +229,25 @@ EOF
 	assert_output --partial "Cannot read from the forwarding host"
 }
 
+@test "forward: a forwarded secret named by a provider setting falls back to its default" {
+	mkdir bin
+	printf '#!/bin/sh\necho "token=$VAULT_TOKEN"\n' >bin/vault
+	chmod +x bin/vault
+	sed -i.bak 's/^TOKEN = .*/TOKEN = { provider = "vault", value = "item\/token", default = "offline" }/' remote/fnox.toml
+	cat >>remote/fnox.toml <<'EOF'
+DB = { provider = "kv", value = "db", if_missing = "error" }
+
+[providers.kv]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = { secret = "TOKEN" }
+EOF
+
+	PATH="$TEST_TEMP_DIR/bin:$PATH" run remote get DB
+	assert_success
+	assert_output --partial "token=offline"
+}
+
 @test "forward: sync reads the original provider and keeps the copy readable" {
 	command -v age-keygen >/dev/null || skip "age-keygen not installed"
 	age-keygen -o age.txt 2>/dev/null
