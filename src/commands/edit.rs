@@ -7,7 +7,7 @@ use std::process::Command;
 
 use indexmap::IndexMap;
 use tempfile::NamedTempFile;
-use toml_edit::{DocumentMut, Table, Value};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::commands::Cli;
 use crate::commands::set::SetCommand;
@@ -128,6 +128,19 @@ struct SecretEntry {
     is_overridden: bool,
 }
 
+/// The configs `fnox edit` reads while saving the edited file
+#[derive(Clone, Copy)]
+struct EditConfigs<'a> {
+    /// As loaded before the editor opened, including other files such as a parent's
+    opened: &'a Config,
+    /// The edited file and its imports, with the providers needed to re-encrypt
+    edited: &'a Config,
+    /// As loading would give it once saved, for read-only checks
+    saved: &'a Config,
+    /// The profile the edited file's root secrets belong to
+    root_profile: &'a str,
+}
+
 impl EditCommand {
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
         if let Some(path) = &self.file {
@@ -180,8 +193,13 @@ impl EditCommand {
         // Step 3: Decrypt/fetch the secrets
         self.resolve_file_secrets(&config, &mut all_secrets).await?;
 
+        // The root secrets of a profile file such as `fnox.prod.toml` belong to
+        // that profile
+        let root_profile = crate::config::profile_name_from_file(&cli.config)
+            .unwrap_or_else(|| "default".to_string());
+
         // Step 4: Create temporary file with decrypted TOML
-        let temp_file = self.create_decrypted_temp_file(&doc, &all_secrets)?;
+        let temp_file = self.create_decrypted_temp_file(&doc, &root_profile, &all_secrets)?;
         let temp_path = temp_file.path().to_path_buf();
 
         // Step 5: Open editor on temp file
@@ -216,11 +234,19 @@ impl EditCommand {
         let mut modified_config = edited_config.with_imports(&config_dir)?;
         // Providers that other files declare or add fields to are still needed to
         // re-encrypt secrets, so take them from the config as it will be saved
-        modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
+        // The config as saved also shows what the edit makes read-only, such as
+        // through new imports or inherited profiles
+        let saved = modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
-            &modified_config,
+            EditConfigs {
+                opened: &config,
+                saved: &saved,
+                edited: &modified_config,
+                root_profile: &root_profile,
+            },
+            &doc,
             &mut modified_doc,
             &all_secrets,
             &mut pending_sources,
@@ -282,6 +308,11 @@ impl EditCommand {
                 suggestion: format_suggestions(&similar),
             }
         })?;
+        if secret_config.is_read_only() {
+            return Err(FnoxError::SecretReadOnly {
+                key: key.to_string(),
+            });
+        }
 
         let provider_name = match secret_config.provider() {
             Some(name) => Some(name.to_string()),
@@ -685,6 +716,7 @@ impl EditCommand {
     fn create_decrypted_temp_file(
         &self,
         doc: &DocumentMut,
+        root_profile: &str,
         all_secrets: &[SecretEntry],
     ) -> Result<NamedTempFile> {
         let mut temp_file = tempfile::Builder::new()
@@ -722,7 +754,7 @@ impl EditCommand {
             .get_mut("secrets")
             .and_then(|item| item.as_table_mut())
         {
-            self.replace_secrets_in_table(secrets_table, "default", &secrets_map)?;
+            self.replace_secrets_in_table(secrets_table, root_profile, &secrets_map)?;
         }
 
         // Replace values in [profiles.*] sections
@@ -790,7 +822,8 @@ impl EditCommand {
     /// This preserves all user edits (comments, formatting, non-secret config)
     async fn reencrypt_secrets(
         &self,
-        config: &Config,
+        configs: EditConfigs<'_>,
+        file_doc: &DocumentMut,
         modified_doc: &mut DocumentMut,
         all_secrets: &[SecretEntry],
         pending_sources: &mut Vec<(String, SecretConfig)>,
@@ -807,9 +840,10 @@ impl EditCommand {
             .and_then(|item| item.as_table_mut())
         {
             self.reencrypt_secrets_table(
-                config,
+                configs,
+                file_doc.get("secrets").and_then(Item::as_table),
                 secrets_table,
-                "default",
+                configs.root_profile,
                 &secrets_map,
                 pending_sources,
             )
@@ -831,8 +865,14 @@ impl EditCommand {
                         .get_mut("secrets")
                         .and_then(|item| item.as_table_mut())
                 {
+                    let file_table = file_doc
+                        .get("profiles")
+                        .and_then(|p| p.get(&profile_name))
+                        .and_then(|p| p.get("secrets"))
+                        .and_then(Item::as_table);
                     self.reencrypt_secrets_table(
-                        config,
+                        configs,
+                        file_table,
                         secrets_table,
                         &profile_name,
                         &secrets_map,
@@ -849,12 +889,14 @@ impl EditCommand {
     /// Re-encrypt secrets in a specific secrets table
     async fn reencrypt_secrets_table(
         &self,
-        config: &Config,
+        configs: EditConfigs<'_>,
+        file_table: Option<&Table>,
         secrets_table: &mut Table,
         secret_profile: &str,
         secrets_map: &HashMap<(String, String), &SecretEntry>,
         pending_sources: &mut Vec<(String, SecretConfig)>,
     ) -> Result<()> {
+        let config = configs.edited;
         let profile_stack = vec![secret_profile.to_string()];
         // Collect keys first to avoid borrow issues when mutating
         let keys: Vec<_> = secrets_table.iter().map(|(k, _)| k.to_string()).collect();
@@ -928,6 +970,54 @@ impl EditCommand {
                 return Err(FnoxError::Config(format!(
                     "Cannot change the provider of source secret '{key_str}' without its value; keep the value so it can be re-encrypted"
                 )));
+            }
+
+            // `read_only` holds if the config as opened sets it, which covers
+            // other files, or if the edited file does. This comes before entries
+            // without a value are skipped, since dropping the value or changing
+            // the provider writes the secret too.
+            //
+            // Compare with and restore from the entry as the edited file writes it.
+            let file_entry = file_table
+                .and_then(|t| t.get(&key_str))
+                .and_then(Item::as_table_like);
+            let managed_externally = configs
+                .opened
+                .is_secret_read_only(&profile_stack, &key_str)?
+                || configs
+                    .saved
+                    .is_secret_read_only(&profile_stack, &key_str)?;
+            if managed_externally {
+                let Some(file_entry) = file_entry else {
+                    // A new entry may declare the secret, but not store a value
+                    if plaintext.is_some() {
+                        return Err(FnoxError::SecretReadOnly { key: key_str });
+                    }
+                    continue;
+                };
+                let stored = file_entry.get("value").and_then(|v| v.as_str());
+                let value_unchanged = match plaintext {
+                    // The editor showed the resolved value, or the stored one
+                    // when nothing resolved
+                    Some(plaintext) => {
+                        let resolved = secrets_map
+                            .get(&lookup_key)
+                            .and_then(|e| e.plaintext_value.as_deref());
+                        Some(plaintext) == resolved.or(stored)
+                    }
+                    // Nothing is missing if the file never held it inline
+                    None => stored.is_none(),
+                };
+                let stored_provider = file_entry.get("provider").and_then(|v| v.as_str());
+                if !value_unchanged || explicit_provider.as_deref() != stored_provider {
+                    return Err(FnoxError::SecretReadOnly { key: key_str });
+                }
+                // Put back what the file held, dropping the value shown in the editor
+                match stored {
+                    Some(stored) => Self::set_secret_value(value, stored),
+                    None => Self::clear_secret_value(value),
+                }
+                continue;
             }
 
             // An overridden entry was shown as written. Which provider a new

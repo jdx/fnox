@@ -81,15 +81,17 @@ type = "aws-sm"
 region = "us-east-1"
 profile = "my-aws-profile" # optional
 prefix = "myapp/"          # optional
+kms_key_id = "alias/myapp" # optional
 ```
 
-| Field      | Required | Default       | Description                                                                                      |
-| ---------- | -------- | ------------- | ------------------------------------------------------------------------------------------------ |
-| `region`   | Yes      |               | AWS region for all requests.                                                                     |
-| `profile`  | No       | Default chain | Profile from `~/.aws/config`. Pins the provider to one account without relying on `AWS_PROFILE`. |
-| `role_arn` | No       |               | IAM role to assume before every request. See [Assume a role](#assume-a-role).                    |
-| `prefix`   | No       |               | Prepended to every secret name, for reads and for `fnox set`.                                    |
-| `endpoint` | No       | AWS endpoint  | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                             |
+| Field        | Required | Default              | Description                                                                                       |
+| ------------ | -------- | -------------------- | ------------------------------------------------------------------------------------------------- |
+| `region`     | Yes      |                      | AWS region for all requests.                                                                      |
+| `profile`    | No       | Default chain        | Profile from `~/.aws/config`. Pins the provider to one account without relying on `AWS_PROFILE`.  |
+| `role_arn`   | No       |                      | IAM role to assume before every request. See [Assume a role](#assume-a-role).                     |
+| `prefix`     | No       |                      | Prepended to every secret name, for reads and for `fnox set`.                                     |
+| `endpoint`   | No       | AWS endpoint         | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                              |
+| `kms_key_id` | No       | `aws/secretsmanager` | KMS key ID, ARN or alias for secrets that `fnox set` creates. See [Choose the KMS key](#kms-key). |
 
 Every field accepts `{ secret = "NAME" }` to take its value from another fnox secret. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
 
@@ -153,6 +155,20 @@ A read-only policy for secrets under `myapp/`:
 ```
 
 `BatchGetSecretValue` and `ListSecrets` cannot be scoped to secret ARNs, so they need `"Resource": "*"`. To let `fnox set` write, add `secretsmanager:PutSecretValue` and `secretsmanager:CreateSecret` to the second statement. A secret encrypted with a customer-managed KMS key also needs `kms:Decrypt` on that key to read, plus `kms:GenerateDataKey` to write.
+
+## Choose the KMS key {#kms-key}
+
+Set `kms_key_id` to have secrets that `fnox set` creates encrypted with your own key:
+
+```toml
+[providers.sm]
+type = "aws-sm"
+region = "eu-central-1"
+prefix = "myapp/"
+kms_key_id = "alias/myapp-prod"
+```
+
+The key applies only when fnox creates a secret. Updating an existing secret keeps the key already configured on it; change that in AWS, for example with `aws secretsmanager update-secret --kms-key-id`. Creating with a customer managed key needs `kms:GenerateDataKey` and `kms:Decrypt` on it.
 
 ## Batch reads
 
