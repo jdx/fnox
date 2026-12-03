@@ -49,6 +49,8 @@ One save runs at a time, and until it finishes you cannot open popups or switch 
 
 Deleting isn't supported; use `fnox remove`.
 
+Secrets with [`read_only = true`](/reference/configuration#read-only) are marked `ro` in the list, and `e` and `s` refuse them.
+
 ## See also
 
 - [Profiles](/guide/profiles): what the profile picker switches between.

@@ -697,6 +697,18 @@ impl App {
         }
     }
 
+    /// Show an error and return true if `key` is read-only
+    fn refuse_read_only(&mut self, key: &str) -> bool {
+        let read_only = self
+            .secrets
+            .get(key)
+            .is_some_and(SecretConfig::is_read_only);
+        if read_only {
+            self.error_message = Some(format!("{key} is read-only (managed outside fnox)"));
+        }
+        read_only
+    }
+
     /// Quit, asking for a second keypress if a save would be cut off
     fn quit(&mut self) {
         match &mut self.pending_save {
@@ -728,6 +740,9 @@ impl App {
         let Some(key) = self.selected_secret().cloned() else {
             return;
         };
+        if self.refuse_read_only(&key) {
+            return;
+        }
 
         // The popup is filled with the resolved value, which for these is only
         // part of what is stored; saving it would drop the rest
@@ -845,6 +860,9 @@ impl App {
                 // Save the new secret
                 let key = state.key.clone();
                 let value = state.value.clone();
+                if self.refuse_read_only(&key) {
+                    return;
+                }
                 self.start_save(key, value);
             }
             KeyCode::Backspace if state.cursor > 0 => {
@@ -1329,6 +1347,22 @@ auth_command = "true"
             warning.contains("define provider store differently"),
             "{warning}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_read_only_secret_is_not_saved() {
+        let content = "[secrets]\nKEY = { default = \"old\", read_only = true }\n";
+        let (_dir, path) = write_config(content);
+        let (mut app, _rx) = app(&path, "default");
+
+        set_new(&mut app, "KEY", "new");
+
+        assert_eq!(
+            app.error_message.as_deref(),
+            Some("KEY is read-only (managed outside fnox)")
+        );
+        assert!(app.pending_save.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
 
     #[tokio::test]

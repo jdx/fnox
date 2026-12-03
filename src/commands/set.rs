@@ -117,6 +117,21 @@ fn secret_belongs_to_target(
     }
 }
 
+/// Whether writing `key` to `write_profile` in `target` must be refused: the
+/// active config protects it, or the file that receives the write does
+pub(crate) fn is_write_refused(
+    config: &Config,
+    active: &[String],
+    write_profile: &str,
+    target: &Path,
+    key: &str,
+) -> Result<bool> {
+    Ok(
+        config.is_secret_write_protected(active, write_profile, key)?
+            || config.target_protects_secret(target, write_profile, key)?,
+    )
+}
+
 /// Store a secret and add it to the config
 ///
 /// Stores the value with a provider and records KEY in the config file in the
@@ -429,6 +444,24 @@ impl SetCommand {
             ));
         }
 
+        // Refuse a read-only secret before asking for its value. Only changes to
+        // metadata, which leave the value and where it is stored alone, pass.
+        let read_only =
+            is_write_refused(&config, profile, &write_profile, target_path, self.key())?;
+        let writes_value = !has_metadata
+            || self.value.is_some()
+            || self.generate
+            || self.from_file.is_some()
+            || self.open
+            || self.provider.is_some()
+            || self.key_name.is_some()
+            || self.source.is_some();
+        if read_only && writes_value {
+            return Err(FnoxError::SecretReadOnly {
+                key: self.key().to_string(),
+            });
+        }
+
         // Get the secret value if provided. It stays bytes until it is encoded below,
         // so `--base64-encode` can store binary data read from a file or stdin.
         let mut generated: Option<String> = None;
@@ -489,6 +522,13 @@ impl SetCommand {
             Some(value.into_bytes())
         };
 
+        // A value piped in alongside metadata
+        if read_only && secret_value.is_some() {
+            return Err(FnoxError::SecretReadOnly {
+                key: self.key().to_string(),
+            });
+        }
+
         // Check if secret should be base64 encoded; otherwise it has to be text
         let secret_value = secret_value
             .map(|bytes| {
@@ -536,6 +576,9 @@ impl SetCommand {
                 self.key()
             )));
         }
+
+        // Read before anything is written, so that failing to is a clean failure
+        let target_secret = Config::target_secret(target_path, &write_profile, self.key())?;
 
         // Set once a remote provider holds the new value, which a later failure
         // cannot undo
@@ -670,9 +713,24 @@ impl SetCommand {
             .entry(self.key().to_string())
             .or_insert_with(|| inherited_secret.unwrap_or_default());
 
+        // A change to metadata alone starts from the entry the target file
+        // has, so another file's value or provider is never copied into it
+        let metadata_only = secret_value.is_none()
+            && self.provider.is_none()
+            && self.key_name.is_none()
+            && self.source.is_none();
+        let updates_in_place = metadata_only && target_secret.is_some();
+        if let Some(target_secret) = target_secret.as_ref().filter(|_| metadata_only) {
+            *secret_config = target_secret.clone();
+        }
+
         // An entry from another config keeps its file there; this one gets the
         // value inline instead, so the two never share a file
-        if existing_secret.is_none() && secret_config.source.is_some() {
+        let from_target = metadata_only
+            && target_secret
+                .as_ref()
+                .is_some_and(|secret| secret.source_path.as_deref() == Some(target_path));
+        if existing_secret.is_none() && !from_target && secret_config.source.is_some() {
             secret_config.set_source(None);
         }
 
@@ -710,7 +768,10 @@ impl SetCommand {
         // Set the provider if explicitly specified
         if let Some(ref provider) = self.provider {
             secret_config.set_provider(Some(provider.clone()));
-        } else if provider_name_to_use.is_some() && secret_config.provider().is_none() {
+        } else if !updates_in_place
+            && provider_name_to_use.is_some()
+            && secret_config.provider().is_none()
+        {
             // If we have a default provider and the secret doesn't already have one,
             // store it explicitly for clarity
             secret_config.set_provider(provider_name_to_use.clone());

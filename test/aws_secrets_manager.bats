@@ -6,7 +6,7 @@
 # using LocalStack for mock AWS services.
 #
 # Prerequisites:
-#   1. Start LocalStack: docker run -d -p 4566:4566 -e SERVICES=secretsmanager localstack/localstack
+#   1. Start LocalStack: docker run -d -p 4566:4566 -e SERVICES=secretsmanager,kms localstack/localstack:4
 #   2. Set LOCALSTACK_ENDPOINT=http://localhost:4566
 #   3. Run tests: mise run test:bats -- test/aws_secrets_manager.bats
 #
@@ -84,6 +84,14 @@ setup() {
 }
 
 teardown() {
+	# Delete secrets created by a test, even when it failed
+	if [ -n "$TEST_SECRET_NAME" ] && [ -n "$LOCALSTACK_ENDPOINT" ]; then
+		aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager delete-secret \
+			--secret-id "$TEST_SECRET_NAME" \
+			--force-delete-without-recovery \
+			--region "$SM_REGION" >/dev/null 2>&1 || true
+	fi
+
 	_common_teardown
 }
 
@@ -120,6 +128,22 @@ endpoint = "$LOCALSTACK_ENDPOINT"
 [secrets]
 EOF
 	fi
+}
+
+# Write a config whose provider sets kms_key_id
+create_sm_kms_config() {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+
+[providers.sm]
+type = "aws-sm"
+region = "$SM_REGION"
+prefix = "fnox-test/"
+endpoint = "$LOCALSTACK_ENDPOINT"
+kms_key_id = "$1"
+
+[secrets]
+EOF
 }
 
 @test "fnox get retrieves secret from AWS Secrets Manager" {
@@ -285,4 +309,65 @@ EOF
 	assert_success
 	assert_output --partial "DESCRIBED_SECRET"
 	assert_output --partial "A secret with a description"
+}
+
+@test "fnox set creates a new secret in AWS Secrets Manager, then updates it" {
+	create_sm_config
+	local name="SET_NEW_$$_$RANDOM"
+	export TEST_SECRET_NAME="fnox-test/$name"
+
+	run "$FNOX_BIN" set "$name" "first-value" --provider sm
+	assert_success
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "first-value"
+
+	run "$FNOX_BIN" set "$name" "second-value" --provider sm
+	assert_success
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "second-value"
+}
+
+@test "fnox set applies kms_key_id on create, and updates keep the original key" {
+	local key_id
+	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
+		--region "$SM_REGION" --query KeyMetadata.KeyId --output text)"
+	create_sm_kms_config "$key_id"
+
+	local name="KMS_SECRET_$$_$RANDOM"
+	export TEST_SECRET_NAME="fnox-test/$name"
+	run "$FNOX_BIN" set "$name" "kms-value" --provider sm
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager describe-secret \
+		--secret-id "fnox-test/$name" \
+		--region "$SM_REGION" --query KmsKeyId --output text
+	assert_success
+	assert_output "$key_id"
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "kms-value"
+
+	# Point the provider at another key, then update the existing secret
+	local other_key_id
+	other_key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
+		--region "$SM_REGION" --query KeyMetadata.KeyId --output text)"
+	create_sm_kms_config "$other_key_id"
+
+	run "$FNOX_BIN" set "$name" "updated-value" --provider sm
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager describe-secret \
+		--secret-id "fnox-test/$name" \
+		--region "$SM_REGION" --query KmsKeyId --output text
+	assert_success
+	assert_output "$key_id"
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "updated-value"
 }

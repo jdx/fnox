@@ -6,7 +6,7 @@
 # using LocalStack for mock AWS services.
 #
 # Prerequisites:
-#   1. Start LocalStack: docker run -d -p 4566:4566 -e SERVICES=ssm localstack/localstack
+#   1. Start LocalStack: docker run -d -p 4566:4566 -e SERVICES=ssm,kms localstack/localstack:4
 #   2. Set LOCALSTACK_ENDPOINT=http://localhost:4566
 #   3. Run tests: mise run test:bats -- test/aws_parameter_store.bats
 #
@@ -97,6 +97,22 @@ endpoint = "$LOCALSTACK_ENDPOINT"
 [secrets]
 EOF
 	fi
+}
+
+# Write a config whose provider sets kms_key_id
+create_ps_kms_config() {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+
+[providers.ps]
+type = "aws-ps"
+region = "$PS_REGION"
+prefix = "/fnox-test/"
+endpoint = "$LOCALSTACK_ENDPOINT"
+kms_key_id = "$1"
+
+[secrets]
+EOF
 }
 
 # Helper function to create a test parameter in LocalStack
@@ -340,6 +356,30 @@ EOF
 	assert_output --partial "A parameter with a description"
 }
 
+@test "fnox set encrypts with kms_key_id, including when overwriting" {
+	local key_id
+	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
+		--region "$PS_REGION" --query KeyMetadata.KeyId --output text)"
+	create_ps_kms_config "$key_id"
+
+	local name="KMS_PARAM_$$_$RANDOM"
+	# Pre-existing parameter under the default key
+	create_test_parameter "/fnox-test/$name" "old-value"
+
+	run "$FNOX_BIN" set "$name" "new-value" --provider ps
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" ssm describe-parameters \
+		--parameter-filters "Key=Name,Values=/fnox-test/$name" \
+		--region "$PS_REGION" --query 'Parameters[0].KeyId' --output text
+	assert_success
+	assert_output "$key_id"
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "new-value"
+}
+
 @test "fnox set writes String parameters for sensitive = false when opted in" {
 	create_ps_config "$PS_REGION"
 	sed -i.bak 's/^type = "aws-ps"$/type = "aws-ps"\nnon_sensitive_as_string = true/' "${FNOX_CONFIG_FILE:-fnox.toml}"
@@ -360,4 +400,23 @@ EOF
 	run "$FNOX_BIN" get "$key"
 	assert_success
 	assert_output "info"
+}
+
+@test "fnox set sends no kms_key_id when writing a String parameter" {
+	create_ps_kms_config "alias/fnox-missing-key"
+	local with_option
+	with_option="$(awk '{ print } /^type = "aws-ps"$/ { print "non_sensitive_as_string = true" }' "${FNOX_CONFIG_FILE:-fnox.toml}")"
+	printf '%s\n' "$with_option" >"${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	local key="KMS_PLAIN_$$_$RANDOM"
+	TEST_PARAM_NAME="/fnox-test/$key"
+
+	run "$FNOX_BIN" set "$key" info --provider ps --sensitive=false
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" ssm describe-parameters \
+		--parameter-filters "Key=Name,Values=$TEST_PARAM_NAME" \
+		--region "$PS_REGION" --query 'Parameters[0].[Type,KeyId]' --output text
+	assert_success
+	assert_output "String	None"
 }

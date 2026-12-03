@@ -394,3 +394,11 @@ EOF
 	run grep -c API_TOKEN ../../fnox.toml
 	assert_output 0
 }
+
+@test "request_secret does not ask for a read-only secret" {
+	echo 'API_TOKEN = { read_only = true }' >>fnox.toml
+	mcp_client url none '[["request_secret", {"name": "API_TOKEN"}]]'
+	assert_success
+	assert_line --index 0 --partial "is read-only"
+	assert_line --index 1 '{"page": null}'
+}

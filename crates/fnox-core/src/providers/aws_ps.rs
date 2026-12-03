@@ -134,6 +134,7 @@ pub struct AwsParameterStoreProvider {
     prefix: Option<String>,
     endpoint: Option<String>,
     non_sensitive_as_string: bool,
+    kms_key_id: Option<String>,
 }
 
 impl AwsParameterStoreProvider {
@@ -144,6 +145,7 @@ impl AwsParameterStoreProvider {
         prefix: Option<String>,
         non_sensitive_as_string: bool,
         endpoint: Option<String>,
+        kms_key_id: Option<String>,
     ) -> Result<Self> {
         Ok(Self {
             region,
@@ -152,6 +154,7 @@ impl AwsParameterStoreProvider {
             prefix,
             endpoint,
             non_sensitive_as_string,
+            kms_key_id,
         })
     }
 
@@ -331,12 +334,19 @@ impl AwsParameterStoreProvider {
     ) -> Result<()> {
         let client = self.create_client().await?;
 
+        // Only SecureString takes a key. Without one, SSM uses the account's default
+        let key_id = match parameter_type {
+            ParameterType::SecureString => self.kms_key_id.clone(),
+            _ => None,
+        };
+
         client
             .put_parameter()
             .name(parameter_name)
             .value(parameter_value)
             .r#type(parameter_type)
             .overwrite(true) // Overwrite if exists
+            .set_key_id(key_id)
             .send()
             .await
             .map_err(|e| aws_ps_error_to_fnox(&e, parameter_name))?;
@@ -469,6 +479,7 @@ mod tests {
             None,
             None,
             non_sensitive_as_string,
+            None,
             None,
         )
         .unwrap()
