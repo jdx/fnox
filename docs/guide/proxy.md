@@ -40,6 +40,20 @@ With this config, the agent sees a placeholder in `GITHUB_TOKEN`. fnox substitut
 
 Set `placeholder = "ghp_000…"` on a rule if an SDK checks the credential's format; otherwise fnox generates one per session.
 
+### Encoded slashes in paths
+
+Some APIs put an encoded slash inside one path segment. GitLab takes a URL-encoded project path as a project ID (`/api/v4/projects/group%2Fproject`), and Jenkins writes the branch `feat/login` as `/job/feat%252Flogin`. A rule without `paths` allows these, and fnox forwards the path as written:
+
+```toml
+[[proxy.rules]]
+secret = "GITLAB_TOKEN"
+domain = "gitlab.example.com"
+header = "private-token"
+methods = ["GET"]
+```
+
+A rule with `paths` refuses any path containing `%2F`, `%5C`, or `%25`, because the server may decode it into a path your globs don't allow. Every rule, with or without `paths`, refuses `.` and `..` segments, `%2E`, and backslashes.
+
 ### Secrets in the query string
 
 Some APIs take the key as a query parameter. Use `query` instead of `header` to name the parameter:

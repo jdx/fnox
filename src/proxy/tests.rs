@@ -234,17 +234,141 @@ fn redacts_overlapping_values_without_scanning_placeholders() {
 }
 
 #[test]
-fn rejects_ambiguous_paths() {
-    assert!(has_ambiguous_path_encoding(
-        "/repos/example/../another/private"
-    ));
-    assert!(has_ambiguous_path_encoding(
-        "/repos/example/%2e%2e/another/private"
-    ));
-    assert!(has_ambiguous_path_encoding(
-        "/repos/example/%252e%252e/another/private"
-    ));
-    assert!(!has_ambiguous_path_encoding("/repos/example/fnox?dot=.."));
+fn rejects_rewritable_paths() {
+    assert!(has_rewritable_path("/repos/example/../another/private"));
+    assert!(has_rewritable_path("/repos/example/%2E%2e/another/private"));
+    assert!(has_rewritable_path("/repos/example\\another"));
+    assert!(!has_rewritable_path("/repos/example/fnox?dot=.."));
+    assert!(!has_rewritable_path("/api/v4/projects/group%2Fproject"));
+}
+
+const ENCODED_PATHS: [&str; 4] = [
+    "/repos/example/group%2Fproject",
+    "/repos/example/group%5cproject",
+    "/repos/example/job/feat%252FABC-123/api/json",
+    "/repos/example/%252e%252e/another/private",
+];
+
+fn github_headers() -> Vec<(String, String)> {
+    vec![(
+        "Authorization".to_string(),
+        "Bearer ghp_placeholder".to_string(),
+    )]
+}
+
+#[test]
+fn rules_without_paths_forward_encoded_separators_unchanged() {
+    let mut config = config();
+    config.rules[0].paths = vec![];
+    let plan = ProxyPlan::new(
+        &config,
+        &[("GITHUB_TOKEN".to_string(), "real-token".to_string())]
+            .into_iter()
+            .collect(),
+    )
+    .unwrap();
+
+    for path in ENCODED_PATHS {
+        let mut headers = github_headers();
+        let (_, url) = authorize(&plan, "api.github.com", "GET", path, &mut headers).unwrap();
+
+        assert_eq!(url, format!("https://api.github.com{path}"));
+        assert_eq!(headers[0].1, "Bearer real-token");
+    }
+}
+
+/// Sends a request that repeats the placeholder, which `authorize` refuses once
+/// the path is accepted, so nothing is ever sent upstream
+async fn refusal_for_repeated_placeholder(paths: Vec<String>, target: &str) -> String {
+    let (mut client, mut server) = tokio::io::duplex(1024);
+    let mut config = config();
+    config.rules[0].paths = paths;
+    let policy = ProxyPlan::new(
+        &config,
+        &[("GITHUB_TOKEN".to_string(), "real-token".to_string())]
+            .into_iter()
+            .collect(),
+    )
+    .unwrap()
+    .policy;
+    let task =
+        tokio::spawn(
+            async move { proxy_http_request(&mut server, "api.github.com", &policy).await },
+        );
+    let head = format!(
+        "GET {target} HTTP/1.1\r\nhost: api.github.com\r\nauthorization: ghp_placeholder ghp_placeholder\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).await.unwrap();
+    task.await.unwrap().unwrap();
+    String::from_utf8(response).unwrap()
+}
+
+#[tokio::test]
+async fn proxied_requests_with_encoded_separators_depend_on_rule_paths() {
+    for path in ENCODED_PATHS {
+        let open = refusal_for_repeated_placeholder(vec![], path).await;
+        assert!(open.contains("appeared more than once"), "{path}: {open}");
+
+        let limited =
+            refusal_for_repeated_placeholder(vec!["/repos/example/**".to_string()], path).await;
+        assert!(limited.contains("ambiguous encoding"), "{path}: {limited}");
+    }
+}
+
+#[test]
+fn rules_with_paths_refuse_encoded_separators() {
+    let plan = policy();
+
+    for path in ENCODED_PATHS {
+        for mut headers in [github_headers(), Vec::new()] {
+            let error = authorize(&plan, "api.github.com", "GET", path, &mut headers).unwrap_err();
+
+            assert!(
+                error.to_string().contains("ambiguous encoding"),
+                "{path}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
+    let mut config = config();
+    config.rules.push(ProxyRule {
+        secret: Some("OTHER_TOKEN".to_string()),
+        lease: None,
+        credential: None,
+        domain: "api.github.com".to_string(),
+        env: None,
+        header: Some("x-api-key".to_string()),
+        query: None,
+        methods: vec![],
+        paths: vec![],
+        placeholder: Some("other_placeholder".to_string()),
+    });
+    let plan = ProxyPlan::new(
+        &config,
+        &[
+            ("GITHUB_TOKEN".to_string(), "real-token".to_string()),
+            ("OTHER_TOKEN".to_string(), "other-token".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let path = "/repos/example/group%2Fproject";
+
+    let mut headers = vec![("x-api-key".to_string(), "other_placeholder".to_string())];
+    authorize(&plan, "api.github.com", "GET", path, &mut headers).unwrap();
+    assert_eq!(headers[0].1, "other-token");
+
+    let mut headers = github_headers();
+    let error = authorize(&plan, "api.github.com", "GET", path, &mut headers).unwrap_err();
+    assert!(error.to_string().contains("ambiguous encoding"), "{error}");
+    assert_eq!(headers[0].1, "Bearer ghp_placeholder");
 }
 
 #[test]
