@@ -694,6 +694,15 @@ impl EditCommand {
     /// profiles it inherits. None if it names none, or if it does not hold the
     /// whole chain, so the default cannot be known from it.
     fn declared_default_provider(config: &Config, profile: &str) -> Option<String> {
+        // A profile's own default applies over whatever it inherits
+        if profile != "default"
+            && let Some(own) = config
+                .profiles
+                .get(profile)
+                .and_then(|p| p.default_provider())
+        {
+            return Some(own.to_string());
+        }
         let stack = config.resolve_profiles(&[profile.to_string()]).ok()?;
         stack
             .iter()

@@ -1405,3 +1405,34 @@ EOT
 	run grep 'value = "changed-prod"' fnox.toml
 	assert_success
 }
+
+@test "edit uses a profile's own default provider when it inherits a profile from another file" {
+	AGE_PROVIDER="$(sed -n '/^\[providers.age\]/,/^recipients/p' fnox.toml)"
+	write_overridden_without_provider 'default_provider = "age"'
+	cat >>fnox.toml <<'EOT'
+
+[providers.mine]
+type = "plain"
+
+[profiles.prod]
+default_provider = "mine"
+inherits = ["shared"]
+
+[profiles.prod.secrets]
+PROD_TOKEN = { value = "stored-prod" }
+EOT
+	cat >>fnox.local.toml <<'EOT'
+
+[profiles.shared.secrets]
+SHARED = { default = "shared" }
+
+[profiles.prod.secrets]
+PROD_TOKEN = { default = "local" }
+EOT
+	printf '#!/bin/sh\nsed \047s/"stored-prod"/"changed-prod"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_success
+	run grep 'value = "changed-prod"' fnox.toml
+	assert_success
+}
