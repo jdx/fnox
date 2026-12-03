@@ -154,6 +154,17 @@ EOF2
 	assert_success
 }
 
+@test "edit keeps a read-only value that a local file overrides" {
+	cat >fnox.local.toml <<'EOF2'
+[secrets]
+MANAGED = { default = "local-value" }
+EOF2
+	EDITOR=true run "$FNOX_BIN" edit
+	assert_success
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
 @test "read_only set between a parent config and a local override holds" {
 	mkdir project
 	cd project || exit 1

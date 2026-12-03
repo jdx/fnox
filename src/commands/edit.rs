@@ -7,7 +7,7 @@ use std::process::Command;
 
 use indexmap::IndexMap;
 use tempfile::NamedTempFile;
-use toml_edit::{DocumentMut, Table, Value};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::commands::Cli;
 use crate::commands::set::SetCommand;
@@ -240,6 +240,7 @@ impl EditCommand {
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
             &modified_config,
+            &doc,
             &mut modified_doc,
             &all_secrets,
             &mut pending_sources,
@@ -733,6 +734,7 @@ impl EditCommand {
     async fn reencrypt_secrets(
         &self,
         config: &Config,
+        file_doc: &DocumentMut,
         modified_doc: &mut DocumentMut,
         all_secrets: &[SecretEntry],
         pending_sources: &mut Vec<(String, SecretConfig)>,
@@ -750,6 +752,7 @@ impl EditCommand {
         {
             self.reencrypt_secrets_table(
                 config,
+                file_doc.get("secrets").and_then(Item::as_table),
                 secrets_table,
                 "default",
                 &secrets_map,
@@ -773,8 +776,14 @@ impl EditCommand {
                         .get_mut("secrets")
                         .and_then(|item| item.as_table_mut())
                 {
+                    let file_table = file_doc
+                        .get("profiles")
+                        .and_then(|p| p.get(&profile_name))
+                        .and_then(|p| p.get("secrets"))
+                        .and_then(Item::as_table);
                     self.reencrypt_secrets_table(
                         config,
+                        file_table,
                         secrets_table,
                         &profile_name,
                         &secrets_map,
@@ -792,6 +801,7 @@ impl EditCommand {
     async fn reencrypt_secrets_table(
         &self,
         config: &Config,
+        file_table: Option<&Table>,
         secrets_table: &mut Table,
         secret_profile: &str,
         secrets_map: &HashMap<(String, String), &SecretEntry>,
@@ -873,13 +883,21 @@ impl EditCommand {
             }
 
             // `read_only` is judged on the config as it was when the editor
-            // opened; an entry added in the editor may set its own. This comes
+            // opened; an entry added to this file may set its own. This comes
             // before entries without a value are skipped, since dropping the
             // value or changing the provider writes the secret too.
-            let managed_externally = match secrets_map.get(&lookup_key) {
-                Some(entry) => {
+            //
+            // Compare with and restore from the entry in the edited file:
+            // `original_config` may be another file's entry that overrides it.
+            let file_entry = file_table
+                .and_then(|t| t.get(&key_str))
+                .and_then(Item::as_table_like);
+            let managed_externally = match file_entry {
+                Some(_) => {
                     config.is_secret_read_only(&profile_stack, &key_str)?
-                        || entry.original_config.is_read_only()
+                        || secrets_map
+                            .get(&lookup_key)
+                            .is_some_and(|e| e.original_config.is_read_only())
                 }
                 None => value
                     .as_table_like()
@@ -888,27 +906,32 @@ impl EditCommand {
                     .map_or_else(|| config.is_secret_read_only(&profile_stack, &key_str), Ok)?,
             };
             if managed_externally {
-                let Some(entry) = secrets_map.get(&lookup_key) else {
+                let Some(file_entry) = file_entry else {
                     // A new entry may declare the secret, but not store a value
                     if plaintext.is_some() {
                         return Err(FnoxError::SecretReadOnly { key: key_str });
                     }
                     continue;
                 };
-                let original = &entry.original_config;
+                let stored = file_entry.get("value").and_then(|v| v.as_str());
                 let value_unchanged = match plaintext {
-                    // A value that could not be resolved was left as stored
+                    // The editor showed the resolved value, or the stored one
+                    // when nothing resolved
                     Some(plaintext) => {
-                        Some(plaintext) == entry.plaintext_value.as_deref().or(original.value())
+                        let resolved = secrets_map
+                            .get(&lookup_key)
+                            .and_then(|e| e.plaintext_value.as_deref());
+                        Some(plaintext) == resolved.or(stored)
                     }
-                    // Nothing is missing if the config never held it inline
-                    None => original.source.is_some() || original.value().is_none(),
+                    // Nothing is missing if the file never held it inline
+                    None => stored.is_none(),
                 };
-                if !value_unchanged || explicit_provider.as_deref() != original.provider() {
+                let stored_provider = file_entry.get("provider").and_then(|v| v.as_str());
+                if !value_unchanged || explicit_provider.as_deref() != stored_provider {
                     return Err(FnoxError::SecretReadOnly { key: key_str });
                 }
-                // Put back what the config held, dropping the value shown in the editor
-                match original.value().filter(|_| original.source.is_none()) {
+                // Put back what the file held, dropping the value shown in the editor
+                match stored {
                     Some(stored) => Self::set_secret_value(value, stored),
                     None => Self::clear_secret_value(value),
                 }
