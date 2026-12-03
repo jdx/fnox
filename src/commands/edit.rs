@@ -872,6 +872,49 @@ impl EditCommand {
                 )));
             }
 
+            // `read_only` is judged on the config as it was when the editor
+            // opened; an entry added in the editor may set its own. This comes
+            // before entries without a value are skipped, since dropping the
+            // value or changing the provider writes the secret too.
+            let managed_externally = match secrets_map.get(&lookup_key) {
+                Some(entry) => {
+                    config.is_secret_read_only(&profile_stack, &key_str)?
+                        || entry.original_config.is_read_only()
+                }
+                None => value
+                    .as_table_like()
+                    .and_then(|t| t.get("read_only"))
+                    .and_then(|v| v.as_bool())
+                    .map_or_else(|| config.is_secret_read_only(&profile_stack, &key_str), Ok)?,
+            };
+            if managed_externally {
+                let Some(entry) = secrets_map.get(&lookup_key) else {
+                    // A new entry may declare the secret, but not store a value
+                    if plaintext.is_some() {
+                        return Err(FnoxError::SecretReadOnly { key: key_str });
+                    }
+                    continue;
+                };
+                let original = &entry.original_config;
+                let value_unchanged = match plaintext {
+                    // A value that could not be resolved was left as stored
+                    Some(plaintext) => {
+                        Some(plaintext) == entry.plaintext_value.as_deref().or(original.value())
+                    }
+                    // Nothing is missing if the config never held it inline
+                    None => original.source.is_some() || original.value().is_none(),
+                };
+                if !value_unchanged || explicit_provider.as_deref() != original.provider() {
+                    return Err(FnoxError::SecretReadOnly { key: key_str });
+                }
+                // Put back what the config held, dropping the value shown in the editor
+                match original.value().filter(|_| original.source.is_none()) {
+                    Some(stored) => Self::set_secret_value(value, stored),
+                    None => Self::clear_secret_value(value),
+                }
+                continue;
+            }
+
             let Some(plaintext) = plaintext else {
                 continue;
             };
@@ -908,29 +951,6 @@ impl EditCommand {
                     return Err(FnoxError::Config(format!(
                         "Cannot change `source` of secret '{key_str}' with `fnox edit`; use `fnox set --source` instead"
                     )));
-                }
-            }
-
-            // `read_only` is judged on the config as it was when the editor
-            // opened; an entry added in the editor may set its own
-            let managed_externally = match secrets_map.get(&lookup_key) {
-                Some(entry) => {
-                    config.is_secret_read_only(&profile_stack, &key_str)?
-                        || entry.original_config.is_read_only()
-                }
-                None => value
-                    .as_table_like()
-                    .and_then(|t| t.get("read_only"))
-                    .and_then(|v| v.as_bool())
-                    .map_or_else(|| config.is_secret_read_only(&profile_stack, &key_str), Ok)?,
-            };
-            if managed_externally {
-                let unchanged = secrets_map.get(&lookup_key).is_some_and(|entry| {
-                    Some(plaintext) == entry.plaintext_value.as_deref()
-                        && explicit_provider.as_deref() == entry.original_config.provider()
-                });
-                if !unchanged {
-                    return Err(FnoxError::SecretReadOnly { key: key_str });
                 }
             }
 

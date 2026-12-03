@@ -569,7 +569,10 @@ fn overlay_secrets(
 ) {
     for (name, mut secret) in overlay {
         if let Some(replaced) = secrets.get(&name) {
-            secret.inherited_read_only = replaced.read_only_setting();
+            // The incoming entry may already have inherited from layers above
+            // the replaced one, which win
+            secret.inherited_read_only =
+                secret.inherited_read_only.or(replaced.read_only_setting());
         }
         secrets.insert(name, secret);
     }
@@ -5356,6 +5359,19 @@ placeholder = "ghp_placeholder"
         assert_eq!(proxy.rules[0].secret.as_deref(), Some("GITHUB_TOKEN"));
         assert_eq!(proxy.rules[0].domain, "api.github.com");
         assert_eq!(proxy.rules[0].methods, ["GET", "POST"]);
+    }
+
+    #[test]
+    fn test_read_only_survives_merging_an_already_merged_layer() {
+        let parse = |toml: &str| -> Config { toml_edit::de::from_str(toml).unwrap() };
+        let parent = parse("[secrets]\nTOKEN = { default = \"parent\" }");
+        let project = parse("[secrets]\nTOKEN = { default = \"project\", read_only = true }");
+        let local = parse("[secrets]\nTOKEN = { default = \"local\" }");
+
+        let directory = Config::merge_configs(project, local).unwrap();
+        let merged = Config::merge_configs(parent, directory).unwrap();
+
+        assert!(merged.secrets["TOKEN"].is_read_only());
     }
 
     #[test]

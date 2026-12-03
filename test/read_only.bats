@@ -133,6 +133,40 @@ EOF2
 	assert_success
 }
 
+@test "edit refuses a provider change that also drops the value" {
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed 's/^MANAGED.*/MANAGED = { provider = "other", read_only = true }/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" edit
+	assert_refused
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
+@test "edit does not store the default of a read-only secret as its value" {
+	echo 'FALLBACK = { default = "fallback", read_only = true }' >>fnox.toml
+	cp fnox.toml fnox.toml.orig
+	EDITOR=true run "$FNOX_BIN" edit
+	assert_success
+	run cmp fnox.toml fnox.toml.orig
+	assert_success
+}
+
+@test "read_only set between a parent config and a local override holds" {
+	mkdir project
+	cd project || exit 1
+	echo '[secrets]
+MANAGED = { default = "project", read_only = true }' >fnox.toml
+	echo '[secrets]
+MANAGED = { default = "local" }' >fnox.local.toml
+	# The parent defines the secret without read_only
+	sed -i.bak 's/, read_only = true }/ }/; /^root = true/d' ../fnox.toml
+	run "$FNOX_BIN" set MANAGED changed
+	assert_refused
+}
+
 @test "remove drops a read-only entry from the config" {
 	run "$FNOX_BIN" remove MANAGED
 	assert_success
