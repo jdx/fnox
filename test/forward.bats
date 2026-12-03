@@ -155,6 +155,30 @@ remote() {
 	assert_output --partial "got:laptop-token"
 }
 
+@test "forward: one request leaves no secrets in the environment for the next" {
+	mkdir bin
+	# A provider CLI that reports what it inherited
+	printf '#!/bin/sh\necho "inherited=${TOKEN:-nothing}"\n' >bin/vault
+	chmod +x bin/vault
+	cat >>laptop/fnox.toml <<'EOF'
+PROBE = { provider = "kv", value = "probe" }
+
+[providers.kv]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = "t"
+EOF
+	sed -i.bak 's/"BROKEN"\]/"BROKEN", "PROBE"]/' laptop/fnox.toml remote/fnox.toml
+	echo 'PROBE = { provider = "vault", value = "item/probe" }' >>remote/fnox.toml
+	PATH="$TEST_TEMP_DIR/bin:$PATH" start_server
+
+	run remote get TOKEN
+	assert_output "laptop-token"
+	run remote get PROBE
+	assert_success
+	assert_output "inherited=nothing"
+}
+
 @test "forward: a default covers a missing server" {
 	sed -i.bak 's/^TOKEN = .*/TOKEN = { provider = "vault", value = "item\/token", default = "offline" }/' remote/fnox.toml
 

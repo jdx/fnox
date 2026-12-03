@@ -109,6 +109,32 @@ mod server {
         }
     }
 
+    /// Resolving exports secrets so later providers can authenticate with them.
+    /// This puts the server's own variables back, so one request's secrets don't
+    /// stay behind for the next.
+    struct RestoreEnv(Vec<(String, Option<std::ffi::OsString>)>);
+
+    impl RestoreEnv {
+        fn of<'a>(names: impl Iterator<Item = &'a String>) -> Self {
+            Self(
+                names
+                    .map(|name| (name.clone(), fnox_core::env::var_os(name)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (name, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => fnox_core::env::set_var(name, value),
+                    None => fnox_core::env::remove_var(name),
+                }
+            }
+        }
+    }
+
     struct Server {
         config: Config,
         context: ResolveContext,
@@ -320,6 +346,7 @@ mod server {
             &self,
             wanted: &IndexMap<String, SecretConfig>,
         ) -> Result<IndexMap<String, Option<String>>> {
+            let _env = RestoreEnv::of(self.secrets.keys());
             // Their providers may need other secrets, which are not sent
             let closure = crate::secret_resolver::with_read_dependencies(
                 &self.config,
