@@ -55,10 +55,10 @@ Press `d` to delete the selected secret. The confirmation names the file and pro
 Deleting works like [`fnox remove KEY`](/cli/remove) with the profile shown in the header:
 
 - The entry is removed from the config file, keeping comments and formatting. A value stored at a remote provider is not deleted or revoked.
-- The config file is the one `fnox remove` picks: the current directory's, or the file given with `-c`. `--walk-up` and `--write-profile` apply too.
+- The config file is the one `fnox remove` picks: the current directory's, or the file given with `-c`. `--write-profile` applies too. With `--walk-up`, if the current directory has no config, the nearest parent directory that has one is picked instead, so its entries can be deleted.
 - If the profile's entry is in another config file of that directory, such as `fnox.local.toml`, the dashboard deletes it there.
 
-An inherited secret, one that comes from a parent directory, the global config, an imported file, or another profile, is not deleted. The dashboard says where it is defined; delete it there. To delete an entry of the `default` profile while viewing another one, switch to `default` with `P`.
+An inherited secret, one that comes from somewhere other than the picked file and the files described above, such as another parent directory, the global config, an imported file, or another profile, is not deleted. The dashboard says where it is defined; delete it there. To delete an entry of the `default` profile while viewing another one, switch to `default` with `P`.
 
 If another entry applies once yours is deleted, such as a `default` entry under a profile's override, the secret stays listed and the dashboard says where it now comes from.
 
