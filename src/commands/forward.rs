@@ -122,7 +122,7 @@ mod server {
     pub async fn serve(cli: &Cli, config: Config, socket: Option<PathBuf>) -> Result<()> {
         // The server resolves here, even if this shell was itself set up to
         // read from another host.
-        fnox_core::env::remove_var(SOCKET_VAR);
+        fnox_core::forward::disable();
 
         let profile = Config::get_profiles(cli.profile.as_slice());
         let secrets = config.get_secrets(&profile)?;
@@ -149,9 +149,15 @@ mod server {
         eprintln!("Connect with: ssh -R REMOTE_SOCKET:{} HOST", path.display());
         eprintln!("Then on HOST: export {SOCKET_VAR}=REMOTE_SOCKET");
 
+        // The daemon reloads config files for each request; resolving here
+        // keeps to the config this server started with.
+        let context = ResolveContext {
+            no_daemon: true,
+            ..ResolveContext::from_cli(cli)
+        };
         let server = Arc::new(Server {
             config,
-            context: ResolveContext::from_cli(cli),
+            context,
             profile,
             secrets,
             allowed,

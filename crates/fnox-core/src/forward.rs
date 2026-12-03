@@ -70,6 +70,14 @@ fn allowlist(config: &Config) -> &[String] {
         .unwrap_or_default()
 }
 
+/// Stop reading from another host for the rest of this process.
+///
+/// For the serving host itself, and for commands that store what they read: a
+/// forwarded value has already been post-processed, and must not be saved.
+pub fn disable() {
+    env::remove_var(SOCKET_VAR);
+}
+
 /// Whether this process reads any of `config`'s secrets from another host.
 pub fn is_active(config: &Config) -> bool {
     !allowlist(config).is_empty() && socket().is_some()
@@ -79,7 +87,7 @@ pub fn is_active(config: &Config) -> bool {
 ///
 /// Only a secret that would otherwise ask a provider (it has a `value` or a
 /// synced copy) is forwarded; defaults and environment values stay local.
-pub(crate) fn forwards(config: &Config, key: &str, secret: &SecretConfig) -> bool {
+pub fn forwards(config: &Config, key: &str, secret: &SecretConfig) -> bool {
     (secret.value().is_some() || secret.sync.is_some())
         && allowlist(config).iter().any(|name| name == key)
         && socket().is_some()

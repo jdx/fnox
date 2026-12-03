@@ -220,7 +220,11 @@ impl CheckCommand {
                             let reports_own_failure =
                                 matches!(if_missing, crate::config::IfMissing::Error)
                                     && secret_config.default.is_none();
+                            // A forwarded secret doesn't use its provider here
+                            let forwarded =
+                                fnox_core::forward::forwards(&config, &name, &secret_config);
                             if !reports_own_failure
+                                && !forwarded
                                 && let Some(resolution_config) = providers.get(resolution_provider)
                             {
                                 if !provider_config_errors.contains_key(resolution_provider) {
@@ -276,6 +280,7 @@ impl CheckCommand {
                             let has_provider_value =
                                 secret_config.sync.is_some() || secret_config.value().is_some();
                             if matches!(if_missing, crate::config::IfMissing::Error)
+                                && !forwarded
                                 && secret_config.default.is_none()
                                 && secret_config.json_path.is_none()
                                 && secret_config.line.is_none()

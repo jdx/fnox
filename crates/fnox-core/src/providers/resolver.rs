@@ -327,6 +327,14 @@ fn resolve_secret_ref<'a>(
         let secrets = config.get_secrets(profile)?;
 
         if let Some(secret_config) = secrets.get(secret_name) {
+            if crate::forward::forwards(config, secret_name, secret_config) {
+                return crate::forward::read(&[secret_name.to_string()])
+                    .await
+                    .remove(secret_name)
+                    .expect("every requested name has a result")
+                    .map_err(|error| settings_failure(error, provider_name, secret_name));
+            }
+
             // Secret found in config - resolve it
             if let Some(secret_provider_name) = secret_config.provider()
                 && let Some(provider_value) = secret_config.value()

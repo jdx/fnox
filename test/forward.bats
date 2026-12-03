@@ -177,18 +177,57 @@ remote() {
 	refute_output --partial "laptop-token"
 }
 
-@test "forward: the serving host resolves through its own daemon" {
+@test "forward: the serving host keeps to the config it started with" {
 	printf '\n[daemon]\nenabled = true\n' >>laptop/fnox.toml
+	export FNOX_NON_INTERACTIVE=true
 	start_server
+	sed -i.bak 's/"laptop-token"/"changed-later"/' laptop/fnox.toml
 
 	run remote get TOKEN
 	assert_success
 	assert_output "laptop-token"
+}
 
-	cd laptop
-	run "$FNOX_BIN" daemon status --verbose
+@test "forward: a provider setting that names a forwarded secret reads it too" {
+	cat >>remote/fnox.toml <<'EOF'
+DB = { provider = "kv", value = "db", if_missing = "error" }
+
+[providers.kv]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = { secret = "TOKEN" }
+EOF
+
+	# Asking TOKEN's own provider would fail; the missing server shows who is asked
+	run remote get DB
+	assert_failure
+	unwrap
+	assert_output --partial "Cannot read from the forwarding host"
+}
+
+@test "forward: sync reads the original provider and keeps the copy readable" {
+	command -v age-keygen >/dev/null || skip "age-keygen not installed"
+	age-keygen -o age.txt 2>/dev/null
+	cat >>remote/fnox.toml <<EOF
+COPY = { provider = "local", value = '{"key":"from-local"}', json_path = "key" }
+
+[providers.cache]
+type = "age"
+recipients = ["$(age-keygen -y age.txt)"]
+key_file = "$TEST_TEMP_DIR/age.txt"
+EOF
+	sed -i.bak 's/^secrets = \["TOKEN",/secrets = ["COPY", "TOKEN",/' remote/fnox.toml
+	start_server
+
+	run remote sync --provider cache --force COPY
 	assert_success
-	assert_output --partial "forward"
+	run cat server.log
+	refute_output --partial "Refused"
+
+	# The saved copy is the raw value: extraction happens once, on read
+	run sh -c 'cd remote && "$FNOX_BIN" get COPY'
+	assert_success
+	assert_output "from-local"
 }
 
 @test "forward: serve needs a list of secrets" {

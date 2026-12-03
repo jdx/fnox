@@ -73,7 +73,9 @@ The remote sends the secret names. The serving host resolves them with the confi
 
 The serving host's definition of a name wins: the remote's `provider`, `value`, and `json_path` for a forwarded secret are not used. Run `forward serve` from the project, and with the profile, whose values you mean to share. Restart it after changing `[forward]`.
 
-When the serving host can't be reached or refuses a name, the secret fails like any [provider error](/guide/missing-secrets): a `default` is used if it has one, and otherwise `if_missing` decides.
+When the serving host can't be reached or refuses a name, the secret fails like any [provider error](/guide/missing-secrets) from its own provider would, and a `default` is used if it has one. A provider setting that names a forwarded secret, such as `token = { secret = "VAULT_TOKEN" }`, reads it from the serving host too.
+
+[`fnox sync`](/guide/sync) and `fnox reencrypt` never use forwarding. They read from the secret's own provider, so run them on a host that has it.
 
 ## Security
 
@@ -84,7 +86,7 @@ While the socket is forwarded, any process on the remote running as you (and roo
 
 The remote can send names and nothing else. It cannot choose a directory, config, profile, or environment on your machine, store anything, or read a name that is not listed.
 
-If your machine runs the [daemon](/guide/daemon), forwarded reads may be answered from its cache without a new prompt; set `daemon_cache = false` or a [cache TTL](/guide/daemon#expire-cached-secrets) on secrets that should ask. The remote never puts forwarded values in a daemon. It holds them only as any read does: `as_file` secrets become temporary files, and `fnox sync` would write an encrypted copy there.
+`forward serve` does not use the [daemon](/guide/daemon): each request is resolved from the providers, so one that asks for approval asks every time. A [synced copy](/guide/sync) on your machine avoids repeat vault calls. The remote never puts forwarded values in a daemon, and holds them only as any read does, so `as_file` secrets become temporary files.
 
 With [auditing](/guide/audit) on, your machine records these reads with the command `forward`.
 

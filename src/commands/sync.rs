@@ -124,6 +124,8 @@ impl SyncCommand {
     }
 
     pub async fn run(&self, cli: &Cli, merged_config: Config) -> Result<()> {
+        // A copy is made from the original provider, never from a forwarding host
+        fnox_core::forward::disable();
         let profile = Config::get_profiles(cli.profile.as_slice());
         let write_profile = Config::resolve_write_profile(&profile, cli.write_profile.as_deref())?;
         tracing::debug!("Syncing secrets for profile '{}'", write_profile);
