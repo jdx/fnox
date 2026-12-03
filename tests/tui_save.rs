@@ -26,6 +26,11 @@ fn set(app: &mut App, key: &str, value: &str) {
 }
 
 async fn finish_save(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
+    wait_for_save(app, rx).await;
+    assert_eq!(app.error_message, None);
+}
+
+async fn wait_for_save(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
     // Switching profiles also sends resolution results; wait for the save
     while app.saving_key().is_some() {
         let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
@@ -36,7 +41,6 @@ async fn finish_save(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Event>) {
             app.handle_message(message);
         }
     }
-    assert_eq!(app.error_message, None);
 }
 
 #[tokio::test]
@@ -52,6 +56,8 @@ type = "plain"
 
 [profiles.staging]
 [profiles.other]
+[profiles.child]
+inherits = ["base"]
 "#,
     );
     write(
@@ -66,6 +72,11 @@ LOCAL = { default = "local", description = "personal" }
 OWN = { provider = "one", value = "before", description = "kept" }
 "#,
     );
+    // Loaded only because `child` inherits `base`
+    let inherited = r#"[profiles.child.secrets]
+NESTED = { provider = "one", value = "before" }
+"#;
+    write("fnox.base.toml", inherited);
     std::env::set_current_dir(dir.path()).unwrap();
 
     let profiles = vec!["staging".to_string()];
@@ -117,4 +128,24 @@ OWN = { provider = "one", value = "before", description = "kept" }
     let secret = read("other", "OWN");
     assert_eq!(secret.value(), Some("after"));
     assert_eq!(secret.description.as_deref(), Some("kept"));
+
+    // An entry in a table the writer can't update, in a file loaded through
+    // inheritance, is refused before anything is written
+    let main = std::fs::read_to_string("fnox.toml").unwrap();
+    press(&mut app, KeyCode::Char('P'));
+    app.profile_picker_index = app
+        .available_profiles
+        .iter()
+        .position(|profile| profile == "child")
+        .unwrap();
+    press(&mut app, KeyCode::Enter);
+    set(&mut app, "NESTED", "after");
+    wait_for_save(&mut app, &mut rx).await;
+    let error = app.error_message.clone().unwrap();
+    assert!(error.contains("fnox.base.toml"), "{error}");
+    assert_eq!(std::fs::read_to_string("fnox.toml").unwrap(), main);
+    assert_eq!(
+        std::fs::read_to_string("fnox.base.toml").unwrap(),
+        inherited
+    );
 }
