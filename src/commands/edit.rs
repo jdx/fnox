@@ -258,11 +258,16 @@ impl EditCommand {
         if root_profile != "default" {
             saved_view.scope_root_secrets_to_profile(root_profile.clone());
         }
-        let saved_view = saved_view.with_imports(&config_dir)?;
+        let mut saved_view = saved_view.with_imports(&config_dir)?;
         let mut modified_config = edited_config.with_imports(&config_dir)?;
         // Providers that other files declare or add fields to are still needed to
         // re-encrypt secrets, so take them from the config as it will be saved
         modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
+        // Profiles may inherit ones that only other files declare. Their
+        // protections come from the config as opened.
+        for name in modified_config.profiles.keys() {
+            saved_view.profiles.entry(name.clone()).or_default();
+        }
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(

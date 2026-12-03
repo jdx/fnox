@@ -475,6 +475,26 @@ EOF2
 	assert_output "changed"
 }
 
+@test "edit saves a profile that inherits one declared only by another file" {
+	"$FNOX_BIN" set SOURCE writable
+	mkdir global
+	printf '[profiles.shared]\n' >global/config.toml
+	export FNOX_CONFIG_DIR="$PWD/global"
+	local entry
+	entry=$(grep '^SOURCE' fnox.toml | sed 's/^SOURCE/TOKEN/')
+	printf '[profiles.dev]\ninherits = ["shared"]\n[profiles.dev.secrets]\n%s\n' "$entry" >>fnox.toml
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed 's/writable/changed/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+
+	EDITOR="$PWD/editor.sh" run "$FNOX_BIN" edit
+	assert_success
+	run "$FNOX_BIN" -P dev get TOKEN
+	assert_output "changed"
+}
+
 @test "writing a profile file by path respects read_only at its top level" {
 	{
 		echo '[providers.age]'
