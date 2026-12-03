@@ -43,3 +43,8 @@ label = "Store sensitive = false secrets as String parameters:"
 type = "optional"
 placeholder = "http://localhost:4566"
 label = "Custom endpoint URL (optional):"
+
+[fields.kms_key_id]
+type = "optional"
+placeholder = "alias/my-key"
+label = "KMS key for SecureString writes (optional):"

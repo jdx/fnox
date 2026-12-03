@@ -6,10 +6,7 @@ use console;
 use indexmap::IndexMap;
 use regex::Regex;
 use std::io::{self, Read};
-use std::{
-    collections::{BTreeSet, HashMap},
-    path::PathBuf,
-};
+use std::{collections::BTreeSet, path::PathBuf};
 use strum::{Display, EnumString, VariantNames};
 
 /// Supported import formats
@@ -115,7 +112,7 @@ impl ImportCommand {
 
         // Apply prefix if specified
         if let Some(ref prefix) = self.prefix {
-            let mut prefixed_secrets = HashMap::new();
+            let mut prefixed_secrets = IndexMap::new();
             for (key, value) in secrets {
                 let prefixed_key = format!("{}{}", prefix, key);
                 prefixed_secrets.insert(prefixed_key, value);
@@ -126,9 +123,7 @@ impl ImportCommand {
         // Reject names after filtering and prefixing, before provider lookup or
         // encryption can perform any side effects. Otherwise import could
         // persist a config that fails as soon as secrets are resolved.
-        let mut secret_names = secrets.keys().collect::<Vec<_>>();
-        secret_names.sort_unstable();
-        for key in secret_names {
+        for key in secrets.keys() {
             config::validate_secret_name(key)?;
         }
 
@@ -195,6 +190,47 @@ impl ImportCommand {
             );
         }
 
+        // Determine the target config file path
+        let target_path = if self.global {
+            Config::global_config_path()
+        } else {
+            // Match set.rs: use find_local_config when --config is the default,
+            // so profile-specific files (fnox.<profile>.toml) are found.
+            if cli.config == std::path::Path::new(config::DEFAULT_CONFIG_FILENAME) {
+                let current_dir = std::env::current_dir().map_err(|e| {
+                    FnoxError::Config(format!("Failed to get current directory: {}", e))
+                })?;
+                crate::commands::set::find_default_config(
+                    &current_dir,
+                    &profile,
+                    &write_profile,
+                    cli.walk_up,
+                )
+            } else {
+                cli.config.clone()
+            }
+        };
+
+        let mut read_only = Vec::new();
+        for key in secrets.keys() {
+            if crate::commands::set::is_write_refused(
+                &merged_config,
+                &profile,
+                &write_profile,
+                &target_path,
+                key,
+            )? {
+                read_only.push(key.as_str());
+            }
+        }
+        // Refuse the whole import rather than apply part of it
+        if !read_only.is_empty() {
+            read_only.sort_unstable();
+            return Err(FnoxError::ImportReadOnlySecrets {
+                keys: read_only.join(", "),
+            });
+        }
+
         // In dry-run mode, show what would be imported and exit
         // (provider and capability validation above ensures dry-run fails on invalid provider)
         if self.dry_run {
@@ -238,27 +274,6 @@ impl ImportCommand {
                 return Ok(());
             }
         }
-
-        // Determine the target config file path
-        let target_path = if self.global {
-            Config::global_config_path()
-        } else {
-            // Match set.rs: use find_local_config when --config is the default,
-            // so profile-specific files (fnox.<profile>.toml) are found.
-            if cli.config == std::path::Path::new(config::DEFAULT_CONFIG_FILENAME) {
-                let current_dir = std::env::current_dir().map_err(|e| {
-                    FnoxError::Config(format!("Failed to get current directory: {}", e))
-                })?;
-                crate::commands::set::find_default_config(
-                    &current_dir,
-                    &profile,
-                    &write_profile,
-                    cli.walk_up,
-                )
-            } else {
-                cli.config.clone()
-            }
-        };
 
         // Explicit project paths may live under `.config/`; create their
         // parent directory just as we do for the global config.
@@ -343,7 +358,7 @@ impl ImportCommand {
 
     /// The parsed secrets and, for dotenv input, the keys whose values hold a
     /// `${NAME}` reference.
-    fn parse_input(&self, input: &str) -> Result<(HashMap<String, String>, BTreeSet<String>)> {
+    fn parse_input(&self, input: &str) -> Result<(IndexMap<String, String>, BTreeSet<String>)> {
         let source_name = self
             .input
             .as_ref()

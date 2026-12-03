@@ -39,3 +39,8 @@ wizard = true
 type = "optional"
 placeholder = "http://localhost:4566"
 label = "Custom endpoint URL (optional):"
+
+[fields.kms_key_id]
+type = "optional"
+placeholder = "alias/my-key"
+label = "KMS key for new secrets (optional):"

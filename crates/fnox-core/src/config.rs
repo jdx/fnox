@@ -121,18 +121,22 @@ fn read_config_file(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// The parts of a config file that decide which providers loading it gives.
-/// Secrets are left out: in `fnox edit` they still hold plaintext
-fn provider_settings(content: &str) -> Result<String> {
+/// The parts of a config file that decide which providers and write
+/// protections loading it gives. Of each secret only `read_only` is kept: in
+/// `fnox edit` the rest still holds plaintext
+fn saved_settings(content: &str) -> Result<String> {
     let mut document = content
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| FnoxError::Config(format!("Invalid TOML after edit: {e}")))?;
     document.retain(|key, _| {
         matches!(
             key,
-            "root" | "import" | "providers" | "default_provider" | "profiles"
+            "root" | "import" | "providers" | "default_provider" | "profiles" | "secrets"
         )
     });
+    if let Some(secrets) = document.get_mut("secrets") {
+        keep_only_read_only(secrets);
+    }
     if let Some(profiles) = document
         .get_mut("profiles")
         .and_then(|item| item.as_table_like_mut())
@@ -145,11 +149,17 @@ fn provider_settings(content: &str) -> Result<String> {
             let Some(profile) = profile.as_table_like_mut() else {
                 continue;
             };
+            if let Some(secrets) = profile.get_mut("secrets") {
+                keep_only_read_only(secrets);
+            }
             let others: Vec<String> = profile
                 .iter()
                 .map(|(key, _)| key.to_string())
                 .filter(|key| {
-                    !matches!(key.as_str(), "inherits" | "providers" | "default_provider")
+                    !matches!(
+                        key.as_str(),
+                        "inherits" | "providers" | "default_provider" | "secrets"
+                    )
                 })
                 .collect();
             for key in others {
@@ -158,6 +168,26 @@ fn provider_settings(content: &str) -> Result<String> {
         }
     }
     Ok(document.to_string())
+}
+
+/// Reduce every entry of a secrets table to its `read_only` setting
+fn keep_only_read_only(secrets: &mut toml_edit::Item) {
+    let Some(entries) = secrets.as_table_like() else {
+        return;
+    };
+    let mut kept = toml_edit::Table::new();
+    for (key, entry) in entries.iter() {
+        let mut settings = toml_edit::InlineTable::new();
+        if let Some(read_only) = entry
+            .as_table_like()
+            .and_then(|entry| entry.get("read_only"))
+            .and_then(toml_edit::Item::as_value)
+        {
+            settings.insert("read_only", read_only.clone());
+        }
+        kept.insert(key, toml_edit::value(settings));
+    }
+    *secrets = toml_edit::Item::Table(kept);
 }
 
 /// Returns the local override filename for a supported config basename.
@@ -543,6 +573,18 @@ pub struct SecretConfig {
     #[schemars(range(min = 1))]
     pub line: Option<usize>,
 
+    /// Whether the secret is managed outside fnox (default: false). fnox still
+    /// reads it, but `fnox set`, `fnox edit`, `fnox import` and MCP secret
+    /// requests refuse to write it. Once any applicable entry sets `true`, an
+    /// override cannot lift it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+
+    /// Whether an entry this one replaced was read-only (not serialized, so
+    /// saving the entry never copies another file's setting into it)
+    #[serde(skip)]
+    inherited_read_only: bool,
+
     /// Cached sync data (provider + encrypted value from `fnox sync`)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncConfig>,
@@ -579,6 +621,21 @@ pub struct SecretConfig {
     /// `[daemon] max_cache_ttl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cache_ttl: Option<String>,
+}
+
+/// Replace entries of `secrets` with those of a higher-precedence layer. Each
+/// entry is replaced whole, except that it stays read-only if the replaced one
+/// was.
+fn overlay_secrets(
+    secrets: &mut IndexMap<String, SecretConfig>,
+    overlay: IndexMap<String, SecretConfig>,
+) {
+    for (name, mut secret) in overlay {
+        if let Some(replaced) = secrets.get(&name) {
+            secret.inherited_read_only |= replaced.is_read_only();
+        }
+        secrets.insert(name, secret);
+    }
 }
 
 /// Configuration for a profile
@@ -1222,11 +1279,15 @@ impl Config {
     /// `path`, the providers that loading it would give once saved: those only
     /// other files declare, and those combined with other files' entries. An
     /// entry that another file would replace stays as this config has it.
-    pub fn adopt_saved_providers(&mut self, path: &Path, content: &str) -> Result<()> {
+    ///
+    /// Returns the config as loading would give it once saved, in which the
+    /// edited file's secrets have nothing but their `read_only` settings.
+    pub fn adopt_saved_providers(&mut self, path: &Path, content: &str) -> Result<Self> {
         let saved = {
-            let _replacement = Replacement::new(path, provider_settings(content)?);
+            let _replacement = Replacement::new(path, saved_settings(content)?);
             Self::load_smart(path)?
         };
+        let adopted = saved.clone();
         Providers {
             entries: &mut self.providers,
             sources: &mut self.provider_sources,
@@ -1259,7 +1320,7 @@ impl Config {
                 profile.default_provider = saved.default_provider;
             }
         }
-        Ok(())
+        Ok(adopted)
     }
 
     /// Load configuration from a file
@@ -1396,7 +1457,7 @@ impl Config {
             std::mem::take(&mut self.provider_layers),
         )?;
         profile.targets.extend(std::mem::take(&mut self.targets));
-        profile.secrets.extend(std::mem::take(&mut self.secrets));
+        overlay_secrets(&mut profile.secrets, std::mem::take(&mut self.secrets));
         profile.files.extend(std::mem::take(&mut self.files));
         profile
             .secret_sources
@@ -1443,7 +1504,7 @@ impl Config {
                 overlay.provider_layers,
             )?;
             profile.targets.extend(overlay.targets);
-            profile.secrets.extend(overlay.secrets);
+            overlay_secrets(&mut profile.secrets, overlay.secrets);
             profile.files.extend(overlay.files);
             profile.secret_sources.extend(overlay.secret_sources);
             if overlay.default_provider.is_some() {
@@ -1826,9 +1887,7 @@ impl Config {
         }
 
         // Merge secrets (overlay takes precedence)
-        for (name, secret) in overlay.secrets {
-            merged.secrets.insert(name, secret);
-        }
+        overlay_secrets(&mut merged.secrets, overlay.secrets);
 
         // Merge secret sources (overlay takes precedence)
         for (name, source) in overlay.secret_sources {
@@ -1867,9 +1926,7 @@ impl Config {
                 for (target_name, target) in profile.targets {
                     existing_profile.targets.insert(target_name, target);
                 }
-                for (secret_name, secret) in profile.secrets {
-                    existing_profile.secrets.insert(secret_name, secret);
-                }
+                overlay_secrets(&mut existing_profile.secrets, profile.secrets);
                 for (path, file) in profile.files {
                     existing_profile.files.insert(path, file);
                 }
@@ -2704,7 +2761,7 @@ impl Config {
 
         for profile in profiles.iter().filter(|p| *p != "default") {
             if let Some(profile_config) = self.profiles.get(profile) {
-                secrets.extend(profile_config.secrets.clone());
+                overlay_secrets(&mut secrets, profile_config.secrets.clone());
             }
         }
 
@@ -2766,6 +2823,118 @@ impl Config {
         }
 
         Ok(self.secrets.get(key))
+    }
+
+    /// Whether any entry for `key` that applies to the profile stack is
+    /// read-only. Unlike [`Self::get_secret`], this also sees the entries that
+    /// the effective one replaces.
+    pub fn is_secret_read_only(&self, profiles: &[String], key: &str) -> Result<bool> {
+        self.is_secret_read_only_with_no_defaults(profiles, key, Settings::get().no_defaults)
+    }
+
+    /// Whether writing `key` to `write_profile` must be refused: it is read-only
+    /// as the active profiles read it, or in the profile being written.
+    pub fn is_secret_write_protected(
+        &self,
+        active: &[String],
+        write_profile: &str,
+        key: &str,
+    ) -> Result<bool> {
+        Ok(self.is_secret_read_only(active, key)?
+            || self.is_secret_read_only(&[write_profile.to_string()], key)?)
+    }
+
+    fn is_secret_read_only_with_no_defaults(
+        &self,
+        profiles: &[String],
+        key: &str,
+        no_defaults: bool,
+    ) -> Result<bool> {
+        let profiles = self.resolve_profiles(profiles)?;
+        let has_non_default = profiles.iter().any(|p| p != "default");
+        let include_base = !has_non_default || !no_defaults;
+        Ok(self.is_read_only_in_layers(&profiles, key, include_base))
+    }
+
+    /// Whether this config marks `key` read-only in the top-level secrets (with
+    /// `include_base`) or in those of `profiles`, already resolved
+    fn is_read_only_in_layers(&self, profiles: &[String], key: &str, include_base: bool) -> bool {
+        let base = include_base.then(|| self.secrets.get(key)).flatten();
+        let overrides = profiles
+            .iter()
+            .filter(|p| *p != "default")
+            .filter_map(|p| self.profiles.get(p)?.secrets.get(key));
+        base.into_iter()
+            .chain(overrides)
+            .any(SecretConfig::is_read_only)
+    }
+
+    /// The config in `target`, a file about to be written, without the other
+    /// files that may override it. The global config includes its imports.
+    fn load_write_target(target: &Path) -> Result<Option<Self>> {
+        if !target.exists() {
+            return Ok(None);
+        }
+        if target == Self::global_config_path() {
+            Self::load_global_only().map(Some)
+        } else {
+            Self::load(target).map(Some)
+        }
+    }
+
+    /// The profile whose entries a write to `target` changes: a profile file
+    /// such as `fnox.prod.toml` keeps its profile's secrets at the top level,
+    /// whatever the write profile is.
+    fn target_profile(target: &Path, write_profile: &str) -> String {
+        profile_name_from_file(target).unwrap_or_else(|| write_profile.to_string())
+    }
+
+    /// Whether `target` marks `key` read-only for the profile a write to it
+    /// changes. The active config can miss this: `target` may be a profile file
+    /// that is not loaded or belongs to another profile, and other files may
+    /// replace its `inherits`.
+    pub fn target_protects_secret(
+        &self,
+        target: &Path,
+        write_profile: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let Some(config) = Self::load_write_target(target)? else {
+            return Ok(false);
+        };
+        let profile = Self::target_profile(target, write_profile);
+        // `--no-defaults` leaves top-level secrets out of a named profile. A
+        // profile file's own top level was loaded into its profile.
+        let include_base = profile == "default" || !Settings::get().no_defaults;
+        let stack = [profile];
+        // Profiles may be inherited as declared here or by other files
+        let as_loaded = self.resolve_profiles(&stack)?;
+        // An inherited profile that only another file declares must not hide
+        // the target's other ancestors
+        Ok(config.is_read_only_in_layers(&as_loaded, key, include_base)
+            || config
+                .resolve_profiles_for_discovery(&stack)
+                .is_ok_and(|own| config.is_read_only_in_layers(&own, key, include_base)))
+    }
+
+    /// The entry for `key` that a write to `target` for `write_profile` replaces
+    pub fn target_secret(
+        target: &Path,
+        write_profile: &str,
+        key: &str,
+    ) -> Result<Option<SecretConfig>> {
+        let Some(mut config) = Self::load_write_target(target)? else {
+            return Ok(None);
+        };
+        let profile = Self::target_profile(target, write_profile);
+        Ok(if profile == "default" {
+            config.secrets.shift_remove(key)
+        } else {
+            config
+                .profiles
+                .get_mut(&profile)
+                .and_then(|p| p.secrets.shift_remove(key))
+        })
     }
 
     /// Get effective secrets (mutable) for the write target profile.
@@ -3338,6 +3507,8 @@ impl SecretConfig {
             sensitive: None,
             json_path: None,
             line: None,
+            read_only: None,
+            inherited_read_only: false,
             sync: None,
             push: Vec::new(),
             source_path: None,
@@ -3413,6 +3584,9 @@ impl SecretConfig {
         }
         if let Some(sensitive) = self.sensitive {
             inline.insert("sensitive", toml_edit::Value::from(sensitive));
+        }
+        if let Some(read_only) = self.read_only {
+            inline.insert("read_only", toml_edit::Value::from(read_only));
         }
         if let Some(ref sync) = self.sync {
             let mut sync_table = toml_edit::InlineTable::new();
@@ -3497,6 +3671,7 @@ impl SecretConfig {
         set_or_remove(table, "env", self.env.map(EnvMode::to_toml_value));
         set_or_remove(table, "as_file", self.as_file.then(|| Value::from(true)));
         set_or_remove(table, "sensitive", self.sensitive.map(Value::from));
+        set_or_remove(table, "read_only", self.read_only.map(Value::from));
         set_or_remove(
             table,
             "sync",
@@ -3566,6 +3741,11 @@ impl SecretConfig {
     /// True unless the config sets `sensitive = false`.
     pub fn is_sensitive(&self) -> bool {
         self.sensitive.unwrap_or(true)
+    }
+
+    /// Whether fnox must not write this secret.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only == Some(true) || self.inherited_read_only
     }
 
     /// Get the provider name, if set.
@@ -5405,5 +5585,80 @@ placeholder = "ghp_placeholder"
         assert_eq!(proxy.rules[0].secret.as_deref(), Some("GITHUB_TOKEN"));
         assert_eq!(proxy.rules[0].domain, "api.github.com");
         assert_eq!(proxy.rules[0].methods, ["GET", "POST"]);
+    }
+
+    #[test]
+    fn test_read_only_survives_merging_an_already_merged_layer() {
+        let parse = |toml: &str| -> Config { toml_edit::de::from_str(toml).unwrap() };
+        let parent = parse("[secrets]\nTOKEN = { default = \"parent\" }");
+        let project = parse("[secrets]\nTOKEN = { default = \"project\", read_only = true }");
+        let local = parse("[secrets]\nTOKEN = { default = \"local\" }");
+
+        let directory = Config::merge_configs(project, local).unwrap();
+        let merged = Config::merge_configs(parent, directory).unwrap();
+
+        assert!(merged.secrets["TOKEN"].is_read_only());
+    }
+
+    #[test]
+    fn test_read_only_cannot_be_lifted_by_an_override() {
+        let base: Config = toml_edit::de::from_str(
+            r#"
+[secrets]
+MANAGED = { default = "a", read_only = true }
+OWN = { default = "a" }
+
+[profiles.prod.secrets]
+OWN = { default = "b", read_only = true }
+
+[profiles.dev.secrets]
+MANAGED = { default = "c", read_only = false }
+OWN = { default = "c" }
+"#,
+        )
+        .unwrap();
+        let overlay: Config = toml_edit::de::from_str(
+            r#"
+[secrets]
+MANAGED = { default = "local", read_only = false }
+"#,
+        )
+        .unwrap();
+        let merged = Config::merge_configs(base, overlay).unwrap();
+
+        // The override replaces the entry, keeps the protection, and does not
+        // copy the setting into the entry it would be saved as
+        let secret = &merged.secrets["MANAGED"];
+        assert_eq!(secret.default.as_deref(), Some("local"));
+        assert!(secret.is_read_only());
+        assert_eq!(secret.read_only, Some(false));
+
+        // A profile's setting applies to that profile alone
+        for (profile, key, expected) in [
+            ("default", "MANAGED", true),
+            ("dev", "MANAGED", true),
+            ("default", "OWN", false),
+            ("dev", "OWN", false),
+            ("prod", "OWN", true),
+        ] {
+            let profiles = [profile.to_string()];
+            let effective = merged
+                .get_secrets_with_no_defaults(&profiles, false)
+                .unwrap();
+            assert_eq!(effective[key].is_read_only(), expected, "{profile} {key}");
+            assert_eq!(
+                merged
+                    .is_secret_read_only_with_no_defaults(&profiles, key, false)
+                    .unwrap(),
+                expected,
+                "{profile} {key}"
+            );
+        }
+        // Without the defaults there is nothing to inherit from
+        assert!(
+            !merged
+                .is_secret_read_only_with_no_defaults(&["dev".to_string()], "MANAGED", true)
+                .unwrap()
+        );
     }
 }

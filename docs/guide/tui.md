@@ -62,6 +62,8 @@ An inherited secret, one that comes from somewhere other than the picked file an
 
 If another entry applies once yours is deleted, such as a `default` entry under a profile's override, the secret stays listed and the dashboard says where it now comes from.
 
+Secrets with [`read_only = true`](/reference/configuration#read-only) are marked `ro` in the list, and `e` and `s` refuse them.
+
 ## See also
 
 - [Profiles](/guide/profiles): what the profile picker switches between.

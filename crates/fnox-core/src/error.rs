@@ -181,6 +181,16 @@ pub enum FnoxError {
     // ========================================================================
     // Secret Errors
     // ========================================================================
+    #[error("Secret '{key}' is read-only, so fnox will not write it")]
+    #[diagnostic(
+        code(fnox::secret::read_only),
+        help(
+            "A config entry sets `read_only = true` because the value is managed outside fnox. Change it there, or remove that setting to let fnox write it"
+        ),
+        url("https://fnox.jdx.dev/reference/configuration#read-only")
+    )]
+    SecretReadOnly { key: String },
+
     #[error("Secret '{key}' not found in profile '{profile}'{}",
         config_path.as_ref()
             .map(|p| format!("\n  Config file: {}", p.display()))
@@ -563,6 +573,16 @@ pub enum FnoxError {
     // ========================================================================
     // Import Errors
     // ========================================================================
+    #[error("Cannot import over read-only secrets: {keys}")]
+    #[diagnostic(
+        code(fnox::import::read_only),
+        help(
+            "Nothing was imported. Leave these keys out of the input, or exclude them with --filter"
+        ),
+        url("https://fnox.jdx.dev/reference/configuration#read-only")
+    )]
+    ImportReadOnlySecrets { keys: String },
+
     #[error("When importing from stdin, --force or --dry-run is required")]
     #[diagnostic(
         code(fnox::import::stdin_requires_force),

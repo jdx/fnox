@@ -150,6 +150,7 @@ pub struct AwsSecretsManagerProvider {
     role_arn: Option<String>,
     prefix: Option<String>,
     endpoint: Option<String>,
+    kms_key_id: Option<String>,
 }
 
 impl AwsSecretsManagerProvider {
@@ -159,6 +160,7 @@ impl AwsSecretsManagerProvider {
         role_arn: Option<String>,
         prefix: Option<String>,
         endpoint: Option<String>,
+        kms_key_id: Option<String>,
     ) -> Result<Self> {
         Ok(Self {
             region,
@@ -166,6 +168,7 @@ impl AwsSecretsManagerProvider {
             role_arn,
             prefix,
             endpoint,
+            kms_key_id,
         })
     }
 
@@ -235,11 +238,16 @@ impl AwsSecretsManagerProvider {
             }
             Err(e) => {
                 // If secret doesn't exist, create it
-                if e.to_string().contains("ResourceNotFoundException") {
+                // The SDK error displays only "service error", so match the typed error
+                if e.as_service_error()
+                    .is_some_and(|e| e.is_resource_not_found_exception())
+                {
                     client
                         .create_secret()
                         .name(secret_name)
                         .secret_string(secret_value)
+                        // PutSecretValue takes no key: existing secrets keep theirs
+                        .set_kms_key_id(self.kms_key_id.clone())
                         .send()
                         .await
                         .map_err(|e| aws_error_to_fnox(&e, secret_name))?;
