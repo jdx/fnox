@@ -451,7 +451,18 @@ impl CheckCommand {
         // Check providers
         let providers = config.get_providers(&profile)?;
         if providers.is_empty() {
-            warnings.push("No providers configured".to_string());
+            // A host whose secrets all come from a forwarding host needs none
+            let secrets = config.get_secrets(&profile).unwrap_or_default();
+            let mut sourced = secrets
+                .iter()
+                .filter(|(_, secret)| secret.value().is_some() || secret.sync.is_some())
+                .peekable();
+            let all_forwarded = sourced.peek().is_some()
+                && sourced
+                    .all(|(name, secret)| fnox_core::forward::forwards(&config, name, secret));
+            if !all_forwarded {
+                warnings.push("No providers configured".to_string());
+            }
         } else {
             println!("Found {} provider(s) in profile", providers.len());
         }

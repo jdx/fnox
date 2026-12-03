@@ -261,6 +261,26 @@ EOF
 	assert_line "Forwarding TOKEN"
 }
 
+@test "forward: check --strict needs no local provider when every value is forwarded" {
+	cat >remote/fnox.toml <<'EOF'
+root = true
+
+[forward]
+secrets = ["TOKEN"]
+
+[secrets]
+TOKEN = { value = "item/token", if_missing = "error" }
+
+# Without any profile, validation already requires a provider
+[profiles.ci]
+EOF
+	start_server
+
+	run remote check --strict
+	assert_success
+	refute_output --partial "No providers configured"
+}
+
 @test "forward: sync reads the original provider and keeps the copy readable" {
 	command -v age-keygen >/dev/null || skip "age-keygen not installed"
 	age-keygen -o age.txt 2>/dev/null
