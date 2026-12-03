@@ -1301,3 +1301,19 @@ EOT
 	run diff fnox.toml.orig fnox.toml
 	assert_success
 }
+
+@test "edit refuses to name a provider for an overridden secret that uses the default one" {
+	write_plain_config <<'EOT'
+TOKEN = { value = "stored" }
+EOT
+	printf '[secrets]\nTOKEN = { default = "local-default" }\n' >fnox.local.toml
+	cp fnox.toml fnox.toml.orig
+	printf '#!/bin/sh\nsed \047s/{ value = "stored"/{ provider = "plain", value = "stored"/\047 "$1" >"$1.new" && cat "$1.new" >"$1"\n' >"$TEST_DIR/editor.sh"
+	chmod +x "$TEST_DIR/editor.sh"
+
+	EDITOR="$TEST_DIR/editor.sh" run fnox edit
+	assert_failure
+	assert_output --partial "Cannot change the provider of secret 'TOKEN'"
+	run diff fnox.toml.orig fnox.toml
+	assert_success
+}

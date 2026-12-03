@@ -1038,13 +1038,15 @@ impl EditCommand {
                     continue;
                 }
 
-                // Re-encrypting the stored value would encrypt it a second time
+                // Re-encrypting the stored value would encrypt it a second time.
+                // An overridden entry's `default_provider` is not looked up, so
+                // its value may be stored with one even if it names none.
                 if !value_changed
                     && secret_entry.plaintext_value.is_none()
-                    && secret_entry.provider_name.is_some()
+                    && (secret_entry.is_overridden || secret_entry.provider_name.is_some())
                 {
                     return Err(FnoxError::Config(format!(
-                        "Cannot change the provider of secret '{key_str}' while its value is not decrypted; enter the value as well"
+                        "Cannot change the provider of secret '{key_str}' while its value is not decrypted; enter a new value as well"
                     )));
                 }
 
