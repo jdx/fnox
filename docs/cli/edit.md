@@ -10,7 +10,7 @@ description: "Edit the config file, or one secret, with values decrypted. Usage,
 
 Edit the config file, or one secret, with values decrypted
 
-Without KEY, decrypts or fetches every secret in the config file, across all profiles, into a private temporary copy and opens it in `$EDITOR` (then `$VISUAL`, then `vi`, or `notepad` on Windows). When the editor exits, fnox stores each new or changed value with its provider and writes the file back, keeping your comments and formatting. Unchanged values keep their existing ciphertext.
+Without KEY, decrypts or fetches every secret in the config file, across all profiles, into a private temporary copy and opens it in `$EDITOR` (then `$VISUAL`, then `vi`, or `notepad` on Windows). An entry without a stored value, such as one with only a `default`, is shown as written. So is an entry that another file such as `fnox.local.toml` overrides: its stored value is not decrypted, and changing its value or provider is refused until the override is removed. When the editor exits, fnox stores each new or changed value with its provider and writes the file back, keeping your comments and formatting. Unchanged values keep their existing ciphertext.
 
 With KEY, only that secret's resolved value is written, raw and without TOML, to a private temporary file for the active profile. If you change it, fnox stores the new value with the secret's provider as `fnox set --from-file` does, keeping its other settings. The other secrets are not decrypted.
 

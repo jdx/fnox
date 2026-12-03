@@ -33,10 +33,13 @@ const TEMP_FILE_HEADER: &str = "\
 ///
 /// Without KEY, decrypts or fetches every secret in the config file, across all
 /// profiles, into a private temporary copy and opens it in `$EDITOR` (then
-/// `$VISUAL`, then `vi`, or `notepad` on Windows). When the editor exits, fnox
-/// stores each new or changed value with its provider and writes the file back,
-/// keeping your comments and formatting. Unchanged values keep their existing
-/// ciphertext.
+/// `$VISUAL`, then `vi`, or `notepad` on Windows). An entry without a stored
+/// value, such as one with only a `default`, is shown as written. So is an
+/// entry that another file such as `fnox.local.toml` overrides: its stored
+/// value is not decrypted, and changing its value or provider is refused until
+/// the override is removed. When the editor exits, fnox stores each new or
+/// changed value with its provider and writes the file back, keeping your
+/// comments and formatting. Unchanged values keep their existing ciphertext.
 ///
 /// With KEY, only that secret's resolved value is written, raw and without TOML,
 /// to a private temporary file for the active profile. If you change it, fnox
@@ -113,7 +116,7 @@ struct SecretEntry {
     profile: String,
     /// The secret key (environment variable name)
     key: String,
-    /// The original secret config from the config file
+    /// The entry as written in the edited file
     original_config: SecretConfig,
     /// The decrypted/fetched plaintext value (if available)
     plaintext_value: Option<String>,
@@ -121,6 +124,9 @@ struct SecretEntry {
     is_read_only: bool,
     /// The provider name used for this secret
     provider_name: Option<String>,
+    /// Whether another file overrides this entry, which is then shown with its
+    /// stored value as written
+    is_overridden: bool,
 }
 
 /// The configs `fnox edit` reads while saving the edited file
@@ -160,58 +166,33 @@ impl EditCommand {
             .parse::<DocumentMut>()
             .map_err(|e| FnoxError::Config(format!("Failed to parse TOML: {}", e)))?;
 
-        // Step 2: Collect all secrets from all profiles
+        // Step 2: Collect the secrets of the edited file, across all profiles,
+        // as that file writes them. The loaded config may hold another file's
+        // entry under the same key, which must not be shown or saved here.
+        let file_config = Config::load(&cli.config)?;
+        let path = fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone());
         let mut all_secrets = Vec::new();
-
-        // Collect secrets from top-level [secrets] section
-        if !config.secrets.is_empty() {
-            self.collect_secrets(&config, "default", &config.secrets, &mut all_secrets)
-                .await?;
+        self.collect_secrets(
+            &config,
+            &path,
+            "default",
+            &file_config.secrets,
+            &mut all_secrets,
+        )
+        .await?;
+        for (profile_name, profile_config) in &file_config.profiles {
+            self.collect_secrets(
+                &config,
+                &path,
+                profile_name,
+                &profile_config.secrets,
+                &mut all_secrets,
+            )
+            .await?;
         }
 
-        // Collect secrets from all [profiles.*] sections
-        for (profile_name, profile_config) in &config.profiles {
-            if !profile_config.secrets.is_empty() {
-                self.collect_secrets(
-                    &config,
-                    profile_name,
-                    &profile_config.secrets,
-                    &mut all_secrets,
-                )
-                .await?;
-            }
-        }
-
-        // Step 3: Decrypt/fetch all secrets (force error mode in edit)
-        tracing::debug!("Decrypting {} secrets", all_secrets.len());
-        let mut secrets_by_profile: IndexMap<String, IndexMap<String, SecretConfig>> =
-            IndexMap::new();
-        for secret_entry in &all_secrets {
-            // In edit mode, override if_missing to "error" to get the actual error
-            let mut edit_secret_config = secret_entry.original_config.clone();
-            edit_secret_config.if_missing = Some(crate::config::IfMissing::Error);
-            secrets_by_profile
-                .entry(secret_entry.profile.clone())
-                .or_default()
-                .insert(secret_entry.key.clone(), edit_secret_config);
-        }
-
-        let mut resolved_by_profile: IndexMap<String, IndexMap<String, Option<String>>> =
-            IndexMap::new();
-        for (profile_name, secrets) in secrets_by_profile {
-            let profile_stack = vec![profile_name.clone()];
-            let resolved =
-                secret_resolver::resolve_secrets_batch(&config, &profile_stack, &secrets).await?;
-            resolved_by_profile.insert(profile_name, resolved);
-        }
-
-        for secret_entry in &mut all_secrets {
-            secret_entry.plaintext_value = resolved_by_profile
-                .get(&secret_entry.profile)
-                .and_then(|resolved| resolved.get(&secret_entry.key))
-                .cloned()
-                .flatten();
-        }
+        // Step 3: Decrypt/fetch the secrets
+        self.resolve_file_secrets(&config, &mut all_secrets).await?;
 
         // The root secrets of a profile file such as `fnox.prod.toml` belong to
         // that profile
@@ -600,12 +581,27 @@ impl EditCommand {
     async fn collect_secrets(
         &self,
         config: &Config,
+        path: &Path,
         profile: &str,
         secrets: &IndexMap<String, SecretConfig>,
         all_secrets: &mut Vec<SecretEntry>,
     ) -> Result<()> {
         let profile_stack = vec![profile.to_string()];
         for (key, secret_config) in secrets {
+            if Self::is_overridden(config, path, profile, key) {
+                // Nothing is read for it, and its value cannot be changed
+                all_secrets.push(SecretEntry {
+                    profile: profile.to_string(),
+                    key: key.clone(),
+                    original_config: secret_config.clone(),
+                    plaintext_value: None,
+                    is_read_only: false,
+                    provider_name: secret_config.provider().map(String::from),
+                    is_overridden: true,
+                });
+                continue;
+            }
+
             // Determine provider and check if read-only
             let provider_name = if let Some(prov) = secret_config.provider() {
                 Some(prov.to_string())
@@ -639,7 +635,73 @@ impl EditCommand {
                 plaintext_value: None,
                 is_read_only,
                 provider_name: resolved_provider_name,
+                is_overridden: false,
             });
+        }
+        Ok(())
+    }
+
+    /// Whether another file's entry stands in the loaded config for the one
+    /// `path` writes
+    fn is_overridden(config: &Config, path: &Path, profile: &str, key: &str) -> bool {
+        let table = if profile == "default" {
+            Some(&config.secrets)
+        } else {
+            config.profiles.get(profile).map(|p| &p.secrets)
+        };
+        !table
+            .and_then(|t| t.get(key))
+            .and_then(|s| s.source_path.as_deref())
+            .is_some_and(|p| fs::canonicalize(p).is_ok_and(|p| p == path))
+    }
+
+    /// Set the plaintext of every secret that stores a value in the edited
+    /// file and is not overridden. One that stores none, say only a `default`,
+    /// has nothing to show: writing its resolved value into the entry would
+    /// store it on save.
+    async fn resolve_file_secrets(
+        &self,
+        config: &Config,
+        all_secrets: &mut [SecretEntry],
+    ) -> Result<()> {
+        // Everything the loaded config holds, which also sets the environment
+        // variables that providers read their credentials from
+        let tables = std::iter::once(("default", &config.secrets)).chain(
+            config
+                .profiles
+                .iter()
+                .map(|(name, profile)| (name.as_str(), &profile.secrets)),
+        );
+        let mut loaded: HashMap<&str, IndexMap<String, Option<String>>> = HashMap::new();
+        for (profile_name, secrets) in tables {
+            if secrets.is_empty() {
+                continue;
+            }
+            tracing::debug!("Decrypting {} secrets", secrets.len());
+            // In edit mode, override if_missing to "error" to get the actual error
+            let secrets = secrets
+                .iter()
+                .map(|(key, secret)| {
+                    let mut secret = secret.clone();
+                    secret.if_missing = Some(crate::config::IfMissing::Error);
+                    (key.clone(), secret)
+                })
+                .collect();
+            let profile_stack = vec![profile_name.to_string()];
+            let resolved =
+                secret_resolver::resolve_secrets_batch(config, &profile_stack, &secrets).await?;
+            loaded.insert(profile_name, resolved);
+        }
+
+        for entry in all_secrets {
+            if entry.is_overridden || entry.original_config.value().is_none() {
+                continue;
+            }
+            entry.plaintext_value = loaded
+                .get(entry.profile.as_str())
+                .and_then(|resolved| resolved.get(&entry.key))
+                .cloned()
+                .flatten();
         }
         Ok(())
     }
@@ -909,8 +971,7 @@ impl EditCommand {
             // without a value are skipped, since dropping the value or changing
             // the provider writes the secret too.
             //
-            // Compare with and restore from the entry in the edited file:
-            // `original_config` may be another file's entry that overrides it.
+            // Compare with and restore from the entry as the edited file writes it.
             let file_entry = file_table
                 .and_then(|t| t.get(&key_str))
                 .and_then(Item::as_table_like);
@@ -949,6 +1010,23 @@ impl EditCommand {
                 match stored {
                     Some(stored) => Self::set_secret_value(value, stored),
                     None => Self::clear_secret_value(value),
+                }
+                continue;
+            }
+
+            // An overridden entry was shown as written. Which provider a new
+            // value would belong to depends on files this entry does not see,
+            // so its value and provider stay as they are.
+            if let Some(entry) = secrets_map.get(&lookup_key)
+                && entry.is_overridden
+            {
+                let original = &entry.original_config;
+                // A `source` value lives in its own file, never in the entry
+                let written = original.value().filter(|_| original.source.is_none());
+                if plaintext != written || explicit_provider.as_deref() != original.provider() {
+                    return Err(FnoxError::Config(format!(
+                        "Cannot change the value or provider of secret '{key_str}' while another file such as `fnox.local.toml` overrides it; remove the override first"
+                    )));
                 }
                 continue;
             }
@@ -1010,10 +1088,16 @@ impl EditCommand {
 
             // Check if this is an existing secret or a new one
             if let Some(secret_entry) = secrets_map.get(&lookup_key) {
+                // The editor showed the plaintext, or left the stored value when
+                // nothing resolved (say, `--if-missing warn`)
+                let shown = secret_entry
+                    .plaintext_value
+                    .as_deref()
+                    .or_else(|| secret_entry.original_config.value());
                 // Existing secret - check if read-only
                 if secret_entry.is_read_only {
                     // Verify it wasn't changed
-                    if Some(plaintext) != secret_entry.plaintext_value.as_deref() {
+                    if Some(plaintext) != shown {
                         return Err(FnoxError::Config(format!(
                             "Cannot modify read-only secret '{}' from provider '{}'",
                             key_str,
@@ -1035,7 +1119,7 @@ impl EditCommand {
                 // Check if the value or provider changed
                 // Compare explicit provider fields (not resolved provider names)
                 // to avoid false positives when secrets use default provider
-                let value_changed = Some(plaintext) != secret_entry.plaintext_value.as_deref();
+                let value_changed = Some(plaintext) != shown;
                 let provider_changed =
                     explicit_provider.as_deref() != secret_entry.original_config.provider();
 
@@ -1047,6 +1131,16 @@ impl EditCommand {
                         Self::set_secret_value(value, original_value);
                     }
                     continue;
+                }
+
+                // Re-encrypting the stored value would encrypt it a second time
+                if !value_changed
+                    && secret_entry.plaintext_value.is_none()
+                    && secret_entry.provider_name.is_some()
+                {
+                    return Err(FnoxError::Config(format!(
+                        "Cannot change the provider of secret '{key_str}' while its value is not decrypted; enter a new value as well"
+                    )));
                 }
 
                 // Value or provider changed - re-encrypt
