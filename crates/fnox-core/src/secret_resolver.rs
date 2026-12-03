@@ -804,7 +804,11 @@ async fn resolve_secret_raw(
     secret_config: &SecretConfig,
 ) -> Result<Option<String>> {
     // Priority 1: Provider (if specified and has a value)
-    let provider_value = match try_resolve_from_provider(config, profile, secret_config).await {
+    let from_provider = crate::providers::unlocking::for_secrets(
+        vec![key.to_string()],
+        try_resolve_from_provider(config, profile, secret_config),
+    );
+    let provider_value = match from_provider.await {
         Ok(value) => value,
         Err(error) if secret_config.default.is_some() => {
             log_provider_default_fallback(
@@ -1721,15 +1725,22 @@ async fn try_get_secrets_batch(
     provider_secrets: &[(String, String)],
     auth_command: &mut Option<String>,
 ) -> Result<HashMap<String, Result<String>>> {
-    let provider = get_provider_resolved(
-        ctx.config,
-        ctx.profile,
-        ctx.provider_name,
-        ctx.provider_config,
-    )
-    .await?;
-    *auth_command = provider.auth_command();
-    Ok(provider.get_secrets_batch(provider_secrets).await)
+    let names = provider_secrets
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect();
+    crate::providers::unlocking::for_secrets(names, async {
+        let provider = get_provider_resolved(
+            ctx.config,
+            ctx.profile,
+            ctx.provider_name,
+            ctx.provider_config,
+        )
+        .await?;
+        *auth_command = provider.auth_command();
+        Ok(provider.get_secrets_batch(provider_secrets).await)
+    })
+    .await
 }
 
 /// Process batch results and populate the results map

@@ -55,6 +55,7 @@ pub mod resolved;
 pub mod resolver;
 pub mod secret_ref;
 pub mod string_list;
+pub(crate) mod unlocking;
 pub mod vault;
 pub mod yubikey;
 pub mod yubikey_usb;

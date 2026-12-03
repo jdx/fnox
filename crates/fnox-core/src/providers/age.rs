@@ -528,12 +528,23 @@ impl crate::providers::Provider for AgeEncryptionProvider {
         let mut results = HashMap::with_capacity(secrets.len());
         let mut batch_keys: HashMap<String, Result<Vec<u8>>> = HashMap::new();
 
+        // An identity fetched during a decrypt is needed for the secrets that
+        // decrypt opens: one, or all of those sharing a batch key.
         for (key, value) in secrets {
             let result = if let Some((wrapped_key, ciphertext)) = Self::parse_batch_value(value) {
                 if !batch_keys.contains_key(wrapped_key) {
+                    let sharing = secrets
+                        .iter()
+                        .filter(|(_, other)| {
+                            Self::parse_batch_value(other)
+                                .is_some_and(|(other_key, _)| other_key == wrapped_key)
+                        })
+                        .map(|(name, _)| name.clone())
+                        .collect();
+                    let decrypt = self.decrypt_batch_key(wrapped_key);
                     batch_keys.insert(
                         wrapped_key.to_string(),
-                        self.decrypt_batch_key(wrapped_key).await,
+                        super::unlocking::for_secrets(sharing, decrypt).await,
                     );
                 }
                 match batch_keys.get(wrapped_key).expect("batch key was inserted") {
@@ -549,7 +560,8 @@ impl crate::providers::Provider for AgeEncryptionProvider {
                     })),
                 }
             } else {
-                self.decrypt_age_value(value).await
+                let decrypt = self.decrypt_age_value(value);
+                super::unlocking::for_secrets(vec![key.clone()], decrypt).await
             };
             results.insert(key.clone(), result);
         }
