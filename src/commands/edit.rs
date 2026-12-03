@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Write as _;
@@ -691,26 +691,34 @@ impl EditCommand {
     }
 
     /// The `default_provider` that `config` names for `profile`, following the
-    /// profiles it inherits. None if it names none, or if it does not hold the
-    /// whole chain, so the default cannot be known from it.
+    /// profiles it inherits. None if it names none, or if a profile it does not
+    /// hold applies over every one that does, so the default cannot be known.
     fn declared_default_provider(config: &Config, profile: &str) -> Option<String> {
-        // A profile's own default applies over whatever it inherits
-        if profile != "default"
-            && let Some(own) = config
-                .profiles
-                .get(profile)
-                .and_then(|p| p.default_provider())
-        {
-            return Some(own.to_string());
+        // Stand in empty profiles for the missing ones, to order the chain
+        let mut chain = config.clone();
+        let mut missing = HashSet::new();
+        let stack = loop {
+            match chain.resolve_profiles(&[profile.to_string()]) {
+                Ok(stack) => break stack,
+                Err(FnoxError::ProfileNotFound { profile, .. })
+                    if missing.insert(profile.clone()) =>
+                {
+                    chain
+                        .profiles
+                        .insert(profile, crate::config::ProfileConfig::new());
+                }
+                Err(_) => return None,
+            }
+        };
+        for name in stack.iter().rev().filter(|name| *name != "default") {
+            if missing.contains(name) {
+                return None;
+            }
+            if let Some(default) = chain.profiles.get(name).and_then(|p| p.default_provider()) {
+                return Some(default.to_string());
+            }
         }
-        let stack = config.resolve_profiles(&[profile.to_string()]).ok()?;
-        stack
-            .iter()
-            .filter(|name| *name != "default")
-            .filter_map(|name| config.profiles.get(name)?.default_provider())
-            .next_back()
-            .or_else(|| config.default_provider())
-            .map(String::from)
+        config.default_provider().map(String::from)
     }
 
     /// Whether a provider with these capabilities can only be read
