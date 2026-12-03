@@ -253,17 +253,16 @@ impl AgeEncryptionProvider {
         value.split_once(':')
     }
 
-    /// Names of the secrets that decrypting `ciphertext` opens: those storing
-    /// it as their value, or wrapping their batch key in it.
-    fn names_opened_by(secrets: &[(String, String)], ciphertext: &str) -> Vec<String> {
-        secrets
-            .iter()
-            .filter(|(_, value)| {
-                Self::parse_batch_value(value).map_or(value.as_str(), |(wrapped, _)| wrapped)
-                    == ciphertext
-            })
-            .map(|(name, _)| name.clone())
-            .collect()
+    /// Names of the secrets each ciphertext to decrypt opens: those storing it
+    /// as their value, or wrapping their batch key in it.
+    fn names_by_decrypt(secrets: &[(String, String)]) -> HashMap<&str, Vec<String>> {
+        let mut names: HashMap<&str, Vec<String>> = HashMap::new();
+        for (name, value) in secrets {
+            let ciphertext =
+                Self::parse_batch_value(value).map_or(value.as_str(), |(wrapped, _)| wrapped);
+            names.entry(ciphertext).or_default().push(name.clone());
+        }
+        names
     }
 
     async fn decrypt_batch_key(&self, wrapped_key: &str) -> Result<Vec<u8>> {
@@ -543,10 +542,11 @@ impl crate::providers::Provider for AgeEncryptionProvider {
 
         // An identity fetched during a decrypt is needed for every secret that
         // decrypt opens, since the others reuse its result.
+        let opened_by = Self::names_by_decrypt(secrets);
         for (key, value) in secrets {
             let result = if let Some((wrapped_key, ciphertext)) = Self::parse_batch_value(value) {
                 if !batch_keys.contains_key(wrapped_key) {
-                    let sharing = Self::names_opened_by(secrets, wrapped_key);
+                    let sharing = opened_by[wrapped_key].clone();
                     let decrypt = self.decrypt_batch_key(wrapped_key);
                     batch_keys.insert(
                         wrapped_key.to_string(),
@@ -566,7 +566,7 @@ impl crate::providers::Provider for AgeEncryptionProvider {
                     })),
                 }
             } else {
-                let sharing = Self::names_opened_by(secrets, value);
+                let sharing = opened_by[value.as_str()].clone();
                 super::unlocking::for_secrets(sharing, self.decrypt_age_value(value)).await
             };
             results.insert(key.clone(), result);
@@ -1219,10 +1219,10 @@ mod tests {
             ("D".to_string(), batch("d")),
             ("E".to_string(), batch("e")),
         ];
-        let names = |ciphertext| AgeEncryptionProvider::names_opened_by(&secrets, ciphertext);
-        assert_eq!(names("same"), ["A", "C"]);
-        assert_eq!(names("other"), ["B"]);
-        assert_eq!(names("wrapped"), ["D", "E"]);
+        let names = AgeEncryptionProvider::names_by_decrypt(&secrets);
+        assert_eq!(names["same"], ["A", "C"]);
+        assert_eq!(names["other"], ["B"]);
+        assert_eq!(names["wrapped"], ["D", "E"]);
     }
 
     #[tokio::test]
