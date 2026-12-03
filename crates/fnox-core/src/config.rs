@@ -2813,13 +2813,17 @@ impl Config {
         let Some(config) = Self::load_write_target(target)? else {
             return Ok(false);
         };
-        let stack = [Self::target_profile(target, write_profile)];
+        let profile = Self::target_profile(target, write_profile);
+        // `--no-defaults` leaves top-level secrets out of a named profile. A
+        // profile file's own top level was loaded into its profile.
+        let include_base = profile == "default" || !Settings::get().no_defaults;
+        let stack = [profile];
         // Profiles may be inherited as declared here or by other files
         let as_loaded = self.resolve_profiles(&stack)?;
-        Ok(config.is_read_only_in_layers(&as_loaded, key, true)
+        Ok(config.is_read_only_in_layers(&as_loaded, key, include_base)
             || config
                 .resolve_profiles(&stack)
-                .is_ok_and(|own| config.is_read_only_in_layers(&own, key, true)))
+                .is_ok_and(|own| config.is_read_only_in_layers(&own, key, include_base)))
     }
 
     /// The entry for `key` that a write to `target` for `write_profile` replaces

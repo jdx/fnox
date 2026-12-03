@@ -367,6 +367,22 @@ EOF2
 	assert_refused
 }
 
+@test "--no-defaults leaves top-level read_only out of a named profile write" {
+	cat >>fnox.toml <<'EOF2'
+
+[profiles.dev.secrets]
+MANAGED = { provider = "age", read_only = false }
+EOF2
+
+	run "$FNOX_BIN" -P dev set MANAGED changed --provider age
+	assert_refused
+	run "$FNOX_BIN" --no-defaults set MANAGED changed --provider age
+	assert_refused
+
+	run "$FNOX_BIN" --no-defaults -P dev set MANAGED changed --provider age
+	assert_success
+}
+
 @test "writing a profile file by path respects read_only at its top level" {
 	{
 		echo '[providers.age]'
