@@ -248,6 +248,19 @@ EOF
 	assert_output --partial "token=offline"
 }
 
+@test "forward: check asks the forwarding host, not the local provider" {
+	sed -i.bak 's/^TOKEN = .*/TOKEN = { provider = "absent", value = "item\/token", if_missing = "error" }/' remote/fnox.toml
+	sed -i.bak 's/^secrets = \["TOKEN",.*/secrets = ["TOKEN"]/' remote/fnox.toml
+	sed -i.bak -e '/^NESTED/d' -e '/^PRIVATE/d' -e '/^BROKEN/d' remote/fnox.toml
+	start_server
+
+	run remote check
+	assert_success
+	refute_output --partial "unknown provider"
+	run cat server.log
+	assert_line "Forwarding TOKEN"
+}
+
 @test "forward: sync reads the original provider and keeps the copy readable" {
 	command -v age-keygen >/dev/null || skip "age-keygen not installed"
 	age-keygen -o age.txt 2>/dev/null
