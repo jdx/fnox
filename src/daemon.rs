@@ -411,7 +411,7 @@ pub async fn resolve_batch_with_context(
             }
             Ok(values)
         }
-        Response::Error { message } => Err(FnoxError::Config(message)),
+        Response::Error { message } => Err(FnoxError::Daemon(message)),
         _ => Err(FnoxError::Config(
             "Invalid daemon response for ResolveBatch".to_string(),
         )),
@@ -547,7 +547,7 @@ pub async fn resolve_one_with_context(
             }
             Ok(value)
         }
-        Response::Error { message } => Err(FnoxError::Config(message)),
+        Response::Error { message } => Err(FnoxError::Daemon(message)),
         _ => Err(FnoxError::Config(
             "Invalid daemon response for ResolveOne".to_string(),
         )),
@@ -1197,6 +1197,8 @@ fn should_use_daemon(ctx: &ResolveContext, config: &Config) -> bool {
 /// `--no-daemon`: the platform supports it, and `FNOX_DAEMON` or `[daemon] enabled` says so.
 pub(crate) fn config_enables_daemon(config: &Config) -> bool {
     platform_supported()
+        // A value read from a forwarding host must not outlive the connection
+        && !fnox_core::forward::is_active(config)
         && daemon_enabled(config, daemon_env_override(&|k| crate::env::var(k).ok()))
 }
 
@@ -1990,15 +1992,12 @@ async fn resolve_with_cache_tracking(
             // The client gets only the error's text, so it carries the
             // warnings for the other secrets too.
             Err(error) if !problems.is_empty() => {
-                let mut message = match error {
-                    FnoxError::Config(message) => message,
-                    error => error.to_string(),
-                };
+                let mut message = error.to_string();
                 for problem in &problems {
                     message.push_str("\nWarning: ");
                     message.push_str(&problem.message);
                 }
-                return Err(FnoxError::Config(message));
+                return Err(FnoxError::Daemon(message));
             }
             Err(error) => return Err(error),
         };
@@ -2375,7 +2374,7 @@ fn user_socket_path(runtime: &RuntimeEnv) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn prepare_socket_path(path: &Path) -> Result<()> {
+pub(crate) fn prepare_socket_path(path: &Path) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Err(FnoxError::Config("Invalid daemon socket path".to_string()));
     };
@@ -2467,7 +2466,7 @@ fn secure_runtime_component(path: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn set_socket_permissions(path: &Path) -> Result<()> {
+pub(crate) fn set_socket_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
         FnoxError::Config(format!(

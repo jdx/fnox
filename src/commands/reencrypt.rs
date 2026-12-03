@@ -85,6 +85,9 @@ impl FilesOutcome {
 
 impl ReencryptCommand {
     pub async fn run(&self, cli: &Cli, merged_config: Config) -> Result<()> {
+        // What is written back comes from the original provider, never from a
+        // forwarding host
+        fnox_core::forward::disable();
         // KEYS name secrets, so they leave the files out
         let files = if self.keys.is_empty() {
             self.reencrypt_files(cli, &merged_config).await?

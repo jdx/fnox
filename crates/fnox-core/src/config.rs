@@ -438,6 +438,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daemon: Option<DaemonConfig>,
 
+    /// Secrets that `fnox forward serve` shares with another host
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<ForwardConfig>,
+
     /// Credential proxy configuration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
@@ -736,6 +740,17 @@ pub struct McpConfig {
     /// When set, only these secrets are resolved and available via get_secret/exec,
     /// and request_secret can ask only for these names.
     /// When None, all profile secrets are available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<Vec<String>>,
+}
+
+/// SSH forwarding configuration
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardConfig {
+    /// Names of the secrets to forward. The serving host answers only for
+    /// these, and a host with `FNOX_FORWARD_SOCK` set reads them from it.
+    /// Nothing is forwarded when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Vec<String>>,
 }
@@ -1808,6 +1823,15 @@ impl Config {
             }
         }
 
+        // Merge forward (replace the list, so a partial overlay cannot silently
+        // add to what the base config allowed)
+        if let Some(overlay_forward) = overlay.forward {
+            let base_forward = merged.forward.get_or_insert_with(ForwardConfig::default);
+            if overlay_forward.secrets.is_some() {
+                base_forward.secrets = overlay_forward.secrets;
+            }
+        }
+
         // Merge daemon (overlay takes precedence, field-by-field)
         if let Some(overlay_daemon) = overlay.daemon {
             let base_daemon = merged.daemon.get_or_insert_with(DaemonConfig::default);
@@ -2490,6 +2514,7 @@ impl Config {
             redact_exec: None,
             mcp: None,
             daemon: None,
+            forward: None,
             proxy: None,
             audit: None,
             provider_sources: HashMap::new(),

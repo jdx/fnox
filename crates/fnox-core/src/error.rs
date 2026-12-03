@@ -136,6 +136,11 @@ pub enum FnoxError {
         restore: Box<FnoxError>,
     },
 
+    /// An error the daemon reported, already formatted where it happened
+    #[error("{0}")]
+    #[diagnostic(code(fnox::daemon::error))]
+    Daemon(String),
+
     /// Generic config error for cases not covered by specific variants
     #[error("Configuration error: {0}")]
     #[diagnostic(code(fnox::config::error))]

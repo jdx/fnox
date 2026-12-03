@@ -135,7 +135,11 @@ impl CheckCommand {
                     // The provider is the one resolution uses: the secret's own, else
                     // the sync cache's, else the default provider for a secret that
                     // has a value.
+                    // A forwarded secret doesn't use a provider here, so there
+                    // is none to validate: it is only resolved
+                    let forwarded = fnox_core::forward::forwards(&config, &name, &secret_config);
                     let serving_provider = match secret_config.provider() {
+                        _ if forwarded => Some("forwarding host".to_string()),
                         Some(provider) => Some(provider.to_string()),
                         None => match secret_config.sync.as_ref() {
                             Some(sync) => Some(sync.provider.clone()),
@@ -178,7 +182,7 @@ impl CheckCommand {
                         let if_missing =
                             secret_resolver::resolve_if_missing_behavior(&secret_config, &config);
 
-                        if !providers.contains_key(provider) {
+                        if !forwarded && !providers.contains_key(provider) {
                             let message = format!(
                                 "Secret '{}' references unknown provider '{}'",
                                 name, provider
@@ -197,7 +201,7 @@ impl CheckCommand {
 
                             // The sync provider serves the secret at run time, so a
                             // missing one is reported like a missing `provider`.
-                            if !providers.contains_key(resolution_provider) {
+                            if !forwarded && !providers.contains_key(resolution_provider) {
                                 let message = format!(
                                     "Secret '{}' references unknown sync provider '{}'",
                                     name, resolution_provider
@@ -221,6 +225,7 @@ impl CheckCommand {
                                 matches!(if_missing, crate::config::IfMissing::Error)
                                     && secret_config.default.is_none();
                             if !reports_own_failure
+                                && !forwarded
                                 && let Some(resolution_config) = providers.get(resolution_provider)
                             {
                                 if !provider_config_errors.contains_key(resolution_provider) {
@@ -276,6 +281,7 @@ impl CheckCommand {
                             let has_provider_value =
                                 secret_config.sync.is_some() || secret_config.value().is_some();
                             if matches!(if_missing, crate::config::IfMissing::Error)
+                                && !forwarded
                                 && secret_config.default.is_none()
                                 && secret_config.json_path.is_none()
                                 && secret_config.line.is_none()

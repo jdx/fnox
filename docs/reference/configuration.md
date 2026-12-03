@@ -502,6 +502,21 @@ A secret or provider can override both TTLs; see the tables below.
 
 See [daemon](/guide/daemon).
 
+## `forward`
+
+Secrets shared with another host by [`fnox forward serve`](/guide/forwarding).
+
+```toml
+[forward]
+secrets = ["GITHUB_TOKEN"]
+```
+
+| Setting   | Type             | Default | Description                                                                                     |
+| --------- | ---------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `secrets` | array of strings | none    | Names the serving host answers for, and that a host with `FNOX_FORWARD_SOCK` set reads from it. |
+
+A later config file that sets `secrets` replaces the list.
+
 ## `audit`
 
 ```toml

@@ -130,6 +130,17 @@
         }
       ]
     },
+    "forward": {
+      "description": "Secrets that `fnox forward serve` shares with another host",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ForwardConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "proxy": {
       "description": "Credential proxy configuration",
       "anyOf": [
@@ -2567,6 +2578,20 @@
     "DaemonSocketScope": {
       "type": "string",
       "enum": ["context", "user"]
+    },
+    "ForwardConfig": {
+      "description": "SSH forwarding configuration",
+      "type": "object",
+      "properties": {
+        "secrets": {
+          "description": "Names of the secrets to forward. The serving host answers only for\nthese, and a host with `FNOX_FORWARD_SOCK` set reads them from it.\nNothing is forwarded when unset.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "ProxyConfig": {
       "description": "Credential proxy configuration.",

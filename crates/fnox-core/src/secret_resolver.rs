@@ -296,7 +296,9 @@ pub fn dependency_closure(
             deps.extend(default_references(profile, &key, default));
         }
 
-        let provider_name = if let Some(sync) = &secret.sync {
+        let provider_name = if crate::forward::forwards(config, &key, secret) {
+            None
+        } else if let Some(sync) = &secret.sync {
             Some(sync.provider.as_str())
         } else if secret.value().is_some() {
             secret.provider().or(default_provider.as_deref())
@@ -666,7 +668,7 @@ pub fn with_read_dependencies(
         let Some(secret) = out.get(&key) else {
             continue;
         };
-        if served_without_providers(&key) {
+        if served_without_providers(&key) || crate::forward::forwards(config, &key, secret) {
             continue;
         }
         let mut deps: Vec<String> = Vec::new();
@@ -804,11 +806,20 @@ async fn resolve_secret_raw(
     secret_config: &SecretConfig,
 ) -> Result<Option<String>> {
     // Priority 1: Provider (if specified and has a value)
-    let from_provider = crate::providers::unlocking::for_secrets(
-        vec![key.to_string()],
-        try_resolve_from_provider(config, profile, secret_config),
-    );
-    let provider_value = match from_provider.await {
+    let from_provider = if crate::forward::forwards(config, key, secret_config) {
+        // The forwarding host has already post-processed the value
+        match read_forwarded(key).await {
+            Ok(value) => return Ok(Some(value)),
+            Err(error) => Err(error),
+        }
+    } else {
+        crate::providers::unlocking::for_secrets(
+            vec![key.to_string()],
+            try_resolve_from_provider(config, profile, secret_config),
+        )
+        .await
+    };
+    let provider_value = match from_provider {
         Ok(value) => value,
         Err(error) if secret_config.default.is_some() => {
             log_provider_default_fallback(
@@ -855,6 +866,13 @@ async fn resolve_secret_raw(
 
     // No value found - handle based on if_missing with priority chain
     handle_missing_secret(key, secret_config, config)
+}
+
+async fn read_forwarded(key: &str) -> Result<String> {
+    crate::forward::read(&[key.to_string()])
+        .await
+        .remove(key)
+        .expect("every requested name has a result")
 }
 
 async fn try_resolve_from_provider(
@@ -1075,6 +1093,10 @@ fn age_values(
     let providers = config.get_providers(profile)?;
     let default_provider = config.get_default_provider(profile).ok().flatten();
     let values = secrets.iter().filter_map(|(key, secret)| {
+        // Nothing is decrypted here for a forwarded secret
+        if crate::forward::forwards(config, key, secret) {
+            return None;
+        }
         let (provider, value) = match &secret.sync {
             Some(sync) => (sync.provider.as_str(), sync.value.as_str()),
             None => (
@@ -1109,6 +1131,12 @@ async fn resolve_secrets_batch_in_scope(
     let mut hard_default_deps: HashMap<String, Vec<String>> = HashMap::new();
 
     for (key, secret_config) in secrets {
+        if crate::forward::forwards(config, key, secret_config) {
+            let provider = crate::forward::PROVIDER.to_string();
+            secret_provider.insert(key.clone(), (provider, key.clone()));
+            continue;
+        }
+
         // If a sync cache exists, use the sync provider/value
         if let Some(ref sync) = secret_config.sync {
             secret_provider.insert(key.clone(), (sync.provider.clone(), sync.value.clone()));
@@ -1133,9 +1161,10 @@ async fn resolve_secrets_batch_in_scope(
 
     let no_provider_set: HashSet<&str> = no_provider.iter().map(|s| s.as_str()).collect();
     for (key, secret_config) in secrets {
-        let provider_is_unconfigured = secret_provider
-            .get(key)
-            .is_some_and(|(provider_name, _)| !providers.contains_key(provider_name));
+        let provider_is_unconfigured =
+            secret_provider.get(key).is_some_and(|(provider_name, _)| {
+                provider_name != crate::forward::PROVIDER && !providers.contains_key(provider_name)
+            });
         let hard_default = no_provider_set.contains(key.as_str()) || provider_is_unconfigured;
 
         let Some(default) = &secret_config.default else {
@@ -1454,6 +1483,19 @@ async fn resolve_provider_batch(
         provider_name
     );
 
+    if provider_name == crate::forward::PROVIDER {
+        resolve_forwarded_batch(
+            config,
+            profile,
+            secrets,
+            &provider_secrets,
+            resolved_so_far,
+            &mut results,
+        )
+        .await?;
+        return Ok(results);
+    }
+
     // Get the provider config
     let providers = config.get_providers(profile)?;
     let provider_config = match providers.get(provider_name) {
@@ -1560,6 +1602,34 @@ async fn resolve_provider_batch(
 
     // Try to get secrets with auth retry on failure
     try_batch_with_auth_retry(&ctx, &provider_secrets, &mut results).await
+}
+
+/// Read a level's forwarded secrets in one request.
+async fn resolve_forwarded_batch(
+    config: &Config,
+    profile: &[String],
+    secrets: &IndexMap<String, SecretConfig>,
+    provider_secrets: &[(String, String)],
+    resolved_so_far: &HashMap<String, Option<String>>,
+    results: &mut HashMap<String, Option<String>>,
+) -> Result<()> {
+    let names: Vec<String> = provider_secrets
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect();
+    let mut failed = HashMap::new();
+    for (key, answer) in crate::forward::read(&names).await {
+        match answer {
+            // The forwarding host has already post-processed the value
+            Ok(value) => {
+                results.insert(key, Some(value));
+            }
+            Err(error) => {
+                failed.insert(key, Err(error));
+            }
+        }
+    }
+    process_batch_results(profile, secrets, config, failed, resolved_so_far, results)
 }
 
 struct ProviderBatchContext<'a> {

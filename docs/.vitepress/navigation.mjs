@@ -52,6 +52,7 @@ const guide = [
       page("Local sync cache", "/guide/sync"),
       page("Push targets", "/guide/push"),
       page("Memory cache (daemon)", "/guide/daemon"),
+      page("Forwarding over SSH", "/guide/forwarding"),
       page("Credential leases", "/guide/leases"),
       page("Git credential helper", "/guide/git-credential"),
       page("Credential proxy", "/guide/proxy"),
