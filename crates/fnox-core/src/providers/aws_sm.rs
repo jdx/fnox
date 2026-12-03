@@ -235,7 +235,10 @@ impl AwsSecretsManagerProvider {
             }
             Err(e) => {
                 // If secret doesn't exist, create it
-                if e.to_string().contains("ResourceNotFoundException") {
+                // The SDK error displays only "service error", so match the typed error
+                if e.as_service_error()
+                    .is_some_and(|e| e.is_resource_not_found_exception())
+                {
                     client
                         .create_secret()
                         .name(secret_name)

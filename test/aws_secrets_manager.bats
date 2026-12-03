@@ -286,3 +286,27 @@ EOF
 	assert_output --partial "DESCRIBED_SECRET"
 	assert_output --partial "A secret with a description"
 }
+
+@test "fnox set creates a new secret in AWS Secrets Manager, then updates it" {
+	create_sm_config
+	local name="SET_NEW_$$_$RANDOM"
+
+	run "$FNOX_BIN" set "$name" "first-value" --provider sm
+	assert_success
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "first-value"
+
+	run "$FNOX_BIN" set "$name" "second-value" --provider sm
+	assert_success
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "second-value"
+
+	aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager delete-secret \
+		--secret-id "fnox-test/$name" \
+		--force-delete-without-recovery \
+		--region "$SM_REGION" >/dev/null 2>&1 || true
+}
