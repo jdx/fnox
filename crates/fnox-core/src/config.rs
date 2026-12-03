@@ -1354,6 +1354,13 @@ impl Config {
         Ok(())
     }
 
+    /// Move the top-level secrets into `profile_name`, as loading a profile
+    /// file does, leaving providers and other tables where they are
+    pub fn scope_root_secrets_to_profile(&mut self, profile_name: String) {
+        let profile = self.profiles.entry(profile_name).or_default();
+        overlay_secrets(&mut profile.secrets, std::mem::take(&mut self.secrets));
+    }
+
     /// Treat top-level provider, secret, lease, and default-provider entries
     /// from `fnox.<profile>.toml` as entries in that named profile. The file is
     /// loaded conditionally for the profile, so leaving these entries at the
@@ -2820,9 +2827,11 @@ impl Config {
         let stack = [profile];
         // Profiles may be inherited as declared here or by other files
         let as_loaded = self.resolve_profiles(&stack)?;
+        // An inherited profile that only another file declares must not hide
+        // the target's other ancestors
         Ok(config.is_read_only_in_layers(&as_loaded, key, include_base)
             || config
-                .resolve_profiles(&stack)
+                .resolve_profiles_for_discovery(&stack)
                 .is_ok_and(|own| config.is_read_only_in_layers(&own, key, include_base)))
     }
 

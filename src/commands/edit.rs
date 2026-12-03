@@ -129,6 +129,8 @@ struct EditConfigs<'a> {
     opened: &'a Config,
     /// The edited file and its imports, with the providers needed to re-encrypt
     edited: &'a Config,
+    /// `edited` with its root secrets in `root_profile`, for read-only checks
+    saved_view: &'a Config,
     /// The profile the edited file's root secrets belong to
     root_profile: &'a str,
 }
@@ -253,10 +255,17 @@ impl EditCommand {
         // re-encrypt secrets, so take them from the config as it will be saved
         modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
 
+        // The read-only checks read the saved file as loading it would
+        let mut saved_view = modified_config.clone();
+        if root_profile != "default" {
+            saved_view.scope_root_secrets_to_profile(root_profile.clone());
+        }
+
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
             EditConfigs {
                 opened: &config,
+                saved_view: &saved_view,
                 edited: &modified_config,
                 root_profile: &root_profile,
             },
@@ -917,7 +926,9 @@ impl EditCommand {
             let managed_externally = configs
                 .opened
                 .is_secret_read_only(&profile_stack, &key_str)?
-                || config.is_secret_read_only(&profile_stack, &key_str)?;
+                || configs
+                    .saved_view
+                    .is_secret_read_only(&profile_stack, &key_str)?;
             if managed_externally {
                 let Some(file_entry) = file_entry else {
                     // A new entry may declare the secret, but not store a value

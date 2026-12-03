@@ -383,6 +383,63 @@ EOF2
 	assert_success
 }
 
+@test "--global writes keep read_only from a global ancestor beside an unknown one" {
+	mkdir global
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+		echo '[profiles.prod]'
+		echo 'inherits = ["locked", "shared"]'
+		echo '[profiles.locked.secrets]'
+		echo 'TOKEN = { default = "global", read_only = true }'
+	} >global/config.toml
+	cp global/config.toml global.orig
+	export FNOX_CONFIG_DIR="$PWD/global"
+	printf '\n[profiles.shared]\n[profiles.prod]\ninherits = []\n' >>fnox.toml
+
+	run "$FNOX_BIN" -P prod set --global TOKEN changed --provider age
+	assert_refused
+	run cmp global/config.toml global.orig
+	assert_success
+}
+
+@test "edit of a profile file keeps its read-only root secrets out of other profiles" {
+	"$FNOX_BIN" set SOURCE from-dev
+	mkdir global
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+	} >global/config.toml
+	{
+		cat global/config.toml
+		echo '[secrets]'
+		grep '^MANAGED' fnox.toml
+		echo '[profiles.dev.secrets]'
+		grep '^SOURCE' fnox.toml | sed 's/^SOURCE/MANAGED/'
+	} >fnox.prod.toml
+	export FNOX_CONFIG_DIR="$PWD/global"
+	cat >editor.sh <<'EOF2'
+#!/bin/sh
+sed "s/$FROM/changed/" "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+EOF2
+	chmod +x editor.sh
+
+	FROM=from-dev EDITOR="$PWD/editor.sh" run "$FNOX_BIN" -c ./fnox.prod.toml -P dev edit
+	assert_success
+	run "$FNOX_BIN" -c ./fnox.prod.toml -P dev get MANAGED
+	assert_output "changed"
+
+	cp fnox.prod.toml fnox.prod.toml.orig
+	FROM=original EDITOR="$PWD/editor.sh" run "$FNOX_BIN" -c ./fnox.prod.toml -P dev edit
+	assert_refused
+	run cmp fnox.prod.toml fnox.prod.toml.orig
+	assert_success
+}
+
 @test "writing a profile file by path respects read_only at its top level" {
 	{
 		echo '[providers.age]'
