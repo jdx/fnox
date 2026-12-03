@@ -296,6 +296,17 @@ EOF
 	run "$FNOX_BIN" get TEST_NESTED_VALUE
 	assert_success
 	assert_output "nested-value"
+
+	# A nested path without a field replaces the secret with only `value`.
+	run "$FNOX_BIN" set TEST_NESTED_VALUE "replaced-value"
+	assert_success
+
+	run "$FNOX_BIN" get TEST_NESTED_VALUE
+	assert_success
+	assert_output "replaced-value"
+
+	run vault kv get -field=username "secret/$secret_name"
+	assert_failure
 }
 
 @test "fnox get still reads the deprecated secret/field form with a warning" {
