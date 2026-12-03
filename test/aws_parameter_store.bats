@@ -339,3 +339,28 @@ EOF
 	assert_output --partial "DESCRIBED_PARAM"
 	assert_output --partial "A parameter with a description"
 }
+
+@test "fnox set encrypts with kms_key_id, including when overwriting" {
+	create_ps_config
+	local key_id
+	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
+		--region "$PS_REGION" --query KeyMetadata.KeyId --output text)"
+	sed -i.bak "s|^type = \"aws-ps\"|&\nkms_key_id = \"$key_id\"|" "$FNOX_CONFIG_FILE"
+
+	local name="KMS_PARAM_$$_$RANDOM"
+	# Pre-existing parameter under the default key
+	create_test_parameter "/fnox-test/$name" "old-value"
+
+	run "$FNOX_BIN" set "$name" "new-value" --provider ps
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" ssm describe-parameters \
+		--parameter-filters "Key=Name,Values=/fnox-test/$name" \
+		--region "$PS_REGION" --query 'Parameters[0].KeyId' --output text
+	assert_success
+	assert_output "$key_id"
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "new-value"
+}

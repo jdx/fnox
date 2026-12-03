@@ -1346,6 +1346,9 @@
             "endpoint": {
               "$ref": "#/$defs/OptionStringOrSecretRef"
             },
+            "kms_key_id": {
+              "$ref": "#/$defs/OptionStringOrSecretRef"
+            },
             "auth_command": {
               "type": ["string", "null"]
             },
@@ -1386,6 +1389,9 @@
               "$ref": "#/$defs/OptionStringOrSecretRef"
             },
             "endpoint": {
+              "$ref": "#/$defs/OptionStringOrSecretRef"
+            },
+            "kms_key_id": {
               "$ref": "#/$defs/OptionStringOrSecretRef"
             },
             "auth_command": {

@@ -310,3 +310,30 @@ EOF
 		--force-delete-without-recovery \
 		--region "$SM_REGION" >/dev/null 2>&1 || true
 }
+
+@test "fnox set creates a secret under kms_key_id" {
+	create_sm_config
+	local key_id
+	key_id="$(aws --endpoint-url "$LOCALSTACK_ENDPOINT" kms create-key \
+		--region "$SM_REGION" --query KeyMetadata.KeyId --output text)"
+	sed -i.bak "s|^type = \"aws-sm\"|&\nkms_key_id = \"$key_id\"|" "$FNOX_CONFIG_FILE"
+
+	local name="KMS_SECRET_$$_$RANDOM"
+	run "$FNOX_BIN" set "$name" "kms-value" --provider sm
+	assert_success
+
+	run aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager describe-secret \
+		--secret-id "fnox-test/$name" \
+		--region "$SM_REGION" --query KmsKeyId --output text
+	assert_success
+	assert_output "$key_id"
+
+	run "$FNOX_BIN" get "$name"
+	assert_success
+	assert_output "kms-value"
+
+	aws --endpoint-url "$LOCALSTACK_ENDPOINT" secretsmanager delete-secret \
+		--secret-id "fnox-test/$name" \
+		--force-delete-without-recovery \
+		--region "$SM_REGION" >/dev/null 2>&1 || true
+}

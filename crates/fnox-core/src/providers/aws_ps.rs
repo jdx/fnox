@@ -122,6 +122,7 @@ pub struct AwsParameterStoreProvider {
     role_arn: Option<String>,
     prefix: Option<String>,
     endpoint: Option<String>,
+    kms_key_id: Option<String>,
 }
 
 impl AwsParameterStoreProvider {
@@ -131,6 +132,7 @@ impl AwsParameterStoreProvider {
         role_arn: Option<String>,
         prefix: Option<String>,
         endpoint: Option<String>,
+        kms_key_id: Option<String>,
     ) -> Result<Self> {
         Ok(Self {
             region,
@@ -138,6 +140,7 @@ impl AwsParameterStoreProvider {
             role_arn,
             prefix,
             endpoint,
+            kms_key_id,
         })
     }
 
@@ -309,6 +312,8 @@ impl AwsParameterStoreProvider {
             .value(parameter_value)
             .r#type(aws_sdk_ssm::types::ParameterType::SecureString)
             .overwrite(true) // Overwrite if exists
+            // Without a key ID, SSM uses the account's default key
+            .set_key_id(self.kms_key_id.clone())
             .send()
             .await
             .map_err(|e| aws_ps_error_to_fnox(&e, parameter_name))?;

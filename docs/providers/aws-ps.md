@@ -56,15 +56,17 @@ type = "aws-ps"
 region = "us-east-1"
 profile = "my-aws-profile" # optional
 prefix = "/myapp/prod/"    # optional
+kms_key_id = "alias/myapp" # optional
 ```
 
-| Field      | Required | Default       | Description                                                                                      |
-| ---------- | -------- | ------------- | ------------------------------------------------------------------------------------------------ |
-| `region`   | Yes      |               | AWS region for all requests.                                                                     |
-| `profile`  | No       | Default chain | Profile from `~/.aws/config`. Pins the provider to one account without relying on `AWS_PROFILE`. |
-| `role_arn` | No       |               | IAM role to assume before every request. See [Assume a role](#assume-a-role).                    |
-| `prefix`   | No       |               | Prepended to every parameter name, for reads and for `fnox set`.                                 |
-| `endpoint` | No       | AWS endpoint  | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                             |
+| Field        | Required | Default       | Description                                                                                      |
+| ------------ | -------- | ------------- | ------------------------------------------------------------------------------------------------ |
+| `region`     | Yes      |               | AWS region for all requests.                                                                     |
+| `profile`    | No       | Default chain | Profile from `~/.aws/config`. Pins the provider to one account without relying on `AWS_PROFILE`. |
+| `role_arn`   | No       |               | IAM role to assume before every request. See [Assume a role](#assume-a-role).                    |
+| `prefix`     | No       |               | Prepended to every parameter name, for reads and for `fnox set`.                                 |
+| `endpoint`   | No       | AWS endpoint  | Custom endpoint URL, such as `http://localhost:4566` for LocalStack.                             |
+| `kms_key_id` | No       | `aws/ssm`     | KMS key ID, ARN or alias that `fnox set` encrypts with. See [Choose the KMS key](#kms-key).      |
 
 Every field accepts `{ secret = "NAME" }` to take its value from another fnox secret. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
 
@@ -133,7 +135,23 @@ A read-only policy for parameters under `/myapp/`:
 
 `ssm:DescribeParameters` cannot be scoped to parameter ARNs, so it needs `"Resource": "*"`. To let `fnox set` write, add `ssm:PutParameter` to the second statement.
 
-`fnox set` writes a `SecureString` with the account's default `aws/ssm` key and overwrites an existing parameter of the same name. Reading a `SecureString` encrypted with a customer managed KMS key also needs `kms:Decrypt` on that key.
+`fnox set` writes a `SecureString` and overwrites an existing parameter of the same name. With a customer managed KMS key, reading also needs `kms:Decrypt` on that key. Writing needs `kms:Encrypt` for standard parameters, or `kms:GenerateDataKey` for advanced parameters.
+
+## Choose the KMS key {#kms-key}
+
+Set `kms_key_id` to encrypt what `fnox set` writes with your own key:
+
+```toml
+[providers.ps]
+type = "aws-ps"
+region = "eu-central-1"
+prefix = "/myapp/prod/"
+kms_key_id = "alias/myapp-prod-ssm"
+```
+
+fnox sends the key with every write, so overwriting a parameter moves it to this key. Without `kms_key_id`, fnox sends no key and AWS uses the account's default, `aws/ssm`. That includes overwrites, so leave it unset only if parameters you overwrite may use the default key. To use different keys, define one provider per key.
+
+Reads don't use this field: AWS knows which key encrypted each parameter.
 
 ## Batch reads
 
