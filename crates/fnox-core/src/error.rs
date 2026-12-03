@@ -125,6 +125,17 @@ pub enum FnoxError {
         source: Box<FnoxError>,
     },
 
+    /// A write failed, and a `source` file it had already replaced could not be
+    /// put back
+    #[error("{source}; {} could not be restored and may hold the new value: {restore}", path.display())]
+    #[diagnostic(code(fnox::config::source_not_restored))]
+    SourceNotRestored {
+        path: std::path::PathBuf,
+        #[source]
+        source: Box<FnoxError>,
+        restore: Box<FnoxError>,
+    },
+
     /// Generic config error for cases not covered by specific variants
     #[error("Configuration error: {0}")]
     #[diagnostic(code(fnox::config::error))]
