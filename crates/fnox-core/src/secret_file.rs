@@ -633,7 +633,7 @@ mod tests {
 
         for (format, input) in cases {
             let secrets = format.parse(&input, "test").unwrap();
-            assert!(secrets.keys().eq(names), "{format}: {:?}", secrets.keys());
+            assert!(secrets.keys().eq(names), "{format} keys out of order");
         }
     }
 
@@ -657,7 +657,7 @@ mod tests {
             "true: a\n1: b\nA: c\n",
         ] {
             let secrets = SecretFileFormat::Yaml.parse(input, "test").unwrap();
-            assert!(secrets.keys().eq(["true", "1", "A"]), "{secrets:?}");
+            assert!(secrets.keys().eq(["true", "1", "A"]));
         }
     }
 
