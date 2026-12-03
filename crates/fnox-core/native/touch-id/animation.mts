@@ -7,18 +7,21 @@ export const FINGERPRINT_TIMING = Object.freeze({
   successDurationMs: 440,
   completionHoldMs: 150,
   reducedMotionHoldMs: 180,
+  // The times above are on the authored timeline. The secret is only read after
+  // the success animation, so it plays faster than authored.
+  playbackRate: 3,
 });
 
 export function fingerprintApprovalDurationMs(reduceMotion = false): number {
   if (reduceMotion) return FINGERPRINT_TIMING.reducedMotionHoldMs;
-  return (
+  const authoredMs =
     FINGERPRINT_TIMING.circleStartMs +
     Math.max(
       FINGERPRINT_TIMING.circleDurationMs,
       FINGERPRINT_TIMING.successDurationMs,
     ) +
-    FINGERPRINT_TIMING.completionHoldMs
-  );
+    FINGERPRINT_TIMING.completionHoldMs;
+  return authoredMs / FINGERPRINT_TIMING.playbackRate;
 }
 
 export const FINGERPRINT_GEOMETRY = Object.freeze({

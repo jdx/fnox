@@ -84,7 +84,7 @@ test("native sample tables preserve theme colors and reach full success in both 
   assert.equal(tables.length, 2);
   for (const [index, theme] of [LIGHT_THEME, DARK_THEME].entries()) {
     const frames = tables[index]!;
-    assert.equal(frames.length, 505);
+    assert.equal(frames.length, 169);
     assert.ok(frames[0]!.extents.every((extent) => extent === 0));
     assert.ok(frames[0]!.tones.every((color) => color === theme.resting));
     assert.equal(frames.at(-1)!.ringColor, theme.success);
