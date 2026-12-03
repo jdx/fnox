@@ -128,7 +128,7 @@ pub(crate) fn is_write_refused(
 ) -> Result<bool> {
     Ok(
         config.is_secret_write_protected(active, write_profile, key)?
-            || Config::target_protects_secret(target, write_profile, key)?,
+            || config.target_protects_secret(target, write_profile, key)?,
     )
 }
 

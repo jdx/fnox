@@ -2800,24 +2800,46 @@ impl Config {
         }
     }
 
+    /// The profile whose entries a write to `target` changes: a profile file
+    /// such as `fnox.prod.toml` keeps its profile's secrets at the top level,
+    /// whatever the write profile is.
+    fn target_profile(target: &Path, write_profile: &str) -> String {
+        profile_name_from_file(target).unwrap_or_else(|| write_profile.to_string())
+    }
+
     /// Whether `target` itself marks `key` read-only for `write_profile`, even
-    /// if a file that overrides it lifts that.
-    pub fn target_protects_secret(target: &Path, write_profile: &str, key: &str) -> Result<bool> {
+    /// if a file that overrides it lifts that. Profile inheritance is read from
+    /// `self`, since `target` may inherit profiles it does not declare.
+    pub fn target_protects_secret(
+        &self,
+        target: &Path,
+        write_profile: &str,
+        key: &str,
+    ) -> Result<bool> {
         let Some(config) = Self::load_write_target(target)? else {
             return Ok(false);
         };
-        let in_profile = config
-            .profiles
-            .get(write_profile)
-            .filter(|_| write_profile != "default")
-            .and_then(|p| p.secrets.get(key));
-        Ok(in_profile
-            .and_then(SecretConfig::read_only_setting)
-            .or_else(|| config.secrets.get(key)?.read_only_setting())
-            .unwrap_or(false))
+        let profiles = self.resolve_profiles(&[Self::target_profile(target, write_profile)])?;
+        Ok(config.is_read_only_in_layers(&profiles, key))
     }
 
-    /// The entry for `key` that `target` itself declares for `write_profile`
+    /// `read_only` of `key` from the top-level secrets and those of `profiles`,
+    /// already resolved, as far as this config declares them
+    fn is_read_only_in_layers(&self, profiles: &[String], key: &str) -> bool {
+        let overrides = profiles
+            .iter()
+            .filter(|p| *p != "default")
+            .filter_map(|p| self.profiles.get(p)?.secrets.get(key));
+        self.secrets
+            .get(key)
+            .into_iter()
+            .chain(overrides)
+            .filter_map(SecretConfig::read_only_setting)
+            .next_back()
+            .unwrap_or(false)
+    }
+
+    /// The entry for `key` that a write to `target` for `write_profile` replaces
     pub fn target_secret(
         target: &Path,
         write_profile: &str,
@@ -2826,12 +2848,13 @@ impl Config {
         let Some(mut config) = Self::load_write_target(target)? else {
             return Ok(None);
         };
-        Ok(if write_profile == "default" {
+        let profile = Self::target_profile(target, write_profile);
+        Ok(if profile == "default" {
             config.secrets.shift_remove(key)
         } else {
             config
                 .profiles
-                .get_mut(write_profile)
+                .get_mut(&profile)
                 .and_then(|p| p.secrets.shift_remove(key))
         })
     }

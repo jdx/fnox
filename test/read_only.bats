@@ -290,6 +290,43 @@ EOF2
 	assert_success
 }
 
+@test "a profile inheriting one that lifts read_only can write" {
+	cat >>fnox.toml <<'EOF2'
+
+[profiles.dev.secrets]
+MANAGED = { default = "dev", read_only = false }
+
+[profiles.app]
+inherits = ["dev"]
+EOF2
+	run "$FNOX_BIN" -P app set MANAGED changed
+	assert_success
+}
+
+@test "writing a profile file by path respects read_only at its top level" {
+	{
+		echo '[providers.age]'
+		echo 'type = "age"'
+		grep '^recipients' fnox.toml
+		echo "key_file = \"$PWD/key.txt\""
+		echo '[secrets]'
+		grep '^MANAGED' fnox.toml
+	} >fnox.prod.toml
+	cp fnox.prod.toml fnox.prod.toml.orig
+	# The default write profile needs the provider too
+	mkdir global
+	sed -n '/^\[providers.age\]/,/^key_file/p' fnox.prod.toml |
+		sed "s|^key_file.*|key_file = \"$PWD/key.txt\"|" >global/config.toml
+	export FNOX_CONFIG_DIR="$PWD/global"
+	run "$FNOX_BIN" -c ./fnox.prod.toml set MANAGED changed --provider age
+	assert_refused
+	printf 'MANAGED=changed\n' >.env
+	run "$FNOX_BIN" -c ./fnox.prod.toml import -i .env -p age --force
+	assert_refused
+	run cmp fnox.prod.toml fnox.prod.toml.orig
+	assert_success
+}
+
 @test "read_only set between a parent config and a local override holds" {
 	mkdir project
 	cd project || exit 1
