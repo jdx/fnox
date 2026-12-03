@@ -122,7 +122,7 @@ EOF
 
 [secrets.TEST_USERNAME]
 provider = "vault"
-value = "$secret_name/username"
+value = "$secret_name#username"
 EOF
 
 	# Get the secret
@@ -143,11 +143,11 @@ EOF
 
 [secrets.TEST_USERNAME]
 provider = "vault"
-value = "$secret_name/username"
+value = "$secret_name#username"
 
 [secrets.TEST_VALUE]
 provider = "vault"
-value = "$secret_name/value"
+value = "$secret_name#value"
 EOF
 
 	run "$FNOX_BIN" set TEST_USERNAME "updated-user"
@@ -194,7 +194,7 @@ EOF
 
 [secrets.TEST_USERNAME]
 provider = "vault"
-value = "$secret_name/username"
+value = "$secret_name#username"
 EOF
 
 	export FNOX_TEST_REAL_VAULT
@@ -235,7 +235,7 @@ EOF
 
 [secrets.TEST_VALUE]
 provider = "vault"
-value = "$secret_name/value"
+value = "$secret_name#value"
 EOF
 
 	# Get the secret
@@ -263,6 +263,59 @@ EOF
 	assert_output --partial "HashiCorp Vault: command failed"
 }
 
+@test "fnox reads and writes a nested Vault path with a # field" {
+	create_vault_config
+
+	secret_name="fnox-nested-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}/a/b"
+	_vault_secrets_to_cleanup+=("$secret_name")
+	vault kv put "secret/$secret_name" value="nested-value" username="nested-user" >/dev/null
+
+	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+
+[secrets.TEST_NESTED_VALUE]
+provider = "vault"
+value = "$secret_name"
+
+[secrets.TEST_NESTED_USERNAME]
+provider = "vault"
+value = "$secret_name#username"
+EOF
+
+	run "$FNOX_BIN" get TEST_NESTED_VALUE
+	assert_success
+	assert_output "nested-value"
+
+	run "$FNOX_BIN" set TEST_NESTED_USERNAME "updated-user"
+	assert_success
+
+	run "$FNOX_BIN" get TEST_NESTED_USERNAME
+	assert_success
+	assert_output "updated-user"
+
+	# The field-specific write left the sibling field alone.
+	run "$FNOX_BIN" get TEST_NESTED_VALUE
+	assert_success
+	assert_output "nested-value"
+}
+
+@test "fnox get still reads the deprecated secret/field form with a warning" {
+	create_vault_config
+
+	secret_name=$(create_test_vault_secret)
+	_vault_secrets_to_cleanup+=("$secret_name")
+	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+
+[secrets.TEST_LEGACY]
+provider = "vault"
+value = "$secret_name/username"
+EOF
+
+	run "$FNOX_BIN" get TEST_LEGACY
+	assert_success
+	assert_output --partial "testuser"
+	assert_output --partial "use '$secret_name#username' instead"
+}
+
 @test "fnox get handles invalid secret reference format" {
 	create_vault_config
 
@@ -270,7 +323,7 @@ EOF
 
 [secrets.INVALID_FORMAT]
 provider = "vault"
-value = "invalid/format/with/too/many/slashes"
+value = "invalid/format#"
 EOF
 
 	run "$FNOX_BIN" get INVALID_FORMAT
@@ -464,7 +517,7 @@ EOF
 
 [secrets.TEST_DESCRIPTION]
 provider = "vault"
-value = "$secret_name/description"
+value = "$secret_name#description"
 EOF
 
 	# Get the secret

@@ -175,7 +175,7 @@ token = { secret = "VAULT_TOKEN" }
 
 [secrets]
 VAULT_TOKEN = { provider = "age", value = "YWdl...", env = false }
-DATABASE_URL = { provider = "vault", value = "database/password" }
+DATABASE_URL = { provider = "vault", value = "database#password" }
 ```
 
 fnox resolves `VAULT_TOKEN` first (from config, then the environment), then uses it to configure the provider. Cycles are reported as errors.
