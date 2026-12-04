@@ -43,14 +43,14 @@ FNOX_CONFIG_DIR=/nonexistent fnox -c ./ci.toml get MY_SECRET
 
 ### Merge rules
 
-| Field                                                                 | When a later file sets it                                                                       |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `providers.<name>`                                                    | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.   |
-| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                   | Replaces the earlier entry of that name as a whole. A secret stays [`read_only`](#read-only).   |
-| `profiles.<name>`                                                     | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
-| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec` | Replaced.                                                                                       |
-| `daemon`, `mcp`                                                       | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
-| `proxy`                                                               | Replaced as a whole, including every rule.                                                      |
+| Field                                                                                      | When a later file sets it                                                                       |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `providers.<name>`                                                                         | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.   |
+| `secrets.<name>`, `leases.<name>`, `plugins.<name>`                                        | Replaces the earlier entry of that name as a whole. A secret stays [`read_only`](#read-only).   |
+| `profiles.<name>`                                                                          | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
+| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec`, `expires_warn_days` | Replaced.                                                                                       |
+| `daemon`, `mcp`                                                                            | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
+| `proxy`                                                                                    | Replaced as a whole, including every rule.                                                      |
 
 ### Path values
 
@@ -79,24 +79,25 @@ DATABASE_URL = { provider = "aws", value = "database-url" }
 
 ## Top-level settings
 
-| Field              | Type                            | Default  | Description                                                                          |
-| ------------------ | ------------------------------- | -------- | ------------------------------------------------------------------------------------ |
-| `default_provider` | string                          | none     | Provider for secrets that do not name one, and the default target of write commands. |
-| `if_missing`       | `"error"`, `"warn"`, `"ignore"` | `"warn"` | Missing-secret behavior for secrets that do not set their own.                       |
-| `env`              | `true`, `"exec"`, `false`       | `true`   | Injection mode for secrets that do not set their own.                                |
-| `import`           | array of paths                  | `[]`     | Config files to merge underneath this one.                                           |
-| `root`             | boolean                         | `false`  | Stop the upward directory search at this file.                                       |
-| `prompt_auth`      | boolean                         | `true`   | Offer to run a provider's auth command when authentication fails.                    |
-| `redact_exec`      | boolean                         | `false`  | Redact secret values from piped `fnox exec` output.                                  |
-| `age_key_file`     | path                            | none     | Accepted for compatibility; has no effect.                                           |
-| `providers`        | table                           | `{}`     | [Provider instances](#provider-configuration), by name.                              |
-| `secrets`          | table                           | `{}`     | [Secrets](#secrets) for the default profile, by name.                                |
-| `profiles`         | table                           | `{}`     | [Named profiles](#profile-configuration).                                            |
-| `leases`           | table                           | `{}`     | [Lease backends](#lease-backend-settings), by name.                                  |
-| `plugins`          | table                           | `{}`     | [Lua plugin sources](#plugins), by name.                                             |
-| `daemon`           | table                           | none     | [Daemon settings](#daemon).                                                          |
-| `mcp`              | table                           | none     | [MCP server settings](#mcp-server-settings).                                         |
-| `proxy`            | table                           | none     | [Credential proxy rules](#proxy).                                                    |
+| Field               | Type                            | Default  | Description                                                                          |
+| ------------------- | ------------------------------- | -------- | ------------------------------------------------------------------------------------ |
+| `default_provider`  | string                          | none     | Provider for secrets that do not name one, and the default target of write commands. |
+| `if_missing`        | `"error"`, `"warn"`, `"ignore"` | `"warn"` | Missing-secret behavior for secrets that do not set their own.                       |
+| `env`               | `true`, `"exec"`, `false`       | `true`   | Injection mode for secrets that do not set their own.                                |
+| `import`            | array of paths                  | `[]`     | Config files to merge underneath this one.                                           |
+| `root`              | boolean                         | `false`  | Stop the upward directory search at this file.                                       |
+| `prompt_auth`       | boolean                         | `true`   | Offer to run a provider's auth command when authentication fails.                    |
+| `redact_exec`       | boolean                         | `false`  | Redact secret values from piped `fnox exec` output.                                  |
+| `expires_warn_days` | integer, 0 or more              | `14`     | Days before a secret's [`expires`](#expires) date that fnox starts warning.          |
+| `age_key_file`      | path                            | none     | Accepted for compatibility; has no effect.                                           |
+| `providers`         | table                           | `{}`     | [Provider instances](#provider-configuration), by name.                              |
+| `secrets`           | table                           | `{}`     | [Secrets](#secrets) for the default profile, by name.                                |
+| `profiles`          | table                           | `{}`     | [Named profiles](#profile-configuration).                                            |
+| `leases`            | table                           | `{}`     | [Lease backends](#lease-backend-settings), by name.                                  |
+| `plugins`           | table                           | `{}`     | [Lua plugin sources](#plugins), by name.                                             |
+| `daemon`            | table                           | none     | [Daemon settings](#daemon).                                                          |
+| `mcp`               | table                           | none     | [MCP server settings](#mcp-server-settings).                                         |
+| `proxy`             | table                           | none     | [Credential proxy rules](#proxy).                                                    |
 
 ### `default_provider`
 
@@ -226,6 +227,7 @@ Secret names are environment variable names: they must match `^[A-Za-z_][A-Za-z0
 | `line`          | integer, 1 or more              | none                         | Extract one line from a multi-line value.                                                               |
 | `description`   | string                          | none                         | Shown by `fnox list`.                                                                                   |
 | `url`           | string                          | none                         | `http(s)` page where a new value is created. Shown by `fnox list`; `fnox set KEY --open` opens it.      |
+| `expires`       | date                            | none                         | Day the value stops working. See [`expires`](#expires).                                                 |
 | `daemon_cache`  | boolean                         | `true`                       | Set `false` to resolve this secret directly instead of from the daemon cache.                           |
 | `cache_ttl`     | duration                        | provider or `[daemon]` value | Sliding TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.          |
 | `max_cache_ttl` | duration                        | provider or `[daemon]` value | Absolute TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.         |
@@ -259,6 +261,27 @@ fnox set GITHUB_TOKEN --open
 ```
 
 fnox prints the URL, opens it in your default browser, then prompts for the new value with hidden input. If no browser can be launched (for example over SSH), open the printed URL yourself. `--open` needs an interactive terminal and cannot be combined with `VALUE`, `--from-file`, or `--generate`. Without a `url` on the secret, it prints a warning and goes straight to the prompt. `fnox set KEY --url URL` records the URL without asking for a value.
+
+### `expires`
+
+`expires` records the day the secret's value stops working, such as the expiration date GitHub shows for a personal access token. Write it as a TOML date or as a `"YYYY-MM-DD"` string; a time of day is rejected.
+
+```toml
+[secrets]
+GITHUB_TOKEN = { provider = "keychain", value = "GITHUB_TOKEN", url = "https://github.com/settings/tokens", expires = 2027-03-01 }
+```
+
+From 14 days before the date, and on every day after it, fnox warns:
+
+- `fnox check` reports the secret as a warning. Once the date has passed, a secret whose effective [`if_missing`](#if-missing) is `error` fails the check instead. `--strict` turns the warnings into errors.
+- `fnox list` adds an Expires column when any secret has a date, and prints a warning for each secret that is due.
+- `fnox tui` marks due secrets in the list and shows the date in the secret details.
+
+Each warning says what to do next. With a `url`, it points at that page and suggests `fnox set KEY --open --expires <date>`; without one, `fnox set KEY`, which prompts for the new value. Storing a new value while the old date is due, from `fnox set`, `fnox tui` or an agent's secret request, reminds you to record the new one with `fnox set KEY --expires <date>`. Dates are compared with today's date in the local time zone.
+
+Set the top-level `expires_warn_days` to change how far ahead the warnings start. `expires_warn_days = 0` warns only from the day itself.
+
+`fnox set KEY --expires 2027-03-01` records the date, with or without a new value. When you store a new value for a secret whose date is due and leave out `--expires`, `fnox set` keeps the old date and warns that it still needs updating.
 
 ### `value`
 

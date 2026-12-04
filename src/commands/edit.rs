@@ -402,6 +402,7 @@ impl EditCommand {
             value: None,
             description: None,
             url: None,
+            expires: None,
             open: false,
             global: false,
             key_name: None,

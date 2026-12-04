@@ -1,0 +1,148 @@
+#!/usr/bin/env bats
+
+setup() {
+	load 'test_helper/common_setup'
+	_common_setup
+}
+
+teardown() {
+	_common_teardown
+}
+
+# The date N days from today (negative for the past), as YYYY-MM-DD
+days_from_today() {
+	local n=$1
+	[[ $n == -* ]] || n="+$n"
+	date -d "$n days" +%F 2>/dev/null || date -v"$n"d +%F
+}
+
+write_config() {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+$1
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+$2
+EOF
+}
+
+@test "fnox check fails on an expired secret that is required" {
+	write_config 'if_missing = "error"' \
+		"GITHUB_TOKEN = { provider = \"plain\", value = \"x\", url = \"https://github.com/settings/tokens\", expires = $(days_from_today -3) }"
+
+	assert_fnox_failure check
+	assert_output --partial "Secret 'GITHUB_TOKEN' expired 3 days ago"
+	assert_output --partial "create a new value at https://github.com/settings/tokens"
+	assert_output --partial "fnox set GITHUB_TOKEN --open --expires <date>"
+}
+
+@test "fnox check warns about an expired secret that is not required" {
+	write_config '' \
+		"TOKEN = { provider = \"plain\", value = \"x\", expires = \"$(days_from_today -1)\" }"
+
+	assert_fnox_success check
+	assert_output --partial "Secret 'TOKEN' expired yesterday"
+	assert_output --partial "store a new value with \`fnox set TOKEN\`"
+
+	assert_fnox_failure check --strict
+}
+
+@test "fnox check warns within the warning window and not before it" {
+	write_config '' \
+		"SOON = { provider = \"plain\", value = \"x\", expires = $(days_from_today 5) }
+LATER = { provider = \"plain\", value = \"y\", expires = $(days_from_today 30) }"
+
+	assert_fnox_success check
+	assert_output --partial "Secret 'SOON' expires in 5 days"
+	refute_output --partial "LATER"
+}
+
+@test "expires_warn_days changes the warning window" {
+	write_config 'expires_warn_days = 3' \
+		"SOON = { provider = \"plain\", value = \"x\", expires = $(days_from_today 5) }
+TODAY = { provider = \"plain\", value = \"y\", expires = $(days_from_today 0) }"
+
+	assert_fnox_success check
+	refute_output --partial "SOON"
+	assert_output --partial "Secret 'TODAY' expires today"
+}
+
+@test "fnox list shows the expires date and warns when it is due" {
+	write_config '' \
+		"OLD = { provider = \"plain\", value = \"x\", expires = $(days_from_today -2) }
+NEW = { provider = \"plain\", value = \"y\", expires = 2099-01-01 }"
+
+	run "$FNOX_BIN" list
+	assert_success
+	assert_output --partial "Expires"
+	assert_output --partial "$(days_from_today -2) (expired)"
+	assert_output --partial "2099-01-01"
+	assert_output --partial "warning: Secret 'OLD' expired 2 days ago"
+	refute_output --partial "warning: Secret 'NEW'"
+}
+
+@test "fnox list hides the Expires column when no secret has a date" {
+	write_config '' 'TOKEN = { provider = "plain", value = "x" }'
+
+	assert_fnox_success list
+	refute_output --partial "Expires"
+}
+
+@test "fnox set --expires records the date" {
+	echo "root = true" >"${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	assert_fnox_success set GITHUB_TOKEN --expires 2027-03-01 </dev/null
+	run grep 'expires = 2027-03-01' "${FNOX_CONFIG_FILE:-fnox.toml}"
+	assert_success
+}
+
+@test "fnox set --expires rejects a date it cannot read" {
+	echo "root = true" >"${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	assert_fnox_failure set GITHUB_TOKEN --expires 2027-13-01 </dev/null
+	assert_output --partial "expires must be a date such as 2027-03-01"
+}
+
+@test "a new value for a due secret asks for its new date" {
+	write_config '' \
+		"TOKEN = { provider = \"plain\", value = \"x\", expires = $(days_from_today -1) }"
+
+	assert_fnox_success set TOKEN new-value </dev/null
+	assert_output --partial "TOKEN still records expires = $(days_from_today -1) from the old value"
+
+	assert_fnox_success set TOKEN newer-value --expires 2099-01-01 </dev/null
+	refute_output --partial "still records expires"
+}
+
+@test "the reminder for a due secret names the profile that was written" {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+
+[providers.plain]
+type = "plain"
+
+[profiles.production.secrets]
+TOKEN = { provider = "plain", value = "x", expires = $(days_from_today -1) }
+EOF
+
+	assert_fnox_success -P production set TOKEN new-value </dev/null
+	assert_output --partial "\`fnox -P production set TOKEN --expires <date>\`"
+}
+
+@test "the reminder selects the default profile when FNOX_PROFILE names another" {
+	write_config '' \
+		"TOKEN = { provider = \"plain\", value = \"x\", expires = $(days_from_today -1) }"
+
+	FNOX_PROFILE=staging assert_fnox_success -P default set TOKEN new-value </dev/null
+	assert_output --partial "\`fnox -P default set TOKEN --expires <date>\`"
+}
+
+@test "config with an expires that is not a date is rejected" {
+	write_config '' 'TOKEN = { provider = "plain", value = "x", expires = 2027-03-01T10:00:00 }'
+
+	assert_fnox_failure list
+	assert_output --partial "expires must be a date such as 2027-03-01"
+}

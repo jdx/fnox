@@ -16,6 +16,7 @@ pub mod config_path;
 pub(crate) mod credential_command;
 pub mod env;
 pub mod error;
+pub mod expiry;
 pub mod files;
 pub mod forward;
 pub mod http;

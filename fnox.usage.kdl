@@ -1355,6 +1355,14 @@ Use this to store binary data, such as a keystore read with `--from-file` or pip
     flag --default help="Fallback value to use when the secret cannot be resolved" {
         arg <DEFAULT>
     }
+    flag --expires help="Day the new value stops working, such as a token's expiration date" {
+        long_help #"""
+Day the new value stops working, such as a token's expiration date
+
+A date like 2027-03-01. `fnox check`, `fnox list` and `fnox tui` warn as it nears, 14 days ahead unless the config sets `expires_warn_days`.
+"""#
+        arg <DATE>
+    }
     flag --file help="Store a file under the path it belongs at, instead of a secret" conflicts=KEY {
         long_help #"""
 Store a file under the path it belongs at, instead of a secret

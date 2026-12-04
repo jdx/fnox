@@ -151,13 +151,25 @@ impl FnoxMcpServer {
                     Ok(config) => self.session.save(config, &name, value, &target).await,
                     Err(e) => Err(e),
                 };
-                if let Err(e) = saved {
-                    let _ = reply.send(Err(e.to_string()));
-                    return Err(McpError::internal_error(
-                        format!("Failed to store '{name}': {e}"),
-                        None,
-                    ));
-                }
+                let reminder = match saved {
+                    Ok(reminder) => reminder,
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                        return Err(McpError::internal_error(
+                            format!("Failed to store '{name}': {e}"),
+                            None,
+                        ));
+                    }
+                };
+                // The user is the one who knows the new value's date, so the page
+                // and the agent both say it
+                let (page_reminder, reminder) = match reminder {
+                    Some(reminder) => (
+                        format!(" Note: {reminder}."),
+                        format!(" Tell the user: {reminder}."),
+                    ),
+                    None => (String::new(), String::new()),
+                };
                 let stored = format!(
                     "fnox stored it with provider '{provider}' in {}",
                     target.display()
@@ -185,14 +197,14 @@ impl FnoxMcpServer {
                         _ => "",
                     };
                     let _ = reply.send(Ok(format!(
-                        "fnox stored {name}, but couldn't read it back: {e}"
+                        "fnox stored {name}, but couldn't read it back: {e}.{page_reminder}"
                     )));
                     return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                        "The user entered '{name}' and {stored}, but reading it back failed: {e}. The value is saved; don't ask for it again.{proxy_note}"
+                        "The user entered '{name}' and {stored}, but reading it back failed: {e}. The value is saved; don't ask for it again.{proxy_note}{reminder}"
                     ))]));
                 }
                 let _ = reply.send(Ok(format!(
-                    "fnox stored {name}. You can close this tab and go back to the agent."
+                    "fnox stored {name}.{page_reminder} You can close this tab and go back to the agent."
                 )));
                 let usage = if let Some(proxy) = &self.proxy {
                     self.hand_to_proxy(proxy, &name).await
@@ -206,7 +218,7 @@ impl FnoxMcpServer {
                     "Its env setting keeps it out of commands that the exec tool runs.".into()
                 };
                 Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                    "The user entered '{name}'. {stored}. {usage}"
+                    "The user entered '{name}'. {stored}. {usage}{reminder}"
                 ))]))
             }
         }
