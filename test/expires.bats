@@ -132,6 +132,14 @@ EOF
 	assert_output --partial "\`fnox -P production set TOKEN --expires <date>\`"
 }
 
+@test "the reminder selects the default profile when FNOX_PROFILE names another" {
+	write_config '' \
+		"TOKEN = { provider = \"plain\", value = \"x\", expires = $(days_from_today -1) }"
+
+	FNOX_PROFILE=staging assert_fnox_success -P default set TOKEN new-value </dev/null
+	assert_output --partial "\`fnox -P default set TOKEN --expires <date>\`"
+}
+
 @test "config with an expires that is not a date is rejected" {
 	write_config '' 'TOKEN = { provider = "plain", value = "x", expires = 2027-03-01T10:00:00 }'
 

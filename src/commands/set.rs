@@ -56,9 +56,10 @@ fn expires_reminder(key: &str, expires: Expires, write_profile: &str, target: &P
 fn set_command(key: &str, write_profile: &str, target: &Path) -> String {
     use crate::shell::posix_quote;
     let mut command = "fnox".to_string();
-    // A bare command writes the default profile only when nothing selects another
-    let bare = Config::get_profiles(&[]);
-    let selects_default = bare.is_empty() || bare == ["default"];
+    // A bare command writes the default profile only when FNOX_PROFILE selects
+    // no other; `Settings` would also count this process's own `-P`
+    let bare = &*crate::env::FNOX_PROFILE;
+    let selects_default = bare.is_empty() || *bare == ["default"];
     if write_profile != "default" || !selects_default {
         command.push_str(&format!(" -P {}", posix_quote(write_profile)));
     }
