@@ -63,8 +63,7 @@ jobs:
       - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
-          cache-generation: ci-v2
-          cache-key-suffix: build
+          cache-generation: ci-build-v2
       - name: Build
         run: cargo build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -306,8 +305,7 @@ jobs:
       - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
-          cache-generation: ci-v2
-          cache-key-suffix: ci-other
+          cache-generation: ci-other-v2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fnox-${{ matrix.os }}
@@ -413,8 +411,7 @@ jobs:
       - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
-          cache-generation: ci-v2
-          cache-key-suffix: no-default-features
+          cache-generation: ci-no-default-features-v2
       - name: Run clippy without default features
         run: cargo clippy -p fnox -p fnox-core --no-default-features --all-targets -- -D warnings
       - name: Run tests without default features
