@@ -20,6 +20,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # The jobs for one OS share a cache volume. mbx's default store budget on a
+  # 50 GB volume is 5 GiB, which those jobs' stores can exceed between them,
+  # and its cleanup would then evict objects the next run needs.
+  MBX_GC_MAX_SIZE: 20GiB
 
 jobs:
   build:
@@ -29,9 +33,9 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-build-macos
+            runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-macos
           - os: ubuntu-latest
-            runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-build
+            runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
     runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
     # Untrusted runs are often cold, on GitHub-hosted runners: their GitHub
     # cache is saved only by pushes to main, which normally run trusted.
@@ -259,9 +263,9 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-ci-other-macos
+            runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-macos
           - os: ubuntu-latest
-            runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-ci-other
+            runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
     runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -380,7 +384,7 @@ jobs:
       - run: cargo msrv verify
 
   no-default-features:
-    runs-on: ${{ !inputs.trusted && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-no-default-features' }}
+    runs-on: ${{ !inputs.trusted && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
