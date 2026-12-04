@@ -35,26 +35,51 @@ pub(crate) struct Stored {
 
 impl Stored {
     /// The reminder to record a new `expires` date, when the value just stored
-    /// kept a date that is already due
+    /// in `target` kept a date that is already due
     pub fn expires_reminder(&self, key: &str, target: &Path) -> Option<String> {
-        let global = target == config::Config::global_config_path();
         self.stale_expires
-            .map(|expires| expires_reminder(key, expires, &self.write_profile, global))
+            .map(|expires| expires_reminder(key, expires, &self.write_profile, target))
     }
 }
 
 /// Name the profile and config that were just written, so following the hint
 /// updates this entry and not another one
-fn expires_reminder(key: &str, expires: Expires, write_profile: &str, global: bool) -> String {
-    let profile_flag = if write_profile == "default" {
-        String::new()
-    } else {
-        format!(" -P {write_profile}")
-    };
-    let global_flag = if global { " -g" } else { "" };
+fn expires_reminder(key: &str, expires: Expires, write_profile: &str, target: &Path) -> String {
     format!(
-        "{key} still records expires = {expires} from the old value; record the new value's date with `fnox{profile_flag} set{global_flag} {key} --expires <date>`"
+        "{key} still records expires = {expires} from the old value; record the new value's date with `{}`",
+        set_command(key, write_profile, target)
     )
+}
+
+/// `fnox set KEY --expires <date>` with the flags that write `write_profile`'s
+/// entry in `target`, run from the current directory
+fn set_command(key: &str, write_profile: &str, target: &Path) -> String {
+    use crate::shell::posix_quote;
+    let mut command = "fnox".to_string();
+    // A bare command writes the default profile only when nothing selects another
+    let bare = Config::get_profiles(&[]);
+    let selects_default = bare.is_empty() || bare == ["default"];
+    if write_profile != "default" || !selects_default {
+        command.push_str(&format!(" -P {}", posix_quote(write_profile)));
+    }
+    if target == Config::global_config_path() {
+        command.push_str(" set -g");
+    } else {
+        let default_target = local_target_path(
+            Path::new(config::DEFAULT_CONFIG_FILENAME),
+            &[write_profile.to_string()],
+            Some(write_profile),
+            false,
+        );
+        if default_target.ok().as_deref() != Some(target) {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let shown = target.strip_prefix(&cwd).unwrap_or(target);
+            command.push_str(&format!(" -c {}", posix_quote(&shown.to_string_lossy())));
+        }
+        command.push_str(" set");
+    }
+    command.push_str(&format!(" {} --expires <date>", posix_quote(key)));
+    command
 }
 
 /// The project config file `fnox set` writes to without `--global`.
@@ -1036,7 +1061,7 @@ impl SetCommand {
                 eprintln!(
                     "{} {}",
                     console::style("warning:").yellow().bold(),
-                    expires_reminder(self.key(), *expires, write_profile, self.global),
+                    expires_reminder(self.key(), *expires, write_profile, target_path),
                 );
             }
         }
@@ -1055,23 +1080,28 @@ mod tests {
             generated: None,
             stale_expires: stale.map(|date| date.parse().unwrap()),
         };
-        let project = Path::new("fnox.toml");
+        let cwd = std::env::current_dir().unwrap();
+        let reminder = |write_profile: &str, target: &Path| {
+            stored(write_profile, Some("2026-12-01"))
+                .expires_reminder("TOKEN", target)
+                .unwrap()
+        };
 
         assert_eq!(
-            stored("default", None).expires_reminder("TOKEN", project),
+            stored("default", None).expires_reminder("TOKEN", &cwd.join("fnox.toml")),
             None
         );
-        assert_eq!(
-            stored("default", Some("2026-12-01"))
-                .expires_reminder("TOKEN", project)
-                .unwrap(),
-            "TOKEN still records expires = 2026-12-01 from the old value; record the new value's date with `fnox set TOKEN --expires <date>`"
+        assert!(
+            reminder("default", &Config::global_config_path())
+                .ends_with("record the new value's date with `fnox set -g TOKEN --expires <date>`")
         );
         assert!(
-            stored("prod", Some("2026-12-01"))
-                .expires_reminder("TOKEN", &Config::global_config_path())
-                .unwrap()
-                .ends_with("`fnox -P prod set -g TOKEN --expires <date>`")
+            reminder("my prod", &Config::global_config_path())
+                .ends_with("`fnox -P 'my prod' set -g TOKEN --expires <date>`")
+        );
+        assert!(
+            reminder("default", &cwd.join("fnox.local.toml"))
+                .ends_with("`fnox -c fnox.local.toml set TOKEN --expires <date>`")
         );
     }
 

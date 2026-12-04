@@ -201,6 +201,15 @@ mcp_client() {
 	assert_output "new-token"
 }
 
+@test "request_secret reminds the user to record a new expires date" {
+	echo old-token | "$FNOX_BIN" set API_TOKEN --expires 2020-01-01
+	mcp_client url 'save:new-token' '[["request_secret", {"name": "API_TOKEN", "replace": true}]]'
+	assert_success
+	assert_line --index 0 --partial "fnox stored it"
+	assert_line --index 0 --partial "Tell the user: API_TOKEN still records expires = 2020-01-01 from the old value"
+	assert_line --index 0 --partial "\`fnox set API_TOKEN --expires <date>\`"
+}
+
 @test "request_secret refuses a value that doesn't fit json_path" {
 	echo '{"token":"old-token"}' | "$FNOX_BIN" set API_TOKEN
 	sed -i.bak 's/^API_TOKEN *= *{ /API_TOKEN = { json_path = "token", /' fnox.toml

@@ -7,6 +7,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
+use std::borrow::Cow;
 
 use crate::tui::app::{App, EditState, Focus, Popup, SetField, SetState};
 use crate::tui::delete::DeletePlan;
@@ -192,8 +193,10 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
         .any(|secret| expiry_status(secret).is_some());
 
     // Narrow the key column so the optional columns never push the value out of
-    // the pane: borders 2, provider 15, read-only 4, expiry 9, "<not set>" 9
-    let fixed = 2 + 15 + if mark_read_only { 4 } else { 0 } + if mark_expiry { 9 } else { 0 } + 9;
+    // the pane: borders 2, highlight "> " 2, provider 15, read-only 4, expiry 9,
+    // "<not set>" 9
+    let fixed =
+        2 + 2 + 15 + if mark_read_only { 4 } else { 0 } + if mark_expiry { 9 } else { 0 } + 9;
     let key_width = usize::from(area.width).saturating_sub(fixed).clamp(12, 30);
 
     let items: Vec<ListItem> = filtered
@@ -224,7 +227,7 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
             };
 
             let mut spans = vec![
-                Span::raw(format!("{:<key_width$}", key)),
+                Span::raw(format!("{:<key_width$}", fit(key, key_width))),
                 Span::styled(
                     format!("{:<15}", provider),
                     Style::default().fg(Colors::cyan()),
@@ -947,4 +950,26 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup_layout[1])[1]
+}
+
+/// `text` cut to `width` characters, ending in "…" when it was longer
+fn fit(text: &str, width: usize) -> Cow<'_, str> {
+    if text.chars().count() <= width {
+        Cow::Borrowed(text)
+    } else {
+        let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+        Cow::Owned(format!("{kept}…"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_cuts_long_text_with_an_ellipsis() {
+        assert_eq!(fit("TOKEN", 12), "TOKEN");
+        assert_eq!(fit("A_VERY_LONG_SECRET_NAME", 12), "A_VERY_LONG…");
+        assert_eq!(fit("A_VERY_LONG_SECRET_NAME", 12).chars().count(), 12);
+    }
 }
