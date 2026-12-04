@@ -640,6 +640,10 @@ pub struct SecretConfig {
     /// `env` came from the top-level default, so saving leaves it out
     #[serde(skip)]
     inherited_env: bool,
+
+    /// Save an inherited `env` anyway, see [`SecretConfig::carry_inherited_env`]
+    #[serde(skip)]
+    carry_inherited_env: bool,
 }
 
 /// Replace entries of `secrets` with those of a higher-precedence layer. Each
@@ -3588,6 +3592,7 @@ impl SecretConfig {
             read_only: None,
             inherited_read_only: false,
             inherited_env: false,
+            carry_inherited_env: false,
             sync: None,
             push: Vec::new(),
             source_path: None,
@@ -3613,7 +3618,14 @@ impl SecretConfig {
     /// The `env` to write to a config file. A top-level default stamped in by
     /// [`Config::apply_env_default`] is not part of the entry.
     fn declared_env(&self) -> Option<EnvMode> {
-        self.env.filter(|_| !self.inherited_env)
+        self.env
+            .filter(|_| !self.inherited_env || self.carry_inherited_env)
+    }
+
+    /// Save an inherited `env` along with the secret, for a copy in a file that
+    /// loads under other defaults. An `env` the target entry has is still kept.
+    pub fn carry_inherited_env(&mut self) {
+        self.carry_inherited_env = true;
     }
 
     /// Return a copy that will resolve to the original provider value,
@@ -3755,8 +3767,12 @@ impl SecretConfig {
             }),
         );
         // An inherited default leaves an `env` the table already has alone
-        if !self.inherited_env {
-            set_or_remove(table, "env", self.env.map(EnvMode::to_toml_value));
+        if !(self.inherited_env && table.contains_key("env")) {
+            set_or_remove(
+                table,
+                "env",
+                self.declared_env().map(EnvMode::to_toml_value),
+            );
         }
         set_or_remove(table, "as_file", self.as_file.then(|| Value::from(true)));
         set_or_remove(table, "sensitive", self.sensitive.map(Value::from));
