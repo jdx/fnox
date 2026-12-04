@@ -431,30 +431,32 @@ impl SecretSession {
 
     /// Store `value` for `name`, as `fnox set` would, into `target`: the file
     /// [`Self::target_path`] picked when the user was asked, which they were
-    /// shown. Plain text is refused.
+    /// shown. Plain text is refused. Returns a reminder to record a new
+    /// `expires` date when the secret kept one that is already due.
     pub async fn save(
         &self,
         config: Config,
         name: &str,
         value: String,
         target: &Path,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let set = SetCommand::with_value(name, value);
-        set.store_at(
-            config,
-            &self.profile,
-            self.write_profile.as_deref(),
-            target,
-            true,
-        )
-        .await?;
+        let stored = set
+            .store_at(
+                config,
+                &self.profile,
+                self.write_profile.as_deref(),
+                target,
+                true,
+            )
+            .await?;
         *self
             .writes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(name.to_string())
             .or_default() += 1;
-        Ok(())
+        Ok(stored.expires_reminder(name, target))
     }
 
     /// How many times [`Self::save`] has stored `name`

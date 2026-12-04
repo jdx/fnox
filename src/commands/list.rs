@@ -430,9 +430,15 @@ impl ListCommand {
 
         // The table shows the date; say what to do about the ones that are due
         for key in keys {
-            if let Some((_, message)) =
-                fnox_core::expiry::warning(key, &profile_secrets[*key], due.today, due.warn_days)
-            {
+            let entry = &profile_secrets[*key];
+            if let Some((_, message)) = fnox_core::expiry::warning(
+                key,
+                entry.expires,
+                entry.url.as_deref(),
+                entry.source_profile.as_deref(),
+                due.today,
+                due.warn_days,
+            ) {
                 eprintln!("{} {}", console::style("warning:").yellow().bold(), message);
             }
         }

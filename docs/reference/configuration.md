@@ -277,7 +277,7 @@ From 14 days before the date, and on every day after it, fnox warns:
 - `fnox list` adds an Expires column when any secret has a date, and prints a warning for each secret that is due.
 - `fnox tui` marks due secrets in the list and shows the date in the secret details.
 
-Each warning says what to do next. With a `url`, it points at that page and suggests `fnox set KEY --open --expires <date>`; without one, `fnox set KEY --expires <date>`. Dates are compared with today's date in the local time zone.
+Each warning says what to do next. With a `url`, it points at that page and suggests `fnox set KEY --open --expires <date>`; without one, `fnox set KEY`, which prompts for the new value. Storing a new value while the old date is due, from `fnox set`, `fnox tui` or an agent's secret request, reminds you to record the new one with `fnox set KEY --expires <date>`. Dates are compared with today's date in the local time zone.
 
 Set the top-level `expires_warn_days` to change how far ahead the warnings start. `expires_warn_days = 0` warns only from the day itself.
 

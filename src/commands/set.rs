@@ -33,6 +33,30 @@ pub(crate) struct Stored {
     pub stale_expires: Option<Expires>,
 }
 
+impl Stored {
+    /// The reminder to record a new `expires` date, when the value just stored
+    /// kept a date that is already due
+    pub fn expires_reminder(&self, key: &str, target: &Path) -> Option<String> {
+        let global = target == config::Config::global_config_path();
+        self.stale_expires
+            .map(|expires| expires_reminder(key, expires, &self.write_profile, global))
+    }
+}
+
+/// Name the profile and config that were just written, so following the hint
+/// updates this entry and not another one
+fn expires_reminder(key: &str, expires: Expires, write_profile: &str, global: bool) -> String {
+    let profile_flag = if write_profile == "default" {
+        String::new()
+    } else {
+        format!(" -P {write_profile}")
+    };
+    let global_flag = if global { " -g" } else { "" };
+    format!(
+        "{key} still records expires = {expires} from the old value; record the new value's date with `fnox{profile_flag} set{global_flag} {key} --expires <date>`"
+    )
+}
+
 /// The project config file `fnox set` writes to without `--global`.
 ///
 /// `config_arg` is the `--config` value: the default name searches the current
@@ -1010,10 +1034,9 @@ impl SetCommand {
             }
             if let Some(expires) = stale_expires {
                 eprintln!(
-                    "{} {} still records expires = {expires} from the old value; record the new value's date with `fnox set {} --expires <date>`",
+                    "{} {}",
                     console::style("warning:").yellow().bold(),
-                    self.key(),
-                    self.key(),
+                    expires_reminder(self.key(), *expires, write_profile, self.global),
                 );
             }
         }
@@ -1023,6 +1046,34 @@ impl SetCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expires_reminder_names_the_profile_and_config_written() {
+        let stored = |write_profile: &str, stale: Option<&str>| Stored {
+            write_profile: write_profile.to_string(),
+            secret: config::SecretConfig::default(),
+            generated: None,
+            stale_expires: stale.map(|date| date.parse().unwrap()),
+        };
+        let project = Path::new("fnox.toml");
+
+        assert_eq!(
+            stored("default", None).expires_reminder("TOKEN", project),
+            None
+        );
+        assert_eq!(
+            stored("default", Some("2026-12-01"))
+                .expires_reminder("TOKEN", project)
+                .unwrap(),
+            "TOKEN still records expires = 2026-12-01 from the old value; record the new value's date with `fnox set TOKEN --expires <date>`"
+        );
+        assert!(
+            stored("prod", Some("2026-12-01"))
+                .expires_reminder("TOKEN", &Config::global_config_path())
+                .unwrap()
+                .ends_with("`fnox -P prod set -g TOKEN --expires <date>`")
+        );
+    }
 
     fn secret(provider: &str, value: &str) -> config::SecretConfig {
         let mut secret = config::SecretConfig::default();

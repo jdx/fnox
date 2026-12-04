@@ -146,6 +146,7 @@ impl SaveRequest {
                 });
             }
         };
+        let reminder = stored.expires_reminder(&key, &target);
         let written = Written {
             key,
             profile_stack,
@@ -165,7 +166,11 @@ impl SaveRequest {
             )),
         });
         saved.daemon_stale = cleared.is_some();
-        let warnings: Vec<String> = cleared.into_iter().chain(saved.warning.take()).collect();
+        let warnings: Vec<String> = cleared
+            .into_iter()
+            .chain(saved.warning.take())
+            .chain(reminder)
+            .collect();
         saved.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         Ok(saved)
     }

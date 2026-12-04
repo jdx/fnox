@@ -45,7 +45,7 @@ EOF
 
 	assert_fnox_success check
 	assert_output --partial "Secret 'TOKEN' expired yesterday"
-	assert_output --partial "store a new value with \`fnox set TOKEN --expires <date>\`"
+	assert_output --partial "store a new value with \`fnox set TOKEN\`"
 
 	assert_fnox_failure check --strict
 }
@@ -115,6 +115,21 @@ NEW = { provider = \"plain\", value = \"y\", expires = 2099-01-01 }"
 
 	assert_fnox_success set TOKEN newer-value --expires 2099-01-01 </dev/null
 	refute_output --partial "still records expires"
+}
+
+@test "the reminder for a due secret names the profile that was written" {
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+root = true
+
+[providers.plain]
+type = "plain"
+
+[profiles.production.secrets]
+TOKEN = { provider = "plain", value = "x", expires = $(days_from_today -1) }
+EOF
+
+	assert_fnox_success -P production set TOKEN new-value </dev/null
+	assert_output --partial "\`fnox -P production set TOKEN --expires <date>\`"
 }
 
 @test "config with an expires that is not a date is rejected" {

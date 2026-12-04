@@ -3759,11 +3759,15 @@ impl SecretConfig {
             self.description.as_deref().map(Value::from),
         );
         set_or_remove(table, "url", self.url.as_deref().map(Value::from));
-        set_or_remove(
-            table,
-            "expires",
-            self.expires.map(|expires| expires.to_toml_value()),
+        // A date written as a quoted string stays quoted while it is unchanged
+        let expires = self.expires.map(|expires| expires.to_toml_value());
+        let expires_unchanged = matches!(
+            (table.get("expires").and_then(Item::as_value), &expires),
+            (Some(old), Some(new)) if same_toml_value(old, new)
         );
+        if !expires_unchanged {
+            set_or_remove(table, "expires", expires);
+        }
         set_or_remove(table, "default", self.default.as_deref().map(Value::from));
         set_or_remove(
             table,
@@ -4221,6 +4225,10 @@ fn same_toml_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
         (Value::String(a), Value::String(b)) => a.value() == b.value(),
         (Value::Integer(a), Value::Integer(b)) => a.value() == b.value(),
         (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
+        // `expires` may be written as a TOML date or as the same date in quotes
+        (Value::String(s), Value::Datetime(d)) | (Value::Datetime(d), Value::String(s)) => {
+            *s.value() == d.value().to_string()
+        }
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same_toml_value(a, b))
         }
@@ -4385,6 +4393,36 @@ mod tests {
         assert!(saved.contains("provider = 'plain'"), "{saved}");
         assert!(saved.contains("\"value\"   =   "), "{saved}");
         assert!(saved.contains("\"b\""), "{saved}");
+    }
+
+    #[test]
+    fn save_secret_keeps_a_quoted_expires_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        let config = Config::new();
+        let mut secret = SecretConfig::new();
+        secret.set_provider(Some("plain".to_string()));
+        secret.set_value(Some("a".to_string()));
+        secret.expires = Some("2027-03-01".parse().unwrap());
+
+        for original in [
+            "[secrets]\nTOKEN = { provider = \"plain\", value = \"a\", expires = \"2027-03-01\" }\n",
+            "[secrets.TOKEN]\nprovider = \"plain\"\nvalue = \"a\"\nexpires = \"2027-03-01\"\n",
+        ] {
+            std::fs::write(&path, original).unwrap();
+            config
+                .save_secret_to_source("TOKEN", &secret, "default", &path)
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+
+        // A new date is written as a TOML date
+        secret.expires = Some("2027-04-01".parse().unwrap());
+        config
+            .save_secret_to_source("TOKEN", &secret, "default", &path)
+            .unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("expires = 2027-04-01\n"), "{saved}");
     }
 
     #[test]

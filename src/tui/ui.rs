@@ -191,6 +191,11 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
         .values()
         .any(|secret| expiry_status(secret).is_some());
 
+    // Narrow the key column so the optional columns never push the value out of
+    // the pane: borders 2, provider 15, read-only 4, expiry 9, "<not set>" 9
+    let fixed = 2 + 15 + if mark_read_only { 4 } else { 0 } + if mark_expiry { 9 } else { 0 } + 9;
+    let key_width = usize::from(area.width).saturating_sub(fixed).clamp(12, 30);
+
     let items: Vec<ListItem> = filtered
         .iter()
         .map(|key| {
@@ -219,7 +224,7 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
             };
 
             let mut spans = vec![
-                Span::raw(format!("{:<30}", key)),
+                Span::raw(format!("{:<key_width$}", key)),
                 Span::styled(
                     format!("{:<15}", provider),
                     Style::default().fg(Colors::cyan()),

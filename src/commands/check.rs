@@ -102,9 +102,14 @@ impl CheckCommand {
                 let today = fnox_core::expiry::today();
                 let warn_days = config.expires_warn_days();
                 for (name, secret_config) in &secrets {
-                    let Some((status, message)) =
-                        fnox_core::expiry::warning(name, secret_config, today, warn_days)
-                    else {
+                    let Some((status, message)) = fnox_core::expiry::warning(
+                        name,
+                        secret_config.expires,
+                        secret_config.url.as_deref(),
+                        secret_config.source_profile.as_deref(),
+                        today,
+                        warn_days,
+                    ) else {
                         continue;
                     };
                     let if_missing =

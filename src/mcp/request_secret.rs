@@ -151,13 +151,20 @@ impl FnoxMcpServer {
                     Ok(config) => self.session.save(config, &name, value, &target).await,
                     Err(e) => Err(e),
                 };
-                if let Err(e) = saved {
-                    let _ = reply.send(Err(e.to_string()));
-                    return Err(McpError::internal_error(
-                        format!("Failed to store '{name}': {e}"),
-                        None,
-                    ));
-                }
+                let reminder = match saved {
+                    Ok(reminder) => reminder,
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                        return Err(McpError::internal_error(
+                            format!("Failed to store '{name}': {e}"),
+                            None,
+                        ));
+                    }
+                };
+                // The user is the one who knows the new value's date
+                let reminder = reminder
+                    .map(|reminder| format!(" Tell the user: {reminder}."))
+                    .unwrap_or_default();
                 let stored = format!(
                     "fnox stored it with provider '{provider}' in {}",
                     target.display()
@@ -206,7 +213,7 @@ impl FnoxMcpServer {
                     "Its env setting keeps it out of commands that the exec tool runs.".into()
                 };
                 Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                    "The user entered '{name}'. {stored}. {usage}"
+                    "The user entered '{name}'. {stored}. {usage}{reminder}"
                 ))]))
             }
         }

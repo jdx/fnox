@@ -5,7 +5,6 @@
 //! `fnox tui` use it to warn before the value lapses, instead of the user finding
 //! out when a request fails.
 
-use crate::config::SecretConfig;
 use chrono::NaiveDate;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -167,30 +166,34 @@ pub fn today() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
-/// The warning for a secret whose `expires` date is due, with what to do about it
+/// The warning for a secret whose `expires` date is due, with what to do about it.
+/// It takes only the entry's date, `url` and profile, never the entry itself, so
+/// the message can't carry the secret's value.
 pub fn warning(
     name: &str,
-    secret: &SecretConfig,
+    expires: Option<Expires>,
+    url: Option<&str>,
+    source_profile: Option<&str>,
     today: NaiveDate,
     warn_days: u32,
 ) -> Option<(ExpiryStatus, String)> {
-    let expires = secret.expires?;
+    let expires = expires?;
     let status = expires.status(today, warn_days);
     if !status.is_due() {
         return None;
     }
     // `fnox set` writes to the default profile unless told otherwise
-    let profile = secret
-        .source_profile
-        .as_deref()
+    let profile = source_profile
         .filter(|profile| *profile != "default")
         .map(|profile| format!(" -P {profile}"))
         .unwrap_or_default();
-    let hint = match &secret.url {
+    let hint = match url {
         Some(url) => format!(
             "create a new value at {url} and store it with `fnox{profile} set {name} --open --expires <date>`"
         ),
-        None => format!("store a new value with `fnox{profile} set {name} --expires <date>`"),
+        // `--expires` alone only changes the date; `fnox set` with no value
+        // prompts for one and then reminds about the date
+        None => format!("store a new value with `fnox{profile} set {name}`"),
     };
     Some((
         status,
