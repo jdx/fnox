@@ -4157,7 +4157,12 @@ fn merge_inline_table(existing: &mut toml_edit::InlineTable, new: toml_edit::Inl
     let Some(new_last) = existing.iter().last().map(|(key, _)| key.to_string()) else {
         return;
     };
-    if new_last == old_last {
+    // Its own comment must not be replaced either
+    let has_comment = existing
+        .get(&new_last)
+        .and_then(|value| value.decor().suffix()?.as_str())
+        .is_some_and(|suffix| suffix.contains('#'));
+    if new_last == old_last || has_comment {
         return;
     }
     if let Some(value) = existing.get_mut(&old_last) {
@@ -4391,6 +4396,25 @@ mod tests {
             Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn removing_the_last_field_keeps_the_comment_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        let original =
+            "[secrets]\nAPP_MODE = {\n    value = \"a\" # keep this\n    , env = \"exec\"\n}\n";
+        std::fs::write(&path, original).unwrap();
+        let mut secrets = IndexMap::new();
+        let mut secret = SecretConfig::new();
+        secret.set_value(Some("a".to_string()));
+        secrets.insert("APP_MODE".to_string(), secret);
+
+        Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# keep this"), "{saved}");
+        let parsed: Config = toml_edit::de::from_str(&saved).unwrap();
+        assert_eq!(parsed.secrets["APP_MODE"].env, None, "{saved}");
     }
 
     #[test]
