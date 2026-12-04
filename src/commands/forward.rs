@@ -185,23 +185,23 @@ mod server {
         // config this server started with. With it, the daemon's cache and
         // TTLs apply, and each request reloads changed config files as any
         // other read does; the list above stays as it started.
-        let use_daemon = config
+        let wants_daemon = config
             .forward
             .as_ref()
             .is_some_and(|forward| forward.use_daemon());
-        let context = ResolveContext::from_cli(cli);
-        let context = ResolveContext {
-            no_daemon: context.no_daemon || !use_daemon,
-            ..context
-        };
-        if use_daemon && !context.no_daemon && !crate::daemon::config_enables_daemon(&config) {
+        let mut context = ResolveContext::from_cli(cli);
+        let use_daemon =
+            wants_daemon && !context.no_daemon && crate::daemon::config_enables_daemon(&config);
+        if wants_daemon && !context.no_daemon && !use_daemon {
             tracing::warn!(
                 "[forward] use_daemon is set, but the daemon is off; enable it with [daemon] enabled = true or FNOX_DAEMON=on"
             );
         }
+        // Without the daemon, keep to the config this server started with
+        context.no_daemon = !use_daemon;
         let server = Arc::new(Server {
             config,
-            use_daemon: !context.no_daemon,
+            use_daemon,
             context,
             profile,
             secrets,

@@ -1584,7 +1584,7 @@
             "hide": false,
             "args_override_self": true,
             "help": "Answer reads from a forwarded socket until stopped",
-            "help_long": "Answer reads from a forwarded socket until stopped\n\nServes only the names in `[forward] secrets`, resolved with the config and profile this command started with. Provider prompts appear here, and each request is printed. Restart it to apply a changed list.",
+            "help_long": "Answer reads from a forwarded socket until stopped\n\nServes only the names in `[forward] secrets`, resolved with the config and profile this command started with. Provider prompts appear here, and each request is printed. Restart it to apply a changed list. With `[forward] use_daemon = true`, reads go through the daemon's cache.",
             "name": "serve",
             "aliases": [],
             "hidden_aliases": [],

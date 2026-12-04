@@ -416,6 +416,12 @@ EOF
 	assert_output "laptop-token"
 	run cat server.log
 	assert_output --partial "the daemon is off"
+
+	# Without the daemon, the config it started with is kept
+	sed -i.bak 's/"laptop-token"/"changed-later"/' laptop/fnox.toml
+	run remote get TOKEN
+	assert_success
+	assert_output "laptop-token"
 }
 
 @test "forward: serve needs a list of secrets" {

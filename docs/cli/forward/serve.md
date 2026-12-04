@@ -10,7 +10,7 @@ description: "Answer reads from a forwarded socket until stopped. Usage, flags, 
 
 Answer reads from a forwarded socket until stopped
 
-Serves only the names in `[forward] secrets`, resolved with the config and profile this command started with. Provider prompts appear here, and each request is printed. Restart it to apply a changed list.
+Serves only the names in `[forward] secrets`, resolved with the config and profile this command started with. Provider prompts appear here, and each request is printed. Restart it to apply a changed list. With `[forward] use_daemon = true`, reads go through the daemon's cache.
 
 ## Flags
 
