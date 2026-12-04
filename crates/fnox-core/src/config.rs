@@ -636,6 +636,10 @@ pub struct SecretConfig {
     /// forwarding host, because `[forward] secrets` names it (not serialized)
     #[serde(skip)]
     pub(crate) forward_only: bool,
+
+    /// `env` came from the top-level default, so saving leaves it out
+    #[serde(skip)]
+    inherited_env: bool,
 }
 
 /// Replace entries of `secrets` with those of a higher-precedence layer. Each
@@ -2497,9 +2501,6 @@ impl Config {
             // Update existing values in-place to preserve decor/comments on the entry
             if let Some(item) = secrets_table.get_mut(name_str) {
                 config.update_toml_item(item);
-                if let Some(mut key) = secrets_table.key_mut(name_str) {
-                    key.leaf_decor_mut().set_suffix("");
-                }
             } else {
                 secrets_table[name_str] = Item::Value(Value::InlineTable(config.to_inline_table()));
 
@@ -2864,6 +2865,7 @@ impl Config {
     pub fn apply_env_default(&self, secret: &mut SecretConfig) {
         if secret.env.is_none() {
             secret.env = self.env;
+            secret.inherited_env = secret.env.is_some();
         }
     }
 
@@ -3585,6 +3587,7 @@ impl SecretConfig {
             line: None,
             read_only: None,
             inherited_read_only: false,
+            inherited_env: false,
             sync: None,
             push: Vec::new(),
             source_path: None,
@@ -3605,6 +3608,12 @@ impl SecretConfig {
     /// falls back to [`EnvMode::Shell`].
     pub fn env_mode(&self) -> EnvMode {
         self.env.unwrap_or_default()
+    }
+
+    /// The `env` to write to a config file. A top-level default stamped in by
+    /// [`Config::apply_env_default`] is not part of the entry.
+    fn declared_env(&self) -> Option<EnvMode> {
+        self.env.filter(|_| !self.inherited_env)
     }
 
     /// Return a copy that will resolve to the original provider value,
@@ -3653,7 +3662,7 @@ impl SecretConfig {
             };
             inline.insert("if_missing", toml_edit::Value::from(if_missing_str));
         }
-        if let Some(env) = self.env {
+        if let Some(env) = self.declared_env() {
             inline.insert("env", env.to_toml_value());
         }
         if self.as_file {
@@ -3745,7 +3754,11 @@ impl SecretConfig {
                 })
             }),
         );
-        set_or_remove(table, "env", self.env.map(EnvMode::to_toml_value));
+        set_or_remove(
+            table,
+            "env",
+            self.declared_env().map(EnvMode::to_toml_value),
+        );
         set_or_remove(table, "as_file", self.as_file.then(|| Value::from(true)));
         set_or_remove(table, "sensitive", self.sensitive.map(Value::from));
         set_or_remove(table, "read_only", self.read_only.map(Value::from));
@@ -4109,6 +4122,13 @@ where
 /// Updates `existing` to hold the fields of `new`, keeping the order, spacing and
 /// untouched values of the existing table. Unchanged fields are not rewritten.
 fn merge_inline_table(existing: &mut toml_edit::InlineTable, new: toml_edit::InlineTable) {
+    // The space before `}` belongs to the last value, so it has to move when
+    // another value becomes the last one
+    let last = existing.iter().last().and_then(|(key, value)| {
+        let suffix = value.decor().suffix()?.as_str()?;
+        // A comment stays with the value it was written next to
+        (!suffix.contains('#')).then(|| (key.to_string(), suffix.to_string()))
+    });
     let stale: Vec<String> = existing
         .iter()
         .map(|(k, _)| k.to_string())
@@ -4130,6 +4150,21 @@ fn merge_inline_table(existing: &mut toml_edit::InlineTable, new: toml_edit::Inl
                 existing.insert(&key, value);
             }
         }
+    }
+    let Some((old_last, closing)) = last else {
+        return;
+    };
+    let Some(new_last) = existing.iter().last().map(|(key, _)| key.to_string()) else {
+        return;
+    };
+    if new_last == old_last {
+        return;
+    }
+    if let Some(value) = existing.get_mut(&old_last) {
+        value.decor_mut().set_suffix("");
+    }
+    if let Some(value) = existing.get_mut(&new_last) {
+        value.decor_mut().set_suffix(closing);
     }
 }
 
@@ -4328,6 +4363,56 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             original.replace("\"a\"", "\"b\"")
         );
+    }
+
+    #[test]
+    fn saving_moves_closing_space_to_the_new_last_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        for (open, close) in [("{ ", " }"), ("{", "}")] {
+            let original =
+                format!("[secrets]\nAPP_MODE = {open}provider = \"plain\", value = \"a\"{close}\n");
+            std::fs::write(&path, &original).unwrap();
+            let mut secret = SecretConfig::new();
+            secret.set_provider(Some("plain".to_string()));
+            secret.set_value(Some("a".to_string()));
+            secret.env = Some(EnvMode::Exec);
+            let mut secrets = IndexMap::new();
+            secrets.insert("APP_MODE".to_string(), secret.clone());
+
+            Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                original.replace("\"a\"", "\"a\", env = \"exec\"")
+            );
+
+            // Removing the last field puts the space back
+            secrets["APP_MODE"].env = None;
+            Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn saving_leaves_out_the_inherited_env_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        let original = r#"env = "exec"
+
+[secrets]
+INHERITED = { provider = "plain", value = "a" }
+OWN = { provider = "plain", value = "b", env = "exec" }
+
+[secrets.TABLE]
+provider = "plain"
+value = "c"
+"#;
+        std::fs::write(&path, original).unwrap();
+        let config: Config = toml_edit::de::from_str(original).unwrap();
+        let secrets = config.get_secrets(&["default".to_string()]).unwrap();
+
+        Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

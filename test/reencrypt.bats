@@ -391,3 +391,29 @@ EOF
 	assert_fnox_success get JSON_SECRET --age-key-file key2.txt
 	assert_output "admin"
 }
+
+@test "fnox reencrypt rewrites only the ciphertext of an entry" {
+	if ! command -v age-keygen >/dev/null 2>&1; then
+		skip "age-keygen not installed"
+	fi
+
+	age-keygen -o key.txt 2>/dev/null
+	local recipient
+	recipient=$(age-keygen -y key.txt)
+	printf '%s\n' 'root = true' 'env = "exec"' '' '[providers.age]' 'type = "age"' \
+		"recipients = [\"$recipient\"]" 'key_file = "key.txt"' '' '[secrets]' >fnox.toml
+
+	assert_fnox_success set A secret --provider age
+	assert_fnox_success set B other --provider age
+	# A hand-written key keeps its spacing
+	perl -i -pe 's/^B= /B = /' fnox.toml
+	local before
+	before=$(sed -E 's/value = "[^"]*"/value = X/' fnox.toml)
+
+	assert_fnox_success reencrypt --force
+
+	# The top-level env default is not copied into the entries
+	assert_equal "$(sed -E 's/value = "[^"]*"/value = X/' fnox.toml)" "$before"
+	assert_fnox_success get A
+	assert_output "secret"
+}
