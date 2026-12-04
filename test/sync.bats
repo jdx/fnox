@@ -1073,3 +1073,19 @@ EOF
 	assert_fnox_success sync -p age --force
 	assert_output --partial "No secrets to sync"
 }
+
+@test "fnox sync --global keeps the env default the secret was defined under" {
+	setup_sync_env
+	{
+		echo 'env = false'
+		cat fnox.toml
+	} >fnox.tmp && mv fnox.tmp fnox.toml
+	local project
+	project=$(cat fnox.toml)
+
+	assert_fnox_success sync MY_SECRET -p age --global --force
+
+	run grep -E '^MY_SECRET[[:space:]]*=.*env = false' "$HOME/.config/fnox/config.toml"
+	assert_success
+	assert_equal "$(cat fnox.toml)" "$project"
+}

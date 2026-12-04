@@ -594,6 +594,11 @@ impl SyncCommand {
             }
 
             let mut secret_config = secrets_to_sync[key].clone();
+            // The global config loads under every project, so a copy there
+            // can't rely on the top-level `env` of the file it came from
+            if self.global && !is_same_file(secret_config.source_path.as_deref(), &target_path) {
+                secret_config.carry_inherited_env();
+            }
 
             // Encrypt with target provider
             match encrypted_secrets.remove(key).unwrap_or_else(|| {
@@ -756,6 +761,16 @@ fn source_provider<'a>(
 /// removable cache copy.
 const STALE_LOCAL_CACHE_HINT: &str = "If any entry above is a personal secret (its source is defined in fnox.local.toml or .fnox.local.toml),\nadd `local_source = true` inside its `sync` table before syncing.";
 
+/// Whether `source_path` names the file at `target_path`
+fn is_same_file(source_path: Option<&Path>, target_path: &Path) -> bool {
+    source_path.is_some_and(|source_path| {
+        match (source_path.canonicalize(), target_path.canonicalize()) {
+            (Ok(source), Ok(target)) => source == target,
+            _ => source_path == target_path,
+        }
+    })
+}
+
 /// Whether the secret's source entry lives in the file and profile table that
 /// `--local-file` is about to write, so the cached copy replaces the personal
 /// original instead of shadowing an inherited secret.
@@ -768,12 +783,8 @@ fn is_local_source(secret: &SecretConfig, target_path: &Path, write_profile: &st
     } else {
         write_profile == "default"
     };
-    let same_file = match (source_path.canonicalize(), target_path.canonicalize()) {
-        (Ok(source), Ok(target)) => source == target,
-        _ => source_path == target_path,
-    };
     same_table
-        && same_file
+        && is_same_file(Some(source_path), target_path)
         && matches!(
             source_path.file_name().and_then(|name| name.to_str()),
             Some("fnox.local.toml" | ".fnox.local.toml")
