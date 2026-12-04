@@ -10,6 +10,7 @@ use ratatui::{
 
 use crate::tui::app::{App, EditState, Focus, Popup, SetField, SetState};
 use crate::tui::delete::DeletePlan;
+use fnox_core::expiry::ExpiryStatus;
 
 /// Color palette that respects --no-color flag
 struct Colors;
@@ -176,6 +177,19 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
 
     // The read-only column only takes space when some secret needs it
     let mark_read_only = app.secrets.values().any(|secret| secret.is_read_only());
+    // Nor does the expiry column, which shows only dates that are due
+    let today = fnox_core::expiry::today();
+    let warn_days = app.config.expires_warn_days();
+    let expiry_status = |secret: &crate::config::SecretConfig| {
+        secret
+            .expires
+            .map(|expires| expires.status(today, warn_days))
+            .filter(|status| status.is_due())
+    };
+    let mark_expiry = app
+        .secrets
+        .values()
+        .any(|secret| expiry_status(secret).is_some());
 
     let items: Vec<ListItem> = filtered
         .iter()
@@ -220,6 +234,20 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
                 spans.push(Span::styled(
                     format!("{mark:<4}"),
                     Style::default().fg(Colors::yellow()),
+                ));
+            }
+            if mark_expiry {
+                let (mark, color) = match expiry_status(secret_config) {
+                    Some(ExpiryStatus::Expired { .. }) => ("expired".to_string(), Colors::red()),
+                    Some(ExpiryStatus::Today) => ("today".to_string(), Colors::red()),
+                    Some(ExpiryStatus::Soon { days_left }) => {
+                        (format!("{days_left}d"), Colors::yellow())
+                    }
+                    _ => (String::new(), Colors::yellow()),
+                };
+                spans.push(Span::styled(
+                    format!("{mark:<9}"),
+                    Style::default().fg(color),
                 ));
             }
             spans.push(value_status);
@@ -570,6 +598,22 @@ fn render_secret_detail(app: &App, frame: &mut Frame, secret_key: &str) {
             lines.push(Line::from(vec![
                 Span::styled("URL: ", Style::default().fg(Colors::cyan())),
                 Span::raw(url.as_str()),
+            ]));
+        }
+
+        // Expires
+        if let Some(expires) = config.expires {
+            let status = expires.status(fnox_core::expiry::today(), app.config.expires_warn_days());
+            let style = match status {
+                ExpiryStatus::Expired { .. } | ExpiryStatus::Today => {
+                    Style::default().fg(Colors::red())
+                }
+                ExpiryStatus::Soon { .. } => Style::default().fg(Colors::yellow()),
+                ExpiryStatus::Later { .. } => Style::default(),
+            };
+            lines.push(Line::from(vec![
+                Span::styled("Expires: ", Style::default().fg(Colors::cyan())),
+                Span::styled(format!("{expires} ({})", status.describe()), style),
             ]));
         }
 

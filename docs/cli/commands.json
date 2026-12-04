@@ -4706,6 +4706,24 @@
             }
           },
           {
+            "name": "expires",
+            "usage": "--expires <DATE>",
+            "help": "Day the new value stops working, such as a token's expiration date",
+            "help_long": "Day the new value stops working, such as a token's expiration date\n\nA date like 2027-03-01. `fnox check`, `fnox list` and `fnox tui` warn as it nears, 14 days ahead unless the config sets `expires_warn_days`.",
+            "help_first_line": "Day the new value stops working, such as a token's expiration date",
+            "short": [],
+            "long": ["expires"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DATE",
+              "usage": "<DATE>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
             "name": "file",
             "usage": "--file <FILE>",
             "help": "Store a file under the path it belongs at, instead of a secret",

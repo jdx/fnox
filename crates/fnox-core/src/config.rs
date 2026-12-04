@@ -430,6 +430,11 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redact_exec: Option<bool>,
 
+    /// How many days before a secret's `expires` date fnox starts warning
+    /// (default: 14). 0 warns only from the day itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_warn_days: Option<u32>,
+
     /// MCP server configuration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpConfig>,
@@ -515,6 +520,11 @@ pub struct SecretConfig {
     )]
     #[schemars(regex(pattern = r"^[hH][tT][tT][pP][sS]?://[^\s/?#]\S*$"))]
     pub url: Option<String>,
+
+    /// Day the secret's value stops working, such as a token's expiration date
+    /// (`2027-03-01`). `fnox check`, `fnox list` and `fnox tui` warn as it nears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<crate::expiry::Expires>,
 
     /// What to do if the secret is missing (error, warn, or ignore)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1839,6 +1849,11 @@ impl Config {
             merged.redact_exec = overlay.redact_exec;
         }
 
+        // Merge expires_warn_days (overlay takes precedence)
+        if overlay.expires_warn_days.is_some() {
+            merged.expires_warn_days = overlay.expires_warn_days;
+        }
+
         // Merge mcp (overlay takes precedence, field-by-field to avoid
         // silently re-enabling tools when overlay only sets exec_timeout_secs)
         if let Some(overlay_mcp) = overlay.mcp {
@@ -2551,6 +2566,7 @@ impl Config {
             env: None,
             prompt_auth: None,
             redact_exec: None,
+            expires_warn_days: None,
             mcp: None,
             daemon: None,
             forward: None,
@@ -2782,6 +2798,12 @@ impl Config {
         (*env::FNOX_EXEC_REDACT)
             .or(self.redact_exec)
             .unwrap_or(false)
+    }
+
+    /// How many days before a secret's `expires` date to start warning
+    pub fn expires_warn_days(&self) -> u32 {
+        self.expires_warn_days
+            .unwrap_or(crate::expiry::DEFAULT_WARN_DAYS)
     }
 
     /// Get secrets for the default profile (mutable)
@@ -3571,6 +3593,7 @@ impl SecretConfig {
         Self {
             description: None,
             url: None,
+            expires: None,
             if_missing: None,
             default: None,
             provider: None,
@@ -3641,6 +3664,9 @@ impl SecretConfig {
         }
         if let Some(ref url) = self.url {
             inline.insert("url", toml_edit::Value::from(url.as_str()));
+        }
+        if let Some(expires) = self.expires {
+            inline.insert("expires", expires.to_toml_value());
         }
         if let Some(ref default) = self.default {
             inline.insert("default", toml_edit::Value::from(default.as_str()));
@@ -3733,6 +3759,11 @@ impl SecretConfig {
             self.description.as_deref().map(Value::from),
         );
         set_or_remove(table, "url", self.url.as_deref().map(Value::from));
+        set_or_remove(
+            table,
+            "expires",
+            self.expires.map(|expires| expires.to_toml_value()),
+        );
         set_or_remove(table, "default", self.default.as_deref().map(Value::from));
         set_or_remove(
             table,

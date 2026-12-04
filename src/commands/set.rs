@@ -3,6 +3,7 @@ use crate::config::{self, Config, IfMissing};
 use crate::error::{FnoxError, Result};
 use crate::generate::{self, GenerateKind};
 use crate::providers::{ProviderCapability, WriteOptions};
+use fnox_core::expiry::Expires;
 use std::io::IsTerminal;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ pub(crate) struct Stored {
     pub write_profile: String,
     pub secret: config::SecretConfig,
     pub generated: Option<String>,
+    /// The `expires` date kept with a new value, when it is already due
+    pub stale_expires: Option<Expires>,
 }
 
 /// The project config file `fnox set` writes to without `--global`.
@@ -218,6 +221,13 @@ pub struct SetCommand {
     #[usage(long)]
     pub default: Option<String>,
 
+    /// Day the new value stops working, such as a token's expiration date
+    ///
+    /// A date like 2027-03-01. `fnox check`, `fnox list` and `fnox tui` warn as
+    /// it nears, 14 days ahead unless the config sets `expires_warn_days`.
+    #[usage(long, value_name = "DATE")]
+    pub expires: Option<String>,
+
     /// Store a file under the path it belongs at, instead of a secret
     ///
     /// Reads the current content of PATH (or `--from-file`) and records it under
@@ -306,6 +316,7 @@ impl SetCommand {
             value: Some(value),
             description: None,
             url: None,
+            expires: None,
             open: false,
             global: false,
             key_name: None,
@@ -326,6 +337,15 @@ impl SetCommand {
         }
     }
 
+    /// `--expires`, checked before anything is written
+    fn expires(&self) -> Result<Option<Expires>> {
+        self.expires
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(FnoxError::Config)
+    }
+
     /// The secret name; `run_at` checks that it is set before anything reads it
     fn key(&self) -> &str {
         self.key.as_deref().unwrap_or_default()
@@ -340,6 +360,7 @@ impl SetCommand {
             ("--default", self.default.is_some()),
             ("--if-missing", self.if_missing.is_some()),
             ("--url", self.url.is_some()),
+            ("--expires", self.expires.is_some()),
             ("--sensitive", self.sensitive.is_some()),
             ("--open", self.open),
         ];
@@ -431,12 +452,14 @@ impl SetCommand {
         // Check if we're only setting metadata (no actual secret value)
         let has_metadata = self.description.is_some()
             || self.url.is_some()
+            || self.expires.is_some()
             || self.if_missing.is_some()
             || self.sensitive.is_some()
             || self.default.is_some();
         if let Some(url) = &self.url {
             config::validate_secret_url(url).map_err(FnoxError::Config)?;
         }
+        let expires = self.expires()?;
 
         if self.open && (!std::io::stdin().is_terminal() || fnox_core::env::is_non_interactive()) {
             return Err(FnoxError::Config(
@@ -753,6 +776,10 @@ impl SetCommand {
             secret_config.url = Some(url.clone());
         }
 
+        if expires.is_some() {
+            secret_config.expires = expires;
+        }
+
         if let Some(if_missing) = self.if_missing {
             secret_config.if_missing = Some(if_missing);
         }
@@ -804,6 +831,16 @@ impl SetCommand {
         let secret_config = profile_secrets.get(self.key()).unwrap().clone();
         let _ = profile_secrets; // Release the mutable borrow
 
+        // A new value for a secret whose recorded date is due most likely comes
+        // with a new date; without one, the warnings would go on
+        let stale_expires = secret_config.expires.filter(|recorded| {
+            secret_value.is_some()
+                && expires.is_none()
+                && recorded
+                    .status(fnox_core::expiry::today(), config.expires_warn_days())
+                    .is_due()
+        });
+
         // Save the secret to the appropriate config file
         // Configs selected explicitly may live under `.config/`. Create the
         // target's parent before writing, including for project configs.
@@ -842,6 +879,7 @@ impl SetCommand {
             write_profile,
             secret: secret_config,
             generated,
+            stale_expires,
         })
     }
 
@@ -890,6 +928,7 @@ impl SetCommand {
             write_profile,
             secret: secret_config,
             generated,
+            stale_expires,
         } = stored;
         if self.dry_run {
             // Show what would be done
@@ -931,6 +970,9 @@ impl SetCommand {
             if let Some(ref url) = secret_config.url {
                 println!("  url: {}", console::style(url).dim());
             }
+            if let Some(expires) = secret_config.expires {
+                println!("  expires: {}", console::style(expires).dim());
+            }
             if let Some(default) = secret_config
                 .default
                 .as_ref()
@@ -965,6 +1007,14 @@ impl SetCommand {
                         self.generate_type
                     );
                 }
+            }
+            if let Some(expires) = stale_expires {
+                eprintln!(
+                    "{} {} still records expires = {expires} from the old value; record the new value's date with `fnox set {} --expires <date>`",
+                    console::style("warning:").yellow().bold(),
+                    self.key(),
+                    self.key(),
+                );
             }
         }
     }

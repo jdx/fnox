@@ -1,6 +1,8 @@
 use crate::commands::Cli;
 use crate::config::Config;
 use crate::error::Result;
+use chrono::NaiveDate;
+use fnox_core::expiry::ExpiryStatus;
 use indexmap::IndexMap;
 use tabled::settings::{
     Color, Format, Modify, Remove, Style, Width,
@@ -43,6 +45,27 @@ pub struct ListCommand {
     pub complete: bool,
 }
 
+/// What `expires` dates are compared against
+#[derive(Clone, Copy)]
+struct Due {
+    today: NaiveDate,
+    warn_days: u32,
+}
+
+/// The secret's `expires` date, with how far away it is once it is due
+fn expires_cell(secret_config: &crate::config::SecretConfig, due: Due) -> String {
+    let Some(expires) = secret_config.expires else {
+        return String::new();
+    };
+    match expires.status(due.today, due.warn_days) {
+        ExpiryStatus::Later { .. } => expires.to_string(),
+        ExpiryStatus::Expired { .. } => format!("{expires} (expired)"),
+        ExpiryStatus::Today => format!("{expires} (today)"),
+        ExpiryStatus::Soon { days_left: 1 } => format!("{expires} (tomorrow)"),
+        ExpiryStatus::Soon { days_left } => format!("{expires} (in {days_left} days)"),
+    }
+}
+
 #[derive(Debug, Tabled)]
 struct SecretRow {
     #[tabled(rename = "Key")]
@@ -53,6 +76,8 @@ struct SecretRow {
     provider_key: String,
     #[tabled(rename = "URL")]
     url: String,
+    #[tabled(rename = "Expires")]
+    expires: String,
     #[tabled(rename = "Description")]
     description: String,
 }
@@ -69,6 +94,8 @@ struct SecretRowWithSources {
     provider_key: String,
     #[tabled(rename = "URL")]
     url: String,
+    #[tabled(rename = "Expires")]
+    expires: String,
     #[tabled(rename = "Description")]
     description: String,
 }
@@ -83,6 +110,8 @@ struct SecretRowWithValues {
     provider_key: String,
     #[tabled(rename = "URL")]
     url: String,
+    #[tabled(rename = "Expires")]
+    expires: String,
     #[tabled(rename = "Description")]
     description: String,
     #[tabled(rename = "Value")]
@@ -101,6 +130,8 @@ struct SecretRowWithValuesAndSources {
     provider_key: String,
     #[tabled(rename = "URL")]
     url: String,
+    #[tabled(rename = "Expires")]
+    expires: String,
     #[tabled(rename = "Description")]
     description: String,
     #[tabled(rename = "Value")]
@@ -156,18 +187,28 @@ impl ListCommand {
             None
         };
 
+        let due = Due {
+            today: fnox_core::expiry::today(),
+            warn_days: config.expires_warn_days(),
+        };
         if self.values && self.sources {
             self.display_with_values_and_sources(
                 &keys,
                 &profile_secrets,
+                due,
                 resolved_values.as_ref().unwrap(),
             )?;
         } else if self.values {
-            self.display_with_values(&keys, &profile_secrets, resolved_values.as_ref().unwrap())?;
+            self.display_with_values(
+                &keys,
+                &profile_secrets,
+                due,
+                resolved_values.as_ref().unwrap(),
+            )?;
         } else if self.sources {
-            self.display_with_sources(&keys, &profile_secrets)?;
+            self.display_with_sources(&keys, &profile_secrets, due)?;
         } else {
-            self.display_basic(&keys, &profile_secrets)?;
+            self.display_basic(&keys, &profile_secrets, due)?;
         }
 
         Ok(())
@@ -208,6 +249,7 @@ impl ListCommand {
         &self,
         keys: &[&String],
         profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
+        due: Due,
     ) -> Result<()> {
         let mut rows = Vec::new();
         for key in keys {
@@ -225,17 +267,19 @@ impl ListCommand {
                 source_type,
                 provider_key: provider_key_str,
                 url: secret_config.url.clone().unwrap_or_default(),
+                expires: expires_cell(secret_config, due),
                 description: description_str,
             });
         }
 
-        self.display_table(rows, keys.iter().any(|k| profile_secrets[*k].url.is_some()))
+        self.display_table(rows, keys, profile_secrets, due)
     }
 
     fn display_with_sources(
         &self,
         keys: &[&String],
         profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
+        due: Due,
     ) -> Result<()> {
         let mut rows = Vec::new();
         for key in keys {
@@ -259,17 +303,19 @@ impl ListCommand {
                 source_file,
                 provider_key: provider_key_str,
                 url: secret_config.url.clone().unwrap_or_default(),
+                expires: expires_cell(secret_config, due),
                 description: description_str,
             });
         }
 
-        self.display_table(rows, keys.iter().any(|k| profile_secrets[*k].url.is_some()))
+        self.display_table(rows, keys, profile_secrets, due)
     }
 
     fn display_with_values(
         &self,
         keys: &[&String],
         profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
+        due: Due,
         resolved_values: &IndexMap<String, Option<String>>,
     ) -> Result<()> {
         let mut rows = Vec::new();
@@ -295,18 +341,20 @@ impl ListCommand {
                 source_type,
                 provider_key: provider_key_str,
                 url: secret_config.url.clone().unwrap_or_default(),
+                expires: expires_cell(secret_config, due),
                 description: description_str,
                 value: value_str,
             });
         }
 
-        self.display_table(rows, keys.iter().any(|k| profile_secrets[*k].url.is_some()))
+        self.display_table(rows, keys, profile_secrets, due)
     }
 
     fn display_with_values_and_sources(
         &self,
         keys: &[&String],
         profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
+        due: Due,
         resolved_values: &IndexMap<String, Option<String>>,
     ) -> Result<()> {
         let mut rows = Vec::new();
@@ -338,20 +386,30 @@ impl ListCommand {
                 source_file,
                 provider_key: provider_key_str,
                 url: secret_config.url.clone().unwrap_or_default(),
+                expires: expires_cell(secret_config, due),
                 description: description_str,
                 value: value_str,
             });
         }
 
-        self.display_table(rows, keys.iter().any(|k| profile_secrets[*k].url.is_some()))
+        self.display_table(rows, keys, profile_secrets, due)
     }
 
-    fn display_table<T: tabled::Tabled>(&self, rows: Vec<T>, has_url: bool) -> Result<()> {
+    fn display_table<T: tabled::Tabled>(
+        &self,
+        rows: Vec<T>,
+        keys: &[&String],
+        profile_secrets: &IndexMap<String, crate::config::SecretConfig>,
+        due: Due,
+    ) -> Result<()> {
         let mut table = Table::new(rows);
         table.with(Style::empty());
-        if !has_url {
-            // Only show the URL column when some secret records one
+        // Only show the URL and Expires columns when some secret records one
+        if !keys.iter().any(|k| profile_secrets[*k].url.is_some()) {
             table.with(Remove::column(ByColumnName::new("URL")));
+        }
+        if !keys.iter().any(|k| profile_secrets[*k].expires.is_some()) {
+            table.with(Remove::column(ByColumnName::new("Expires")));
         }
 
         // Apply colors only if enabled
@@ -369,6 +427,15 @@ impl ListCommand {
         }
 
         println!("{}", table);
+
+        // The table shows the date; say what to do about the ones that are due
+        for key in keys {
+            if let Some((_, message)) =
+                fnox_core::expiry::warning(key, &profile_secrets[*key], due.today, due.warn_days)
+            {
+                eprintln!("{} {}", console::style("warning:").yellow().bold(), message);
+            }
+        }
         Ok(())
     }
 }

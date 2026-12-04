@@ -34,6 +34,10 @@ The provider is `--provider`, else the secret's current provider, else `default_
   Use this to store binary data, such as a keystore read with `--from-file` or piped on stdin. Without it, the value must be valid UTF-8.
 
 - **`--default <DEFAULT>`** — Fallback value to use when the secret cannot be resolved
+- **`--expires <DATE>`** — Day the new value stops working, such as a token's expiration date
+
+  A date like 2027-03-01. `fnox check`, `fnox list` and `fnox tui` warn as it nears, 14 days ahead unless the config sets `expires_warn_days`.
+
 - **`--file <FILE>`** — Store a file under the path it belongs at, instead of a secret
 
   Reads the current content of PATH (or `--from-file`) and records it under `[files]` in the global config, keyed by PATH. A file is never an environment variable; `fnox files write` puts it back at PATH.

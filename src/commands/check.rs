@@ -96,6 +96,27 @@ impl CheckCommand {
                 let mut together: Vec<String> = Vec::new();
                 let mut resolved_alone: HashSet<String> = HashSet::new();
 
+                // A value past its `expires` date most likely no longer works, so
+                // it fails the check where a missing value would; one that is
+                // about to lapse is a warning
+                let today = fnox_core::expiry::today();
+                let warn_days = config.expires_warn_days();
+                for (name, secret_config) in &secrets {
+                    let Some((status, message)) =
+                        fnox_core::expiry::warning(name, secret_config, today, warn_days)
+                    else {
+                        continue;
+                    };
+                    let if_missing =
+                        secret_resolver::resolve_if_missing_behavior(secret_config, &config);
+                    if status.is_expired() && matches!(if_missing, crate::config::IfMissing::Error)
+                    {
+                        issues.push(message);
+                    } else {
+                        warnings.push(message);
+                    }
+                }
+
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
                     // The severity the missing value was reported at, if any

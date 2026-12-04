@@ -108,6 +108,12 @@
       "description": "Redact secret values from `fnox exec` output when it is piped or\nredirected (default: false). Output to a terminal is never touched.",
       "type": ["boolean", "null"]
     },
+    "expires_warn_days": {
+      "description": "How many days before a secret's `expires` date fnox starts warning\n(default: 14). 0 warns only from the day itself.",
+      "type": ["integer", "null"],
+      "format": "uint32",
+      "minimum": 0
+    },
     "mcp": {
       "description": "MCP server configuration",
       "anyOf": [
@@ -2266,6 +2272,11 @@
           "description": "Page where a new value for the secret can be created (http or https)",
           "type": ["string", "null"],
           "pattern": "^[hH][tT][tT][pP][sS]?://[^\\s/?#]\\S*$"
+        },
+        "expires": {
+          "description": "Day the secret's value stops working, such as a token's expiration date\n(`2027-03-01`). `fnox check`, `fnox list` and `fnox tui` warn as it nears.",
+          "type": ["string", "null"],
+          "format": "date"
         },
         "if_missing": {
           "description": "What to do if the secret is missing (error, warn, or ignore)",
