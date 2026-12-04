@@ -3754,11 +3754,10 @@ impl SecretConfig {
                 })
             }),
         );
-        set_or_remove(
-            table,
-            "env",
-            self.declared_env().map(EnvMode::to_toml_value),
-        );
+        // An inherited default leaves an `env` the table already has alone
+        if !self.inherited_env {
+            set_or_remove(table, "env", self.env.map(EnvMode::to_toml_value));
+        }
         set_or_remove(table, "as_file", self.as_file.then(|| Value::from(true)));
         set_or_remove(table, "sensitive", self.sensitive.map(Value::from));
         set_or_remove(table, "read_only", self.read_only.map(Value::from));
@@ -3802,7 +3801,13 @@ impl SecretConfig {
         match item {
             Item::Table(table) => self.write_to_table(table),
             Item::Value(Value::InlineTable(existing_inline)) => {
-                merge_inline_table(existing_inline, self.to_inline_table());
+                let mut new = self.to_inline_table();
+                if self.inherited_env
+                    && let Some(env) = existing_inline.get("env")
+                {
+                    new.insert("env", env.clone());
+                }
+                merge_inline_table(existing_inline, new);
             }
             _ => {
                 *item = Item::Value(Value::InlineTable(self.to_inline_table()));
@@ -4157,19 +4162,26 @@ fn merge_inline_table(existing: &mut toml_edit::InlineTable, new: toml_edit::Inl
     let Some(new_last) = existing.iter().last().map(|(key, _)| key.to_string()) else {
         return;
     };
-    // Its own comment must not be replaced either
-    let has_comment = existing
-        .get(&new_last)
-        .and_then(|value| value.decor().suffix()?.as_str())
-        .is_some_and(|suffix| suffix.contains('#'));
-    if new_last == old_last || has_comment {
+    if new_last == old_last {
         return;
     }
     if let Some(value) = existing.get_mut(&old_last) {
         value.decor_mut().set_suffix("");
     }
     if let Some(value) = existing.get_mut(&new_last) {
-        value.decor_mut().set_suffix(closing);
+        let own = value.decor().suffix().and_then(|suffix| suffix.as_str());
+        let suffix = match own {
+            // Its own comment stays, followed by the old space before `}`. A
+            // comment must still end its line.
+            Some(own) if own.contains('#') => {
+                if !closing.contains('\n') {
+                    return;
+                }
+                format!("{}{closing}", own.trim_end())
+            }
+            _ => closing,
+        };
+        value.decor_mut().set_suffix(suffix);
     }
 }
 
@@ -4412,9 +4424,36 @@ mod tests {
 
         Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("# keep this"), "{saved}");
-        let parsed: Config = toml_edit::de::from_str(&saved).unwrap();
-        assert_eq!(parsed.secrets["APP_MODE"].env, None, "{saved}");
+        assert_eq!(saved, original.replace("\n    , env = \"exec\"", ""));
+    }
+
+    #[test]
+    fn saving_an_inherited_env_default_keeps_the_target_entrys_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        let original = r#"[secrets]
+INLINE = { provider = "plain", value = "a", env = false }
+
+[secrets.TABLE]
+provider = "plain"
+value = "a"
+env = false
+"#;
+        std::fs::write(&path, original).unwrap();
+        // The same entries as another file defines them, under its own default
+        let source: Config = toml_edit::de::from_str(
+            r#"env = "exec"
+
+[secrets]
+INLINE = { provider = "plain", value = "a" }
+TABLE = { provider = "plain", value = "a" }
+"#,
+        )
+        .unwrap();
+        let secrets = source.get_secrets(&["default".to_string()]).unwrap();
+
+        Config::update_secrets_in_source(&secrets, &[], "default", &path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]
