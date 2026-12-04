@@ -248,6 +248,8 @@ jobs:
       # cannot poison the cache.
       - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          # Temporary, to check the cache on this pull request. Removed before merge.
+          save-on-pull-request: true
           cache-generation: ci-v2
       - name: Check Windows build
         run: cargo check --workspace
