@@ -1558,6 +1558,7 @@ async fn resolve_provider_batch(
                     config_path: config.provider_sources.get(provider_name).cloned(),
                     suggestion: suggestion.clone(),
                 };
+                explain_local_failure(config, key, secret_config, &error);
                 if let Some(error) = handle_provider_error(key, error, if_missing, true) {
                     // Fail fast if if_missing is error
                     return Err(error);
@@ -1599,6 +1600,7 @@ async fn resolve_provider_batch(
             let secret_config = &secrets[key];
             let if_missing = resolve_if_missing_behavior(secret_config, config);
             let error = unusable().expect("checked above");
+            explain_local_failure(config, key, secret_config, &error);
             if let Some(error) = handle_provider_error(key, error, if_missing, true) {
                 return Err(error);
             }

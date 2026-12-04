@@ -332,6 +332,16 @@ EOF
 	assert_output --partial "'UNLISTED' is not in [forward] secrets, so it was resolved on this host"
 }
 
+@test "forward: an unlisted name whose provider the remote lacks says so" {
+	echo 'ELSEWHERE = { provider = "absent", value = "x", if_missing = "error" }' >>remote/fnox.toml
+	start_server
+
+	run remote exec -- true
+	assert_failure
+	unwrap
+	assert_output --partial "'ELSEWHERE' is not in [forward] secrets, so it was resolved on this host"
+}
+
 @test "forward: use_daemon reads a changed definition" {
 	perl -0pi -e "s/^\[forward\]\n/[forward]\nuse_daemon = true\n/m" laptop/fnox.toml
 	printf '\n[daemon]\nenabled = true\n' >>laptop/fnox.toml
