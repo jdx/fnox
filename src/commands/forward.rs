@@ -25,7 +25,8 @@ enum ForwardSubcommand {
     ///
     /// Serves only the names in `[forward] secrets`, resolved with the config
     /// and profile this command started with. Provider prompts appear here, and
-    /// each request is printed. Restart it to apply a changed list.
+    /// each request is printed. Restart it to apply a changed list. With
+    /// `[forward] use_daemon = true`, reads go through the daemon's cache.
     #[usage(
         example("fnox forward serve", header = "Listen on the default socket"),
         example(
@@ -137,6 +138,11 @@ mod server {
 
     struct Server {
         config: Config,
+        /// Whether reads go through the daemon. The daemon reloads changed
+        /// config files, so each request reloads them here too: a value
+        /// resolved here for a cache miss must match the definition the
+        /// daemon caches it under.
+        use_daemon: bool,
         context: ResolveContext,
         profile: Vec<String>,
         secrets: IndexMap<String, SecretConfig>,
@@ -175,14 +181,27 @@ mod server {
         eprintln!("Connect with: ssh -R REMOTE_SOCKET:{} HOST", path.display());
         eprintln!("Then on HOST: export {SOCKET_VAR}=REMOTE_SOCKET");
 
-        // The daemon reloads config files for each request; resolving here
-        // keeps to the config this server started with.
-        let context = ResolveContext {
-            no_daemon: true,
-            ..ResolveContext::from_cli(cli)
-        };
+        // Without `use_daemon`, every request asks the providers with the
+        // config this server started with. With it, the daemon's cache and
+        // TTLs apply, and each request reloads changed config files as any
+        // other read does; the list above stays as it started.
+        let wants_daemon = config
+            .forward
+            .as_ref()
+            .is_some_and(|forward| forward.use_daemon());
+        let mut context = ResolveContext::from_cli(cli);
+        let use_daemon =
+            wants_daemon && !context.no_daemon && crate::daemon::config_enables_daemon(&config);
+        if wants_daemon && !context.no_daemon && !use_daemon {
+            tracing::warn!(
+                "[forward] use_daemon is set, but the daemon is off; enable it with [daemon] enabled = true or FNOX_DAEMON=on"
+            );
+        }
+        // Without the daemon, keep to the config this server started with
+        context.no_daemon = !use_daemon;
         let server = Arc::new(Server {
             config,
+            use_daemon,
             context,
             profile,
             secrets,
@@ -309,12 +328,8 @@ mod server {
                         name,
                         "is not in [forward] secrets on the forwarding host".to_string(),
                     );
-                } else if let Some(secret) = self.secrets.get(&name) {
-                    wanted.insert(name, secret.clone());
                 } else {
-                    response
-                        .errors
-                        .insert(name, "is not defined on the forwarding host".to_string());
+                    wanted.insert(name, ());
                 }
             }
             if wanted.is_empty() {
@@ -322,17 +337,47 @@ mod server {
             }
 
             let _resolving = self.resolving.lock().await;
+            let reloaded;
+            let (config, secrets) = if self.use_daemon {
+                match self.reload() {
+                    Ok(current) => {
+                        reloaded = current;
+                        (&reloaded.0, &reloaded.1)
+                    }
+                    Err(error) => {
+                        fail(&mut response, wanted.keys(), error);
+                        return response;
+                    }
+                }
+            } else {
+                (&self.config, &self.secrets)
+            };
+            let mut defined = IndexMap::new();
+            for name in wanted.into_keys() {
+                if let Some(secret) = secrets.get(&name) {
+                    defined.insert(name, secret.clone());
+                } else {
+                    response
+                        .errors
+                        .insert(name, "is not defined on the forwarding host".to_string());
+                }
+            }
+            let wanted = defined;
+            if wanted.is_empty() {
+                return response;
+            }
+
             let names: Vec<&str> = wanted.keys().map(String::as_str).collect();
             eprintln!("Forwarding {}", names.join(", "));
             // One batch, so one prompt. If it fails, ask for each name on its
             // own, so one broken secret doesn't take the others with it.
-            match self.resolve(&wanted).await {
+            match self.resolve(config, secrets, &wanted).await {
                 Ok(values) => record(&mut response, wanted.keys(), values),
                 Err(error) if wanted.len() == 1 => fail(&mut response, wanted.keys(), error),
                 Err(_) => {
                     for (name, secret) in &wanted {
                         let one = IndexMap::from([(name.clone(), secret.clone())]);
-                        match self.resolve(&one).await {
+                        match self.resolve(config, secrets, &one).await {
                             Ok(values) => record(&mut response, one.keys(), values),
                             Err(error) => fail(&mut response, one.keys(), error),
                         }
@@ -342,21 +387,30 @@ mod server {
             response
         }
 
+        /// The config files as they are now, and their secrets for this profile.
+        fn reload(&self) -> Result<(Config, IndexMap<String, SecretConfig>)> {
+            let config = Config::load_smart(&self.context.config)?;
+            let secrets = config.get_secrets(&self.profile)?;
+            Ok((config, secrets))
+        }
+
         async fn resolve(
             &self,
+            config: &Config,
+            secrets: &IndexMap<String, SecretConfig>,
             wanted: &IndexMap<String, SecretConfig>,
         ) -> Result<IndexMap<String, Option<String>>> {
-            let _env = RestoreEnv::of(self.secrets.keys());
+            let _env = RestoreEnv::of(secrets.keys());
             // Their providers may need other secrets, which are not sent
             let closure = crate::secret_resolver::with_read_dependencies(
-                &self.config,
+                config,
                 &self.profile,
                 wanted,
                 &|_| false,
             );
             crate::daemon::resolve_batch_with_context(
                 &self.context,
-                &self.config,
+                config,
                 &self.profile,
                 &closure,
                 Purpose::Forward,

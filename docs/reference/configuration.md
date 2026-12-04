@@ -511,9 +511,10 @@ Secrets shared with another host by [`fnox forward serve`](/guide/forwarding).
 secrets = ["GITHUB_TOKEN"]
 ```
 
-| Setting   | Type             | Default | Description                                                                                     |
-| --------- | ---------------- | ------- | ----------------------------------------------------------------------------------------------- |
-| `secrets` | array of strings | none    | Names the serving host answers for, and that a host with `FNOX_FORWARD_SOCK` set reads from it. |
+| Setting      | Type             | Default | Description                                                                                                                                                                                                                                                     |
+| ------------ | ---------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `secrets`    | array of strings | none    | Names the serving host answers for, and that a host with `FNOX_FORWARD_SOCK` set reads from it. Such a host reads a name it doesn't define, or defines with a `value` or synced copy; one it defines with only a `default` or from the environment stays local. |
+| `use_daemon` | boolean          | `false` | Whether `forward serve` reads through the [daemon](/guide/daemon), so its cache and TTLs apply. Needs the daemon enabled.                                                                                                                                       |
 
 A later config file that sets `secrets` replaces the list.
 

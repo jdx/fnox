@@ -498,6 +498,19 @@ fn warning_detail(error: &FnoxError) -> String {
 
 /// Handles provider errors according to if_missing behavior.
 /// Returns Some(err) if the error should be propagated, None if it should be ignored.
+/// Say that `key` failed on this host because it isn't forwarded, unless the
+/// failure will go unreported.
+fn explain_local_failure(config: &Config, key: &str, secret: &SecretConfig, error: &FnoxError) {
+    if error.is_provider_config_failure()
+        || !matches!(
+            resolve_if_missing_behavior(secret, config),
+            IfMissing::Ignore
+        )
+    {
+        crate::forward::explain_local_failure(config, key);
+    }
+}
+
 pub fn handle_provider_error(
     key: &str,
     error: FnoxError,
@@ -829,7 +842,10 @@ async fn resolve_secret_raw(
             );
             None
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            explain_local_failure(config, key, secret_config, &error);
+            return Err(error);
+        }
     };
 
     if let Some(value) = provider_value {
@@ -1542,6 +1558,7 @@ async fn resolve_provider_batch(
                     config_path: config.provider_sources.get(provider_name).cloned(),
                     suggestion: suggestion.clone(),
                 };
+                explain_local_failure(config, key, secret_config, &error);
                 if let Some(error) = handle_provider_error(key, error, if_missing, true) {
                     // Fail fast if if_missing is error
                     return Err(error);
@@ -1583,6 +1600,7 @@ async fn resolve_provider_batch(
             let secret_config = &secrets[key];
             let if_missing = resolve_if_missing_behavior(secret_config, config);
             let error = unusable().expect("checked above");
+            explain_local_failure(config, key, secret_config, &error);
             if let Some(error) = handle_provider_error(key, error, if_missing, true) {
                 return Err(error);
             }
@@ -1779,6 +1797,7 @@ fn handle_batch_error(
             .clone_not_in_build()
             .or_else(|| error.clone_provider_config_failure())
             .unwrap_or_else(|| FnoxError::Provider(error.to_string()));
+        explain_local_failure(config, key, secret_config, &provider_error);
         if let Some(err) = handle_provider_error(key, provider_error, if_missing, true) {
             // Fail fast if if_missing is error
             return Err(err);
@@ -1884,6 +1903,7 @@ fn process_batch_results(
         }
 
         let secret_config = &secrets[&key];
+        explain_local_failure(config, &key, secret_config, &e);
         let if_missing = resolve_if_missing_behavior(secret_config, config);
         if let Some(error) = handle_provider_error(&key, e, if_missing, true) {
             // Fail fast if if_missing is error
