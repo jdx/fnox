@@ -1795,6 +1795,7 @@ fn handle_batch_error(
             .clone_not_in_build()
             .or_else(|| error.clone_provider_config_failure())
             .unwrap_or_else(|| FnoxError::Provider(error.to_string()));
+        explain_local_failure(config, key, secret_config, &provider_error);
         if let Some(err) = handle_provider_error(key, provider_error, if_missing, true) {
             // Fail fast if if_missing is error
             return Err(err);

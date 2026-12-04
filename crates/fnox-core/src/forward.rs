@@ -106,7 +106,12 @@ pub(crate) fn undefined_forwarded(
     }
     allowlist(config)
         .iter()
-        .filter(|name| crate::config::is_valid_secret_name(name) && !secrets.contains_key(*name))
+        .filter(|name| {
+            crate::config::is_valid_secret_name(name)
+                && !secrets.contains_key(*name)
+                // Defined at the top level but left out by `--no-defaults`
+                && !config.secrets.contains_key(*name)
+        })
         .cloned()
         .collect()
 }

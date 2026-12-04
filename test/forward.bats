@@ -315,6 +315,38 @@ EOF
 	refute_output --partial "PRIVATE"
 }
 
+@test "forward: an unlisted name whose provider cannot start says so" {
+	cat >>remote/fnox.toml <<'EOF'
+UNLISTED = { provider = "kv", value = "x", if_missing = "error" }
+
+[providers.kv]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = { secret = "UNDEFINED_TOKEN" }
+EOF
+	start_server
+
+	run remote exec -- true
+	assert_failure
+	unwrap
+	assert_output --partial "'UNLISTED' is not in [forward] secrets, so it was resolved on this host"
+}
+
+@test "forward: use_daemon reads a changed definition" {
+	perl -0pi -e "s/^\[forward\]\n/[forward]\nuse_daemon = true\n/m" laptop/fnox.toml
+	printf '\n[daemon]\nenabled = true\n' >>laptop/fnox.toml
+	# Interactive, so cache misses are resolved by forward serve itself
+	unset FNOX_NON_INTERACTIVE
+	start_server
+
+	run remote get TOKEN
+	assert_output "laptop-token"
+	sed -i.bak 's/"laptop-token"/"changed-later"/' laptop/fnox.toml
+	run remote get TOKEN
+	assert_success
+	assert_output "changed-later"
+}
+
 # A vault CLI that counts its calls
 counting_vault() {
 	mkdir -p bin

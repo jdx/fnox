@@ -167,10 +167,23 @@ impl Fnox {
     pub async fn get(&self, key: &str) -> Result<Option<String>> {
         // get_secret returns Option<&SecretConfig> without cloning the
         // whole IndexMap — preferred over get_secrets(profile)?.get(key).
-        if let Some(secret_config) =
-            self.config
+        // A name read from a forwarding host without a definition here
+        // exists only in the effective set.
+        let effective;
+        let secret_config =
+            match self
+                .config
                 .get_secret_with_no_defaults(&self.profiles, key, self.no_defaults)?
-        {
+            {
+                Some(secret_config) => Some(secret_config),
+                None => {
+                    effective = self
+                        .config
+                        .get_secrets_with_no_defaults(&self.profiles, self.no_defaults)?;
+                    effective.get(key)
+                }
+            };
+        if let Some(secret_config) = secret_config {
             return crate::secret_resolver::resolve_secret(
                 &self.config,
                 &self.profiles,
@@ -212,6 +225,63 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    /// Given `FNOX_FORWARD_SOCK` and a config that only lists a name in
+    /// `[forward] secrets`, the name is listed and read from the forwarding
+    /// host, and a top-level secret left out by `--no-defaults` stays out.
+    #[test]
+    fn forwarded_names_without_a_definition() {
+        const CHILD: &str = "FNOX_TEST_FORWARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // The environment change stays in a separate, single-test process.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "library::tests::forwarded_names_without_a_definition",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env(crate::forward::SOCKET_VAR, "/nonexistent/fnox-forward.sock")
+                .env_remove("FNOX_PROFILE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(CONFIG_FILENAME);
+        fs::write(
+            &path,
+            "[forward]\nsecrets = [\"TOKEN\", \"SHARED\"]\n\n[secrets]\nSHARED = { default = \"x\" }\n\n[profiles.prod.secrets]\nOTHER = { default = \"y\" }\n",
+        )
+        .unwrap();
+
+        let fnox = Fnox::open(&path).unwrap();
+        assert!(fnox.list().unwrap().contains(&"TOKEN".to_string()));
+        let error = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(fnox.get("TOKEN"))
+            .expect_err("no forwarding host is listening");
+        assert!(
+            error.to_string().contains("forwarding host"),
+            "unexpected error: {error}"
+        );
+
+        let secrets = fnox
+            .config
+            .get_secrets_with_no_defaults(&["prod".to_string()], true)
+            .unwrap();
+        assert!(secrets.contains_key("TOKEN"));
+        assert!(!secrets.contains_key("SHARED"));
+    }
 
     /// Given a tempdir containing a minimal fnox.toml,
     /// when open() is called with the explicit path,
