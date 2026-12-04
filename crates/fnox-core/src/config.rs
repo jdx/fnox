@@ -625,6 +625,11 @@ pub struct SecretConfig {
     /// `[daemon] max_cache_ttl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cache_ttl: Option<String>,
+
+    /// Whether this host doesn't define the secret and only reads it from a
+    /// forwarding host, because `[forward] secrets` names it (not serialized)
+    #[serde(skip)]
+    pub(crate) forward_only: bool,
 }
 
 /// Replace entries of `secrets` with those of a higher-precedence layer. Each
@@ -753,6 +758,19 @@ pub struct ForwardConfig {
     /// Nothing is forwarded when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Vec<String>>,
+
+    /// Whether `fnox forward serve` reads through the daemon, so its cache and
+    /// TTLs apply to forwarded reads (default: false). Needs the daemon
+    /// enabled on the serving host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_daemon: Option<bool>,
+}
+
+impl ForwardConfig {
+    /// Whether `forward serve` reads through the daemon.
+    pub fn use_daemon(&self) -> bool {
+        self.use_daemon.unwrap_or(false)
+    }
 }
 
 /// Per-user daemon configuration
@@ -1830,6 +1848,9 @@ impl Config {
             if overlay_forward.secrets.is_some() {
                 base_forward.secrets = overlay_forward.secrets;
             }
+            if overlay_forward.use_daemon.is_some() {
+                base_forward.use_daemon = overlay_forward.use_daemon;
+            }
         }
 
         // Merge daemon (overlay takes precedence, field-by-field)
@@ -2803,6 +2824,17 @@ impl Config {
             self.apply_env_default(secret);
         }
 
+        // A name this host lists for forwarding but doesn't define is read
+        // from the forwarding host, with that host's definition
+        for name in crate::forward::undefined_forwarded(self, &secrets) {
+            let mut secret = SecretConfig {
+                forward_only: true,
+                ..SecretConfig::new()
+            };
+            self.apply_env_default(&mut secret);
+            secrets.insert(name, secret);
+        }
+
         Ok(secrets)
     }
 
@@ -3542,6 +3574,7 @@ impl SecretConfig {
             daemon_cache: None,
             cache_ttl: None,
             max_cache_ttl: None,
+            forward_only: false,
         }
     }
 

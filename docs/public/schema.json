@@ -2589,6 +2589,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "use_daemon": {
+          "description": "Whether `fnox forward serve` reads through the daemon, so its cache and\nTTLs apply to forwarded reads (default: false). Needs the daemon\nenabled on the serving host.",
+          "type": ["boolean", "null"]
         }
       },
       "additionalProperties": false

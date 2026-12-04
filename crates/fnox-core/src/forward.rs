@@ -86,11 +86,40 @@ pub fn is_active(config: &Config) -> bool {
 /// Whether `key` is read from the forwarded socket instead of its provider.
 ///
 /// Only a secret that would otherwise ask a provider (it has a `value` or a
-/// synced copy) is forwarded; defaults and environment values stay local.
+/// synced copy), or that this host doesn't define, is forwarded; defaults and
+/// environment values stay local.
 pub fn forwards(config: &Config, key: &str, secret: &SecretConfig) -> bool {
-    (secret.value().is_some() || secret.sync.is_some())
+    (secret.value().is_some() || secret.sync.is_some() || secret.forward_only)
         && allowlist(config).iter().any(|name| name == key)
         && socket().is_some()
+}
+
+/// The names this host reads from a forwarding host without defining them in
+/// `secrets`. The forwarding host's definition is the one used, so the name
+/// is enough.
+pub(crate) fn undefined_forwarded(
+    config: &Config,
+    secrets: &IndexMap<String, SecretConfig>,
+) -> Vec<String> {
+    if socket().is_none() {
+        return Vec::new();
+    }
+    allowlist(config)
+        .iter()
+        .filter(|name| crate::config::is_valid_secret_name(name) && !secrets.contains_key(*name))
+        .cloned()
+        .collect()
+}
+
+/// When this host reads from a forwarding host, say that `key` failed here
+/// because it isn't listed, so an error about a missing provider CLI makes
+/// sense.
+pub(crate) fn explain_local_failure(config: &Config, key: &str) {
+    if socket().is_some() && !allowlist(config).iter().any(|name| name == key) {
+        tracing::warn!(
+            "'{key}' is not in [forward] secrets, so it was resolved on this host rather than read from the forwarding host"
+        );
+    }
 }
 
 /// Read `names` from the forwarding host. Each name gets its value or why it

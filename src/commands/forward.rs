@@ -25,7 +25,8 @@ enum ForwardSubcommand {
     ///
     /// Serves only the names in `[forward] secrets`, resolved with the config
     /// and profile this command started with. Provider prompts appear here, and
-    /// each request is printed. Restart it to apply a changed list.
+    /// each request is printed. Restart it to apply a changed list. With
+    /// `[forward] use_daemon = true`, reads go through the daemon's cache.
     #[usage(
         example("fnox forward serve", header = "Listen on the default socket"),
         example(
@@ -175,12 +176,23 @@ mod server {
         eprintln!("Connect with: ssh -R REMOTE_SOCKET:{} HOST", path.display());
         eprintln!("Then on HOST: export {SOCKET_VAR}=REMOTE_SOCKET");
 
-        // The daemon reloads config files for each request; resolving here
-        // keeps to the config this server started with.
+        // Without `use_daemon`, every request asks the providers. With it, the
+        // daemon's cache and TTLs apply, and it reloads changed config files
+        // as for any other read; the list above stays as it started.
+        let use_daemon = config
+            .forward
+            .as_ref()
+            .is_some_and(|forward| forward.use_daemon());
+        let context = ResolveContext::from_cli(cli);
         let context = ResolveContext {
-            no_daemon: true,
-            ..ResolveContext::from_cli(cli)
+            no_daemon: context.no_daemon || !use_daemon,
+            ..context
         };
+        if use_daemon && !context.no_daemon && !crate::daemon::config_enables_daemon(&config) {
+            tracing::warn!(
+                "[forward] use_daemon is set, but the daemon is off; enable it with [daemon] enabled = true or FNOX_DAEMON=on"
+            );
+        }
         let server = Arc::new(Server {
             config,
             context,

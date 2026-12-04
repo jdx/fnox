@@ -286,6 +286,96 @@ EOF
 	assert_output "from-local"
 }
 
+@test "forward: the remote can list a name it does not define" {
+	cat >remote/fnox.toml <<'EOF'
+root = true
+
+[forward]
+secrets = ["TOKEN"]
+EOF
+	start_server
+
+	run remote get TOKEN
+	assert_success
+	assert_output "laptop-token"
+	run remote exec -- sh -c 'echo "got:$TOKEN"'
+	assert_success
+	assert_output --partial "got:laptop-token"
+}
+
+@test "forward: a name the remote does not list says it was resolved there" {
+	sed -i.bak 's/"PRIVATE", //' remote/fnox.toml
+	start_server
+
+	run remote --if-missing error get PRIVATE
+	assert_failure
+	unwrap
+	assert_output --partial "'PRIVATE' is not in [forward] secrets, so it was resolved on this host"
+	run cat server.log
+	refute_output --partial "PRIVATE"
+}
+
+# A vault CLI that counts its calls
+counting_vault() {
+	mkdir -p bin
+	printf '#!/bin/sh
+echo call >>"%s/calls"
+echo "counted-value"
+' "$TEST_TEMP_DIR" >bin/vault
+	chmod +x bin/vault
+	cat >>laptop/fnox.toml <<'EOF'
+COUNTED = { provider = "kv", value = "counted" }
+
+[providers.kv]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = "t"
+EOF
+	sed -i.bak 's/"BROKEN"\]/"BROKEN", "COUNTED"]/' laptop/fnox.toml remote/fnox.toml
+}
+
+@test "forward: each request asks the provider without use_daemon" {
+	counting_vault
+	printf '\n[daemon]\nenabled = true\n' >>laptop/fnox.toml
+	export FNOX_NON_INTERACTIVE=true
+	PATH="$TEST_TEMP_DIR/bin:$PATH" start_server
+
+	run remote get COUNTED
+	assert_output "counted-value"
+	run remote get COUNTED
+	assert_output "counted-value"
+	assert_equal "$(wc -l <calls | tr -d ' ')" 2
+}
+
+@test "forward: use_daemon serves repeat requests from the daemon cache" {
+	counting_vault
+	perl -0pi -e "s/^\[forward\]\n/[forward]\nuse_daemon = true\n/m" laptop/fnox.toml
+	printf '\n[daemon]\nenabled = true\n' >>laptop/fnox.toml
+	export FNOX_NON_INTERACTIVE=true
+	PATH="$TEST_TEMP_DIR/bin:$PATH" start_server
+
+	run remote get COUNTED
+	assert_success
+	assert_output "counted-value"
+	run remote get COUNTED
+	assert_success
+	assert_output "counted-value"
+	assert_equal "$(wc -l <calls | tr -d ' ')" 1
+	run sh -c 'cd laptop && "$FNOX_BIN" daemon status --verbose'
+	assert_output --partial "forward"
+}
+
+@test "forward: use_daemon warns when the daemon is off" {
+	perl -0pi -e "s/^\[forward\]\n/[forward]\nuse_daemon = true\n/m" laptop/fnox.toml
+	start_server
+
+	run remote get TOKEN
+	assert_success
+	assert_output "laptop-token"
+	run cat server.log
+	assert_output --partial "the daemon is off"
+}
+
 @test "forward: serve needs a list of secrets" {
 	sed -i.bak '/^\[forward\]/,/^secrets/d' laptop/fnox.toml
 
