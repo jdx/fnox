@@ -562,6 +562,21 @@ async fn store_foreground_values(
     epoch: Option<u64>,
     values: IndexMap<String, Option<String>>,
 ) -> Result<()> {
+    // The values were resolved with `config`. The daemon checks that its
+    // config files haven't changed since it handed the read over, but they may
+    // have changed before that, after this command loaded them.
+    let resolved_with = request_fingerprint(
+        config,
+        &request.env,
+        request.age_key_file.as_deref(),
+        request.if_missing.as_deref(),
+    )?;
+    if resolved_with != fingerprint {
+        tracing::debug!(
+            "config changed before the daemon handed over resolution; skipping daemon cache fill"
+        );
+        return Ok(());
+    }
     match call_or_start(
         ctx,
         config,
@@ -2259,11 +2274,16 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
     }
     let mut paths: Vec<_> = paths.into_iter().collect();
     paths.sort();
+    // The content each file had when this config parsed it, not as it is
+    // now: a client that resolves with this config must not store its values
+    // under the fingerprint of an edit it never saw.
     for path in paths {
         hasher.update(path.to_string_lossy().as_bytes());
-        if let Ok(content) = std::fs::read(&path) {
-            hasher.update(&content);
-        }
+        match config.loaded_file_digest(&path) {
+            Some(digest) => hasher.update(digest.as_bytes()),
+            // A file this config didn't parse counts only by being there
+            None => hasher.update(b"\0not loaded\0"),
+        };
     }
     // Ciphertext kept in `source` files is not part of any config file hashed
     // above, so a rotation must change the fingerprint too.
@@ -3223,6 +3243,28 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         assert_eq!(cached, vec!["OTHER_KEY"]);
     }
 
+    /// A client that loaded the config before an edit, and a daemon that
+    /// loaded it after, must not agree on the fingerprint: the client's values
+    /// would be cached under a config it never resolved with.
+    #[test]
+    fn fingerprint_follows_the_config_as_parsed_not_the_file_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        let config = |value: &str| {
+            format!(
+                "[providers.plain]\ntype = \"plain\"\n\n[secrets]\nTOKEN = {{ provider = \"plain\", value = \"{value}\" }}\n"
+            )
+        };
+        std::fs::write(&path, config("old")).unwrap();
+        let client = Config::load(&path).unwrap();
+        std::fs::write(&path, config("new")).unwrap();
+        let daemon = Config::load(&path).unwrap();
+        let again = Config::load(&path).unwrap();
+
+        let fingerprint = |config: &Config| config_fingerprint(config, &[]).unwrap();
+        assert_ne!(fingerprint(&client), fingerprint(&daemon));
+        assert_eq!(fingerprint(&daemon), fingerprint(&again));
+    }
     #[tokio::test]
     async fn foreground_client_resolves_cache_miss_and_populates_cache() {
         let mut config = Config::new();
