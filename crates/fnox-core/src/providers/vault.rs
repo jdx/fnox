@@ -3,26 +3,64 @@ use crate::error::{FnoxError, Result};
 use async_trait::async_trait;
 use serde_json::json;
 use std::process::Stdio;
+use std::sync::Once;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 const URL: &str = "https://fnox.jdx.dev/providers/vault";
 const PROVIDER_NAME: &str = "HashiCorp Vault";
 
-fn parse_secret_reference(value: &str) -> Result<(&str, &str)> {
-    match value.split_once('/') {
-        None => Ok((value, "value")),
-        Some((secret, field))
-            if !secret.is_empty() && !field.is_empty() && !field.contains('/') =>
-        {
-            Ok((secret, field))
-        }
-        _ => Err(FnoxError::ProviderInvalidResponse {
+#[derive(Debug, PartialEq, Eq)]
+struct SecretReference<'a> {
+    /// Secret path, relative to the provider's `path`.
+    secret: &'a str,
+    field: &'a str,
+    /// Whether the reference names a field, rather than defaulting to `value`.
+    explicit_field: bool,
+    /// Whether the field is separated with `/` instead of `#`.
+    legacy: bool,
+}
+
+/// Parse `path`, `path#field` or the deprecated `secret/field`.
+///
+/// A single `/` without `#` keeps its original meaning of `secret/field`. Two or
+/// more cannot be that form, so they are a nested path with the default field.
+fn parse_secret_reference(value: &str) -> Result<SecretReference<'_>> {
+    let (secret, field, legacy) = match value.rsplit_once('#') {
+        Some((secret, field)) => (secret, Some(field), false),
+        None => match value.split_once('/') {
+            Some((secret, field)) if !field.contains('/') => (secret, Some(field), true),
+            _ => (value, None, false),
+        },
+    };
+
+    if secret.split('/').any(str::is_empty) || field.is_some_and(str::is_empty) {
+        return Err(FnoxError::ProviderInvalidResponse {
             provider: PROVIDER_NAME.to_string(),
             details: format!("Invalid secret reference format: '{value}'"),
-            hint: "Expected 'secret' or 'secret/field'".to_string(),
+            hint: "Expected 'path' or 'path#field'".to_string(),
             url: URL.to_string(),
-        }),
+        });
+    }
+
+    Ok(SecretReference {
+        secret,
+        field: field.unwrap_or("value"),
+        explicit_field: field.is_some(),
+        legacy,
+    })
+}
+
+/// Warn once per process, so a config full of old references stays readable.
+fn warn_legacy_reference(reference: &SecretReference<'_>) {
+    static WARNED: Once = Once::new();
+    if reference.legacy {
+        WARNED.call_once(|| {
+            let SecretReference { secret, field, .. } = reference;
+            tracing::warn!(
+                "Vault reference '{secret}/{field}' uses the deprecated 'secret/field' form; use '{secret}#{field}' instead"
+            );
+        });
     }
 }
 
@@ -308,9 +346,11 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
     async fn get_secret(&self, value: &str) -> Result<String> {
         tracing::debug!("Getting secret '{}' from HashiCorp Vault", value);
 
-        let (secret_name, field_name) = parse_secret_reference(value)?;
+        let reference = parse_secret_reference(value)?;
+        warn_legacy_reference(&reference);
 
-        let secret_path = self.get_secret_path(secret_name);
+        let secret_path = self.get_secret_path(reference.secret);
+        let field_name = reference.field;
 
         tracing::debug!(
             "Reading Vault secret '{}' field '{}'",
@@ -344,8 +384,10 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
     }
 
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
-        let (secret_name, field_name) = parse_secret_reference(key)?;
-        let secret_path = self.get_secret_path(secret_name);
+        let reference = parse_secret_reference(key)?;
+        warn_legacy_reference(&reference);
+        let secret_path = self.get_secret_path(reference.secret);
+        let field_name = reference.field;
 
         tracing::debug!("Writing secret '{}' to HashiCorp Vault", secret_path);
 
@@ -353,7 +395,7 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
         // Passing values through stdin prevents Vault from interpreting leading
         // `@` as file input or `-` as an instruction to read uncontrolled stdin.
         let value_arg = format!("{field_name}=-");
-        if key.contains('/') {
+        if reference.explicit_field {
             let patch_args = vec!["kv", "patch", &secret_path, &value_arg];
             if let Err(error) = self
                 .execute_vault_command_with_stdin(&patch_args, Some(value))
@@ -447,15 +489,44 @@ mod tests {
 
     #[test]
     fn parses_secret_references() {
+        let parse = |value| {
+            let r = parse_secret_reference(value).unwrap();
+            (r.secret, r.field, r.explicit_field, r.legacy)
+        };
+        assert_eq!(parse("database"), ("database", "value", false, false));
         assert_eq!(
-            parse_secret_reference("database").unwrap(),
-            ("database", "value")
+            parse("database#password"),
+            ("database", "password", true, false)
         );
         assert_eq!(
-            parse_secret_reference("database/password").unwrap(),
-            ("database", "password")
+            parse("a/b/database#password"),
+            ("a/b/database", "password", true, false)
         );
-        assert!(parse_secret_reference("database/nested/password").is_err());
+        assert_eq!(parse("a/b/api-key"), ("a/b/api-key", "value", false, false));
+        assert_eq!(
+            parse("a/api-key#value"),
+            ("a/api-key", "value", true, false)
+        );
+        assert_eq!(
+            parse("database/password"),
+            ("database", "password", true, true)
+        );
+        assert_eq!(parse("a#b#field"), ("a#b", "field", true, false));
+    }
+
+    #[test]
+    fn rejects_references_with_empty_parts() {
+        for value in [
+            "",
+            "#field",
+            "database#",
+            "/database",
+            "database/",
+            "a//b",
+            "a/b/#field",
+        ] {
+            assert!(parse_secret_reference(value).is_err(), "accepted {value:?}");
+        }
     }
 
     #[test]

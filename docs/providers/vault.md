@@ -29,7 +29,7 @@ type = "vault"
 path = "secret/myapp"
 
 [secrets]
-DATABASE_URL = { provider = "vault", value = "database/url" }
+DATABASE_URL = { provider = "vault", value = "database#url" }
 ```
 
 ```sh
@@ -37,7 +37,7 @@ fnox provider test vault
 fnox exec -- ./app
 ```
 
-`database/url` reads field `url` of the secret at `secret/myapp/database`.
+`database#url` reads field `url` of the secret at `secret/myapp/database`.
 
 ## Authentication
 
@@ -93,22 +93,28 @@ Every field accepts `{ secret = "NAME" }` to take its value from another fnox se
 
 ## Reference formats
 
-A reference is `secret` or `secret/field`. fnox appends the secret name to `path` and runs `vault kv get -field=<field>`.
+A reference is `path` or `path#field`. fnox appends the secret's path, which can contain `/`, to the provider's `path` and runs `vault kv get -field=<field>`.
 
-| Provider `path`    | `value`        | What fnox reads                         |
-| ------------------ | -------------- | --------------------------------------- |
-| (default `secret`) | `api-key`      | Field `value` of `secret/api-key`       |
-| `secret/myapp`     | `api-key`      | Field `value` of `secret/myapp/api-key` |
-| `secret/myapp`     | `database/url` | Field `url` of `secret/myapp/database`  |
+| Provider `path`    | `value`            | What fnox reads                                 |
+| ------------------ | ------------------ | ----------------------------------------------- |
+| (default `secret`) | `api-key`          | Field `value` of `secret/api-key`               |
+| `secret/myapp`     | `database#url`     | Field `url` of `secret/myapp/database`          |
+| `secret/myapp`     | `eu/prod/api-key`  | Field `value` of `secret/myapp/eu/prod/api-key` |
+| `secret/myapp`     | `eu/prod/db#url`   | Field `url` of `secret/myapp/eu/prod/db`        |
+| `secret/myapp`     | `eu/api-key#value` | Field `value` of `secret/myapp/eu/api-key`      |
 
-Without a field, fnox reads the field named `value`. A reference has at most one `/`, so put deeper directories in the provider's `path`. A field that holds JSON can be narrowed further with [`json_path`](/reference/configuration#json-path).
+Without `#`, fnox reads the field named `value`, with one exception: a reference with exactly one `/` is read in the older form below. A field that holds JSON can be narrowed further with [`json_path`](/reference/configuration#json-path).
+
+### Deprecated `secret/field` form
+
+A reference with exactly one `/` and no `#`, such as `database/url`, still reads field `url` of secret `database`, and fnox warns that the form is deprecated. Write it as `database#url`. To read the default field of a secret one directory down, name the field: `eu/api-key#value`.
 
 ## Write secrets
 
 `fnox set` writes the value on standard input, never on the command line. What it changes depends on the remote key:
 
 - A key without a field, such as `fnox set API_KEY --provider vault`, runs `vault kv put` with the single field `value`. This replaces any other fields stored in that secret.
-- A key with a field, such as `fnox set DB_PASSWORD --provider vault --key-name database/password`, patches only that field with `vault kv patch`. If the secret does not exist, or its current version is deleted, fnox creates it. This needs a KV version 2 mount; on KV version 1, field-specific writes fail.
+- A key with a field, such as `fnox set DB_PASSWORD --provider vault --key-name database#password`, patches only that field with `vault kv patch`. If the secret does not exist, or its current version is deleted, fnox creates it. This needs a KV version 2 mount; on KV version 1, field-specific writes fail.
 
 ## Policy
 
@@ -138,7 +144,7 @@ vault kv get -field=url secret/myapp/database
 
 ### Invalid secret reference format
 
-The reference has more than one `/` or an empty part. Move directories into the provider's `path`.
+The reference has an empty part, such as a leading or trailing `/`, `//`, or `#` with nothing after it.
 
 ## See also
 
