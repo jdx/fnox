@@ -474,6 +474,12 @@ pub struct Config {
     #[serde(skip)]
     loaded_file_profiles: HashSet<String>,
 
+    /// A digest of each config file's content as it was parsed, by resolved
+    /// path (not serialized). Comparing these, rather than the files as they
+    /// are now, tells whether two configs were loaded from the same state.
+    #[serde(skip)]
+    loaded_files: HashMap<PathBuf, blake3::Hash>,
+
     /// The project root directory — the nearest directory to cwd that contains
     /// a config file. Used for scoping the lease ledger per-project.
     #[serde(skip)]
@@ -1356,6 +1362,13 @@ impl Config {
         Ok(adopted)
     }
 
+    /// The digest of `path`'s content when this config parsed it, or `None`
+    /// if this config didn't load it.
+    pub fn loaded_file_digest(&self, path: &Path) -> Option<blake3::Hash> {
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.loaded_files.get(&path).copied()
+    }
+
     /// Load configuration from a file
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         use miette::{NamedSource, SourceSpan};
@@ -1386,6 +1399,10 @@ impl Config {
             }
         })?;
 
+        config.loaded_files.insert(
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            blake3::hash(content.as_bytes()),
+        );
         config.check_files_location(path)?;
         config.validate_files()?;
         config.record_provider_layers(path, &content)?;
@@ -1785,6 +1802,7 @@ impl Config {
     /// Merge two configs, with second config taking precedence
     fn merge_configs(base: Config, overlay: Config) -> Result<Config> {
         let mut merged = base;
+        merged.loaded_files.extend(overlay.loaded_files);
 
         // Merge imports (overlay takes precedence, but keep unique paths)
         for import_path in overlay.import {
@@ -2544,6 +2562,7 @@ impl Config {
             lease_sources: HashMap::new(),
             default_provider_source: None,
             loaded_file_profiles: HashSet::new(),
+            loaded_files: HashMap::new(),
             project_dir: None,
         }
     }
