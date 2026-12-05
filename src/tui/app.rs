@@ -12,7 +12,7 @@ use fnox_core::auth_prompt::{AuthFailure, collect_auth_failures};
 
 use crate::config::{Config, SecretConfig};
 use crate::daemon::{Purpose, ResolveContext};
-use crate::error::Result;
+use crate::error::{FnoxError, Result};
 use crate::tui::auth;
 use crate::tui::delete::{DeletePlan, DeleteRequest, Deleted};
 use crate::tui::event::Event;
@@ -419,9 +419,13 @@ impl App {
     /// Whether the error on screen is one of `failures`, so that showing or
     /// prompting for them loses nothing
     fn only_reports(&self, failures: &[AuthFailure]) -> bool {
-        self.error_message
-            .as_ref()
-            .is_some_and(|message| failures.iter().any(|failure| &failure.error == message))
+        self.error_message.as_ref().is_some_and(|message| {
+            failures.iter().any(|failure| {
+                // A failure of a provider's whole batch comes back wrapped
+                *message == failure.error
+                    || *message == FnoxError::Provider(failure.error.clone()).to_string()
+            })
+        })
     }
 
     /// Add `errors` below any error still waiting to be read
@@ -1436,11 +1440,17 @@ mod tests {
         press(&mut app, KeyCode::Char('x'));
         assert_eq!(app.take_auth_request(), Some(vec![expired()]));
 
-        // The resolution's own error is what the prompt shows
-        app.pending_auth = vec![expired()];
-        app.error_message = Some("expired".to_string());
-        assert!(app.take_auth_request().is_some());
-        assert_eq!(app.error_message, None);
+        // The resolution's own error is what the prompt shows, also when it
+        // failed a whole batch
+        for own in [
+            "expired".to_string(),
+            FnoxError::Provider("expired".to_string()).to_string(),
+        ] {
+            app.pending_auth = vec![expired()];
+            app.error_message = Some(own);
+            assert!(app.take_auth_request().is_some());
+            assert_eq!(app.error_message, None);
+        }
     }
 
     #[test]
