@@ -19,6 +19,10 @@ impl Drop for TerminalGuard {
     }
 }
 
+fn terminal_error(error: std::io::Error) -> crate::error::FnoxError {
+    crate::error::FnoxError::Config(format!("Failed to initialize terminal: {}", error))
+}
+
 /// Browse secrets in an interactive terminal dashboard
 ///
 /// Opens a full-screen view of the active profile's secrets and providers, where
@@ -37,6 +41,11 @@ impl TuiCommand {
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
         let profile = Config::get_profiles(cli.profile.as_slice());
 
+        // Taken before the TUI marks itself non-interactive, so it keeps what
+        // the user asked for: whether to prompt for authentication, and whether
+        // the daemon leaves cache misses to this process, which can
+        let daemon_context = crate::daemon::ResolveContext::from_cli(cli);
+
         // Mark as non-interactive so providers that need physical interaction are skipped
         crate::env::set_non_interactive(true);
 
@@ -44,15 +53,12 @@ impl TuiCommand {
         install_panic_hook();
 
         // Initialize terminal
-        let mut terminal = enter_terminal().map_err(|e| {
-            crate::error::FnoxError::Config(format!("Failed to initialize terminal: {}", e))
-        })?;
+        let mut terminal = enter_terminal().map_err(terminal_error)?;
 
         // Create guard to ensure terminal cleanup on any exit (error or success)
         let _guard = TerminalGuard;
 
         // Create app state
-        let daemon_context = crate::daemon::ResolveContext::from_cli(cli);
         let mut app = App::new(config, profile, daemon_context)?
             .with_write_options(cli.write_profile.clone(), cli.walk_up);
 
@@ -82,6 +88,23 @@ impl TuiCommand {
                     }
                     Event::Message(msg) => app.handle_message(msg),
                 }
+            }
+
+            if let Some(failures) = app.take_auth_request() {
+                // Hand the terminal to the prompt and the auth command
+                let outcome = {
+                    let _paused = events.pause_input();
+                    leave_terminal().map_err(terminal_error)?;
+                    let outcome = crate::tui::auth::prompt(failures);
+                    terminal = enter_terminal().map_err(terminal_error)?;
+                    outcome
+                };
+                app.finish_auth(outcome);
+            }
+
+            // Resolution may have printed over the screen
+            if app.take_redraw_request() {
+                terminal.clear().map_err(terminal_error)?;
             }
         }
 

@@ -391,21 +391,24 @@ pub async fn resolve_batch_with_context(
                 &values,
                 &cached_keys,
             );
-            if let Err(error) = store_foreground_values(
-                ctx,
-                config,
-                batch_request,
-                fingerprint,
-                epoch,
-                // Cache hits keep their stored entry, and with it their
-                // `max_cache_ttl` window; only fresh values are written back.
-                values
-                    .iter()
-                    .filter(|(key, _)| !cached_keys.contains(*key))
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            )
-            .await
+            // A caller that signs in later resolves again, and must not then be
+            // served the fallbacks this resolution used
+            if !fnox_core::auth_prompt::auth_failure_collected()
+                && let Err(error) = store_foreground_values(
+                    ctx,
+                    config,
+                    batch_request,
+                    fingerprint,
+                    epoch,
+                    // Cache hits keep their stored entry, and with it their
+                    // `max_cache_ttl` window; only fresh values are written back.
+                    values
+                        .iter()
+                        .filter(|(key, _)| !cached_keys.contains(*key))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                )
+                .await
             {
                 tracing::warn!("failed to fill daemon cache after foreground resolution: {error}");
             }

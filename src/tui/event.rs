@@ -2,6 +2,8 @@
 //!
 //! Handles keyboard input, mouse input, and async events using tokio channels.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crossterm::event::{self, Event as CrosstermEvent, KeyEvent, MouseEvent};
@@ -26,6 +28,27 @@ pub enum Event {
 pub struct EventHandler {
     rx: mpsc::UnboundedReceiver<Event>,
     tx: mpsc::UnboundedSender<Event>,
+    input: Arc<Input>,
+}
+
+/// Who may read the terminal
+#[derive(Default)]
+struct Input {
+    paused: AtomicBool,
+    /// Held by the reader while it polls and reads
+    reading: Mutex<()>,
+}
+
+/// Keeps the event reader off the terminal until dropped
+pub struct PausedInput<'a> {
+    input: &'a Input,
+    _reading: MutexGuard<'a, ()>,
+}
+
+impl Drop for PausedInput<'_> {
+    fn drop(&mut self) {
+        self.input.paused.store(false, Ordering::SeqCst);
+    }
 }
 
 impl EventHandler {
@@ -35,38 +58,49 @@ impl EventHandler {
 
         // Spawn keyboard event handler
         let tx_clone = tx.clone();
+        let input = Arc::new(Input::default());
+        let reader = input.clone();
         tokio::spawn(async move {
             loop {
-                // Poll for events with tick rate as timeout
-                if event::poll(tick_rate).unwrap_or(false) {
-                    if let Ok(evt) = event::read() {
-                        match evt {
-                            CrosstermEvent::Key(key)
-                                if tx_clone.send(Event::Key(key)).is_err() => {
-                                    break;
-                                }
-                            CrosstermEvent::Mouse(mouse)
-                                if tx_clone.send(Event::Mouse(mouse)).is_err() => {
-                                    break;
-                                }
-                            CrosstermEvent::Resize(_, _)
-                                // Terminal resize - send tick to trigger redraw
-                                if tx_clone.send(Event::Tick).is_err() => {
-                                    break;
-                                }
-                            _ => {}
+                if reader.paused.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
+                let event = {
+                    let _reading = reader.reading.lock().unwrap_or_else(|e| e.into_inner());
+                    // Poll for events with tick rate as timeout
+                    if event::poll(tick_rate).unwrap_or(false) {
+                        match event::read() {
+                            Ok(CrosstermEvent::Key(key)) => Some(Event::Key(key)),
+                            Ok(CrosstermEvent::Mouse(mouse)) => Some(Event::Mouse(mouse)),
+                            // Terminal resize - send tick to trigger redraw
+                            Ok(CrosstermEvent::Resize(_, _)) => Some(Event::Tick),
+                            _ => None,
                         }
+                    } else {
+                        // Timeout - send tick
+                        Some(Event::Tick)
                     }
-                } else {
-                    // Timeout - send tick
-                    if tx_clone.send(Event::Tick).is_err() {
-                        break;
-                    }
+                };
+                if let Some(event) = event
+                    && tx_clone.send(event).is_err()
+                {
+                    break;
                 }
             }
         });
 
-        Self { rx, tx }
+        Self { rx, tx, input }
+    }
+
+    /// Stop reading the terminal, so a prompt or another program can. Waits
+    /// for a read in progress, which takes at most one tick.
+    pub fn pause_input(&self) -> PausedInput<'_> {
+        self.input.paused.store(true, Ordering::SeqCst);
+        PausedInput {
+            input: &self.input,
+            _reading: self.input.reading.lock().unwrap_or_else(|e| e.into_inner()),
+        }
     }
 
     /// Get a sender for sending messages from async tasks

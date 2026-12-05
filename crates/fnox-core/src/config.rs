@@ -2788,13 +2788,16 @@ impl Config {
     /// Priority: env var > config > default (true)
     /// Returns true only if prompting is enabled AND we're in a TTY.
     pub fn should_prompt_auth(&self) -> bool {
-        // Check env var first
-        let enabled = (*env::FNOX_PROMPT_AUTH)
-            .or(self.prompt_auth)
-            .unwrap_or(true);
-
         // Only prompt if enabled, not explicitly non-interactive, and we're in a TTY
-        enabled && !env::is_non_interactive() && std::io::stdin().is_terminal()
+        self.prompt_auth_enabled() && !env::is_non_interactive() && std::io::stdin().is_terminal()
+    }
+
+    /// Whether auth prompting is turned on, wherever it would happen.
+    /// Priority: env var > config > default (true)
+    pub fn prompt_auth_enabled(&self) -> bool {
+        (*env::FNOX_PROMPT_AUTH)
+            .or(self.prompt_auth)
+            .unwrap_or(true)
     }
 
     /// Whether `fnox exec` redacts piped output by default.
