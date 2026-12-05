@@ -9,12 +9,43 @@ use crate::providers::ProviderConfig;
 use demand::Confirm;
 use std::borrow::Cow;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+/// A provider authentication failure noted by [`collect_auth_failures`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthFailure {
+    pub provider: String,
+    /// The command that signs in to the provider, if it has one
+    pub command: Option<String>,
+    /// What the provider reported
+    pub error: String,
+}
+
+tokio::task_local! {
+    static AUTH_FAILURES: Arc<Mutex<Vec<AuthFailure>>>;
+}
+
+/// Runs `future` without prompting for authentication, returning the failures
+/// it would have prompted for. For a caller that can't be interrupted where
+/// resolution happens, such as the TUI, which prompts later with
+/// [`ask_and_run_auth`].
+pub async fn collect_auth_failures<F: std::future::Future>(
+    future: F,
+) -> (F::Output, Vec<AuthFailure>) {
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let output = AUTH_FAILURES.scope(failures.clone(), future).await;
+    let failures = std::mem::take(&mut *failures.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, failures)
+}
 
 /// Prompts the user to run an auth command and executes it if they agree.
 ///
 /// Returns `Ok(true)` if the auth command was run successfully,
 /// `Ok(false)` if the user declined or no auth command is available,
 /// `Err` if the auth command failed.
+///
+/// Inside [`collect_auth_failures`] the failure is noted instead of prompted
+/// for, and this returns `Ok(false)`.
 pub fn prompt_and_run_auth(
     config: &Config,
     provider_config: &ProviderConfig,
@@ -26,14 +57,36 @@ pub fn prompt_and_run_auth(
         return Ok(false);
     }
 
+    let auth_command = provider_config.default_auth_command(resolved_auth_command);
+
+    let collected = AUTH_FAILURES.try_with(|failures| {
+        failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(AuthFailure {
+                provider: provider_name.to_string(),
+                command: auth_command.map(str::to_string),
+                error: error.to_string(),
+            })
+    });
+    if collected.is_ok() {
+        return Ok(false);
+    }
+
     if !config.should_prompt_auth() {
         return Ok(false);
     }
 
-    let Some(auth_command) = provider_config.default_auth_command(resolved_auth_command) else {
+    let Some(auth_command) = auth_command else {
         return Ok(false);
     };
 
+    ask_and_run_auth(provider_name, auth_command, &error.to_string())
+}
+
+/// Shows an authentication failure, asks whether to run `auth_command`, and
+/// runs it if the user agrees. The terminal must be free for the prompt.
+pub fn ask_and_run_auth(provider_name: &str, auth_command: &str, error: &str) -> Result<bool> {
     // Show the error and prompt
     eprintln!(
         "Authentication failed for provider '{}': {}",
@@ -113,6 +166,31 @@ mod tests {
             cache_ttl: None,
             max_cache_ttl: None,
         }
+    }
+
+    #[tokio::test]
+    async fn collects_auth_failures_instead_of_prompting() {
+        let config = Config::new();
+        let provider_config = provider_with_auth_command();
+        let error = FnoxError::ProviderAuthFailed {
+            provider: "1Password".to_string(),
+            details: "session expired".to_string(),
+            hint: "sign in".to_string(),
+            url: "https://example.com".to_string(),
+        };
+        let (result, failures) = collect_auth_failures(async {
+            prompt_and_run_auth(&config, &provider_config, "op", Some("op signin"), &error)
+        })
+        .await;
+        assert!(!result.unwrap());
+        assert_eq!(
+            failures,
+            [AuthFailure {
+                provider: "op".to_string(),
+                command: Some("op signin".to_string()),
+                error: error.to_string(),
+            }]
+        );
     }
 
     // Integration-level: non-auth errors return Ok(false) from prompt_and_run_auth

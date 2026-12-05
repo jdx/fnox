@@ -1,15 +1,19 @@
 //! Application state and message handling
 
 use std::collections::HashSet;
+use std::io::IsTerminal;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indexmap::IndexMap;
 use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
+use fnox_core::auth_prompt::{AuthFailure, collect_auth_failures};
+
 use crate::config::{Config, SecretConfig};
 use crate::daemon::{Purpose, ResolveContext};
 use crate::error::Result;
+use crate::tui::auth;
 use crate::tui::delete::{DeletePlan, DeleteRequest, Deleted};
 use crate::tui::event::Event;
 use crate::tui::save::{SaveRequest, Saved, describe};
@@ -68,6 +72,11 @@ pub enum Message {
     },
     /// Error occurred (includes resolution_id to handle race conditions)
     Error { resolution_id: u64, message: String },
+    /// Providers failed to authenticate during a resolution
+    AuthFailed {
+        resolution_id: u64,
+        failures: Vec<AuthFailure>,
+    },
     /// A save started from the edit or set popup has finished
     SecretSaved(Box<std::result::Result<Saved, String>>),
     /// A confirmed delete has finished
@@ -174,6 +183,16 @@ pub struct App {
     /// Whether we're in search mode
     pub searching: bool,
 
+    /// Authentication failures waiting for the terminal to be handed over
+    pending_auth: Vec<AuthFailure>,
+
+    /// Auth commands already offered since the user last asked for a refresh,
+    /// so declining one, or one that doesn't help, isn't offered again
+    offered_auth: HashSet<String>,
+
+    /// Set when something may have printed over the screen
+    redraw_requested: bool,
+
     /// Whether to show secret values in the list (instead of ******)
     pub show_values: bool,
 
@@ -235,6 +254,9 @@ impl App {
             status_message: None,
             search_filter: String::new(),
             searching: false,
+            pending_auth: Vec::new(),
+            offered_auth: HashSet::new(),
+            redraw_requested: false,
             show_values: false,
             event_tx: None,
             providers_area: Rect::default(),
@@ -328,6 +350,8 @@ impl App {
         self.current_resolution_id = self.current_resolution_id.wrapping_add(1);
         let resolution_id = self.current_resolution_id;
 
+        self.pending_auth.clear();
+
         // Clear stale resolved values to prevent showing wrong data
         self.resolved_values.clear();
         self.initial_loading = true;
@@ -339,30 +363,98 @@ impl App {
         let secrets = self.secrets.clone();
 
         tokio::spawn(async move {
-            match crate::daemon::resolve_batch_with_context(
-                &daemon_context,
-                &config,
-                &profile_stack,
-                &secrets,
-                Purpose::Tui,
-                true,
-            )
-            .await
-            {
-                Ok(resolved) => {
-                    let _ = tx.send(Event::Message(Message::SecretsResolved {
-                        resolution_id,
-                        resolved,
-                    }));
-                }
-                Err(e) => {
-                    let _ = tx.send(Event::Message(Message::Error {
-                        resolution_id,
-                        message: e.to_string(),
-                    }));
-                }
+            // The TUI holds the terminal, so failures are prompted for later
+            let (result, failures) =
+                collect_auth_failures(crate::daemon::resolve_batch_with_context(
+                    &daemon_context,
+                    &config,
+                    &profile_stack,
+                    &secrets,
+                    Purpose::Tui,
+                    true,
+                ))
+                .await;
+            let message = match result {
+                Ok(resolved) => Message::SecretsResolved {
+                    resolution_id,
+                    resolved,
+                },
+                Err(e) => Message::Error {
+                    resolution_id,
+                    message: e.to_string(),
+                },
+            };
+            let _ = tx.send(Event::Message(message));
+            if !failures.is_empty() {
+                let _ = tx.send(Event::Message(Message::AuthFailed {
+                    resolution_id,
+                    failures,
+                }));
             }
         });
+    }
+
+    /// Offer to sign in for the failures that have a command not offered yet,
+    /// and show the rest
+    fn handle_auth_failures(&mut self, mut failures: Vec<AuthFailure>) {
+        // One per provider, in a stable order
+        failures.sort_by(|a, b| a.provider.cmp(&b.provider));
+        failures.dedup_by(|a, b| a.provider == b.provider);
+        self.redraw_requested = true;
+
+        let can_prompt = !self.daemon_context.non_interactive
+            && self.config.prompt_auth_enabled()
+            && std::io::stdin().is_terminal();
+        let (offer, show): (Vec<_>, Vec<_>) = failures.into_iter().partition(|failure| {
+            can_prompt
+                && failure
+                    .command
+                    .as_ref()
+                    .is_some_and(|command| !self.offered_auth.contains(command))
+        });
+        if offer.is_empty() {
+            self.show_auth_errors(show.iter().map(auth::describe).collect());
+        } else {
+            self.pending_auth = offer.into_iter().chain(show).collect();
+        }
+    }
+
+    fn show_auth_errors(&mut self, errors: Vec<String>) {
+        if !errors.is_empty() {
+            self.error_message = Some(errors.join("\n\n"));
+        }
+    }
+
+    /// The failures to prompt for, once no popup, search or write would be
+    /// interrupted
+    pub fn take_auth_request(&mut self) -> Option<Vec<AuthFailure>> {
+        if self.pending_auth.is_empty()
+            || self.popup != Popup::None
+            || self.searching
+            || self.pending_save.is_some()
+        {
+            return None;
+        }
+        // The prompt shows this failure itself
+        self.error_message = None;
+        Some(std::mem::take(&mut self.pending_auth))
+    }
+
+    /// Take in what came of prompting, resolving again if a sign-in worked
+    pub fn finish_auth(&mut self, outcome: auth::Outcome) {
+        self.redraw_requested = true;
+        self.offered_auth.extend(outcome.offered);
+        self.show_auth_errors(outcome.errors);
+        if outcome.signed_in
+            && let Some(tx) = self.event_tx.clone()
+        {
+            self.spawn_resolve_secrets(tx);
+        }
+    }
+
+    /// Whether the screen has to be drawn again from nothing
+    pub fn take_redraw_request(&mut self) -> bool {
+        std::mem::take(&mut self.redraw_requested)
     }
 
     /// How to resolve secrets now
@@ -401,6 +493,14 @@ impl App {
                 self.error_message = Some(message);
                 self.loading_secrets.clear();
                 self.initial_loading = false;
+            }
+            Message::AuthFailed {
+                resolution_id,
+                failures,
+            } => {
+                if resolution_id == self.current_resolution_id {
+                    self.handle_auth_failures(failures);
+                }
             }
             Message::SecretSaved(result) => self.finish_save(*result),
             Message::SecretDeleted(result) => self.finish_delete(*result),
@@ -1220,6 +1320,7 @@ impl App {
 
     /// Refresh secrets by re-resolving them
     fn refresh(&mut self) {
+        self.offered_auth.clear();
         if let Some(tx) = &self.event_tx {
             self.spawn_resolve_secrets(tx.clone());
         }

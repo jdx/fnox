@@ -32,6 +32,14 @@ Values are masked by default. Press `V` to show truncated previews, or `c` to co
 
 You can also click to select and scroll with the mouse.
 
+## Sign in when a session has expired
+
+If a provider fails to authenticate while secrets are resolving, the dashboard steps aside and asks the same question as [`fnox get`](/cli/get), such as ``Run `aws sso login --profile dev` to authenticate?``. If you agree and the command succeeds, the dashboard comes back and resolves again. If you decline, or the command fails, it comes back with the error. Press `r` to be asked again.
+
+If a popup or the search box is open, or a write is running, the question waits until it is done.
+
+The question is not asked with `--non-interactive`, [`prompt_auth = false`](/reference/configuration#prompt-auth) or `FNOX_PROMPT_AUTH=false`; the dashboard only shows the error. Saving a secret never asks.
+
 ## Edit and add secrets
 
 Press `e` to change the selected value, or `s` to add a secret: type the name, press `Tab`, type the value, and press `Enter`. Values are visible while you type them.
