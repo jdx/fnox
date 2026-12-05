@@ -409,23 +409,39 @@ impl App {
         if can_prompt && failures.iter().any(|failure| failure.command.is_some()) {
             self.pending_auth = failures;
         } else {
+            if self.only_reports(&failures) {
+                self.error_message = None;
+            }
             self.show_auth_errors(failures.iter().map(auth::describe).collect());
         }
     }
 
+    /// Whether the error on screen is one of `failures`, so that showing or
+    /// prompting for them loses nothing
+    fn only_reports(&self, failures: &[AuthFailure]) -> bool {
+        self.error_message
+            .as_ref()
+            .is_some_and(|message| failures.iter().any(|failure| &failure.error == message))
+    }
+
+    /// Add `errors` below any error still waiting to be read
     fn show_auth_errors(&mut self, errors: Vec<String>) {
-        if !errors.is_empty() {
-            self.error_message = Some(errors.join("\n\n"));
+        if errors.is_empty() {
+            return;
         }
+        let errors = self.error_message.take().into_iter().chain(errors);
+        self.error_message = Some(errors.collect::<Vec<_>>().join("\n\n"));
     }
 
     /// The failures to prompt for, once no popup, search or write would be
-    /// interrupted
+    /// interrupted and any other error, such as a failed save, has been
+    /// dismissed
     pub fn take_auth_request(&mut self) -> Option<Vec<AuthFailure>> {
         if self.pending_auth.is_empty()
             || self.popup != Popup::None
             || self.searching
             || self.pending_save.is_some()
+            || (self.error_message.is_some() && !self.only_reports(&self.pending_auth))
         {
             return None;
         }
@@ -1396,6 +1412,54 @@ mod tests {
         while app.initial_loading {
             finish_save(app, rx).await;
         }
+    }
+
+    fn expired() -> AuthFailure {
+        AuthFailure {
+            provider: "ps".to_string(),
+            command: Some("login".to_string()),
+            error: "expired".to_string(),
+        }
+    }
+
+    #[test]
+    fn auth_prompt_waits_for_another_error_to_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("fnox.toml");
+        std::fs::write(&config, "").unwrap();
+        let (mut app, _rx) = app(&config, "default");
+
+        app.pending_auth = vec![expired()];
+        app.error_message = Some("Failed to save".to_string());
+        assert!(app.take_auth_request().is_none());
+        assert_eq!(app.error_message.as_deref(), Some("Failed to save"));
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.take_auth_request(), Some(vec![expired()]));
+
+        // The resolution's own error is what the prompt shows
+        app.pending_auth = vec![expired()];
+        app.error_message = Some("expired".to_string());
+        assert!(app.take_auth_request().is_some());
+        assert_eq!(app.error_message, None);
+    }
+
+    #[test]
+    fn auth_errors_do_not_replace_another_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("fnox.toml");
+        std::fs::write(&config, "").unwrap();
+        let (mut app, _rx) = app(&config, "default");
+
+        app.error_message = Some("Failed to save".to_string());
+        app.handle_auth_failures(vec![expired()]);
+        assert_eq!(
+            app.error_message.as_deref(),
+            Some("Failed to save\n\nProvider 'ps': expired")
+        );
+
+        app.error_message = Some("expired".to_string());
+        app.handle_auth_failures(vec![expired()]);
+        assert_eq!(app.error_message.as_deref(), Some("Provider 'ps': expired"));
     }
 
     fn set_new(app: &mut App, key: &str, value: &str) {

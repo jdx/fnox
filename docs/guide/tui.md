@@ -34,11 +34,11 @@ You can also click to select and scroll with the mouse.
 
 ## Sign in when a session has expired
 
-If a provider fails to authenticate while secrets are resolving, the dashboard steps aside and asks the same question as [`fnox get`](/cli/get), such as ``Run `aws sso login --profile dev` to authenticate?``. If you agree and the command succeeds, the dashboard comes back and resolves again. If you decline, or the command fails, it comes back with the error. Press `r` to be asked again.
+If a provider that has an auth command fails to authenticate while secrets are resolving, the dashboard steps aside and asks the same question as [`fnox get`](/cli/get), such as ``Run `aws sso login --profile dev` to authenticate?``. If you agree and the command succeeds, the dashboard comes back and resolves again. If you decline, or the command fails, it comes back with the error. To be asked again, press a key to dismiss the error, then press `r`. Providers that need a touch or PIN are skipped, so they are never asked about.
 
-If a popup or the search box is open, or a write is running, the question waits until it is done.
+If a popup or the search box is open, a write is running, or another error such as a failed save is on screen, the question waits until you are done with it.
 
-The question is not asked with `--non-interactive`, [`prompt_auth = false`](/reference/configuration#prompt-auth) or `FNOX_PROMPT_AUTH=false`; the dashboard only shows the error. Saving a secret never asks.
+The question is not asked with `--non-interactive` or when auth prompting is off. `FNOX_PROMPT_AUTH` decides that when set, and otherwise [`prompt_auth`](/reference/configuration#prompt-auth) does. The dashboard then only shows the error. The exception is `--non-interactive` with the [daemon](/guide/daemon) enabled: the daemon resolves the secrets, and one that fails shows its `default` or `<not set>` without an error popup, unless its `if_missing` is `error`. Saving a secret never asks.
 
 ## Edit and add secrets
 
