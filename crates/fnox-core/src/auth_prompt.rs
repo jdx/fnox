@@ -38,6 +38,19 @@ pub async fn collect_auth_failures<F: std::future::Future>(
     (output, failures)
 }
 
+/// Whether the surrounding [`collect_auth_failures`] has noted a failure, so
+/// values resolved in it may be fallbacks that signing in would replace.
+pub fn auth_failure_collected() -> bool {
+    AUTH_FAILURES
+        .try_with(|failures| {
+            !failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+        })
+        .unwrap_or(false)
+}
+
 /// Prompts the user to run an auth command and executes it if they agree.
 ///
 /// Returns `Ok(true)` if the auth command was run successfully,
@@ -179,7 +192,11 @@ mod tests {
             url: "https://example.com".to_string(),
         };
         let (result, failures) = collect_auth_failures(async {
-            prompt_and_run_auth(&config, &provider_config, "op", Some("op signin"), &error)
+            assert!(!auth_failure_collected());
+            let result =
+                prompt_and_run_auth(&config, &provider_config, "op", Some("op signin"), &error);
+            assert!(auth_failure_collected());
+            result
         })
         .await;
         assert!(!result.unwrap());

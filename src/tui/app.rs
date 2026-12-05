@@ -405,17 +405,11 @@ impl App {
         let can_prompt = !self.daemon_context.non_interactive
             && self.config.prompt_auth_enabled()
             && std::io::stdin().is_terminal();
-        let (offer, show): (Vec<_>, Vec<_>) = failures.into_iter().partition(|failure| {
-            can_prompt
-                && failure
-                    .command
-                    .as_ref()
-                    .is_some_and(|command| !self.offered_auth.contains(command))
-        });
-        if offer.is_empty() {
-            self.show_auth_errors(show.iter().map(auth::describe).collect());
+        auth::withhold(&mut failures, &self.offered_auth);
+        if can_prompt && failures.iter().any(|failure| failure.command.is_some()) {
+            self.pending_auth = failures;
         } else {
-            self.pending_auth = offer.into_iter().chain(show).collect();
+            self.show_auth_errors(failures.iter().map(auth::describe).collect());
         }
     }
 

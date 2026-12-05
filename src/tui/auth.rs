@@ -23,6 +23,19 @@ pub fn describe(failure: &AuthFailure) -> String {
     format!("Provider '{}': {}", failure.provider, failure.error)
 }
 
+/// Drop the commands already offered, so their failures are only shown
+pub fn withhold(failures: &mut [AuthFailure], offered: &HashSet<String>) {
+    for failure in failures {
+        if failure
+            .command
+            .as_ref()
+            .is_some_and(|command| offered.contains(command))
+        {
+            failure.command = None;
+        }
+    }
+}
+
 /// Ask about each failure's auth command, once for providers that share one
 pub fn prompt(failures: Vec<AuthFailure>) -> Outcome {
     prompt_with(failures, |failure, command| {
@@ -87,6 +100,19 @@ mod tests {
         assert_eq!(asked, 1);
         assert!(outcome.signed_in);
         assert!(outcome.errors.is_empty());
+    }
+
+    #[test]
+    fn does_not_ask_again_alongside_a_new_failure() {
+        let mut failures = vec![failure("a", Some("declined")), failure("b", Some("new"))];
+        withhold(&mut failures, &HashSet::from(["declined".to_string()]));
+        let mut asked = Vec::new();
+        let outcome = prompt_with(failures, |_, command| {
+            asked.push(command.to_string());
+            Ok(true)
+        });
+        assert_eq!(asked, ["new"]);
+        assert_eq!(outcome.errors, ["Provider 'a': expired"]);
     }
 
     #[test]
