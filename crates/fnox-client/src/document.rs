@@ -439,6 +439,8 @@ mod tests {
                         exec: true,
                         shell: true,
                     },
+                    storage: None,
+                    provider: None,
                     source: Some(KeySource::new("/app/fnox.toml".into(), false)),
                 },
                 KeyInfo {
@@ -452,6 +454,8 @@ mod tests {
                         exec: true,
                         shell: false,
                     },
+                    storage: None,
+                    provider: None,
                     source: None,
                 },
                 KeyInfo {
@@ -465,6 +469,8 @@ mod tests {
                         exec: false,
                         shell: false,
                     },
+                    storage: None,
+                    provider: None,
                     source: None,
                 },
                 KeyInfo {
@@ -478,6 +484,8 @@ mod tests {
                         exec: true,
                         shell: false,
                     },
+                    storage: None,
+                    provider: None,
                     source: Some(KeySource::new(
                         "/home/me/.config/fnox/config.toml".into(),
                         true,

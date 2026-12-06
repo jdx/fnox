@@ -725,7 +725,7 @@ pub fn describe(
             },
         )
         .with_storage(
-            secret.map(|secret| {
+            secret.filter(|_| lease.is_none()).map(|secret| {
                 if secret.provider().is_some() {
                     KeyStorage::Provider
                 } else if secret.value().is_some() {
@@ -736,7 +736,9 @@ pub fn describe(
                     KeyStorage::Env
                 }
             }),
-            secret.and_then(|secret| secret.provider().map(String::from)),
+            secret
+                .filter(|_| lease.is_none())
+                .and_then(|secret| secret.provider().map(String::from)),
         )
         .with_source(files.key_source(
             key,
@@ -1455,6 +1457,11 @@ FROM_ENV = { if_missing = "ignore" }
         );
         let json = serde_json::to_string(&infos).unwrap();
         assert!(!json.contains("secret-ref"));
+
+        let (secrets, leases) = fixture(BASE);
+        let infos = describe(&secrets, &leases, &DefinitionFiles::default(), None);
+        let lease = infos.iter().find(|i| i.kind == KeyKind::Lease).unwrap();
+        assert_eq!((lease.storage, lease.provider.as_deref()), (None, None));
     }
 
     #[test]
