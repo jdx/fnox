@@ -92,6 +92,24 @@ repositories = ["api", "frontend"]
 contents = "read"
 ```
 
+## Granted permissions
+
+GitHub does not fail when a lease asks for less than the installation grants; it mints a narrower token. To see what a token can actually do, read the `metadata` that fnox keeps from GitHub's response. `fnox lease create --format json` prints it next to the token, and `fnox lease list --json` prints it for every recorded lease without the token:
+
+```sh
+fnox lease list --json | jq '.[] | select(.backend == "github") | .metadata'
+```
+
+```json
+{
+  "permissions": { "contents": "read", "metadata": "read" },
+  "repository_selection": "selected",
+  "repositories": ["api", "frontend"]
+}
+```
+
+`permissions` is what GitHub granted, not what the lease asked for. `repositories` lists the names the token is limited to and is present only when GitHub returns them. The metadata is not exported to commands; `fnox exec` and `--format env` still set only the token variable.
+
 ## Revocation
 
 `fnox lease revoke <lease-id>` deletes the token on GitHub immediately. GitHub authenticates that call with the token itself, so fnox can only revoke tokens whose credentials it cached in the lease ledger. `fnox lease cleanup` handles expired tokens, which need no remote call.

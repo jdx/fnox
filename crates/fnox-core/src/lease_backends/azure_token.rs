@@ -155,6 +155,7 @@ impl LeaseBackend for AzureTokenBackend {
             credentials,
             expires_at,
             lease_id,
+            metadata: Default::default(),
         })
     }
 

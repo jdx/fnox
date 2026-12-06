@@ -5,6 +5,8 @@
 # These tests verify the GitHub App installation token lease backend.
 # They use a mock HTTP server to avoid requiring real GitHub credentials.
 
+bats_require_minimum_version 1.5.0
+
 export BATS_NO_PARALLELIZE_WITHIN_FILE=true
 
 setup() {
@@ -41,7 +43,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.dumps({
             "token": "$token",
             "expires_at": "$expires_at",
-            "permissions": {"contents": "read"}
+            "permissions": {"contents": "read", "metadata": "read"},
+            "repository_selection": "selected",
+            "repositories": [{"id": 1, "name": "my-repo", "full_name": "acme/my-repo"}]
         })
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -293,4 +297,39 @@ EOF
 	run fnox lease revoke "$lease_id"
 	assert_success
 	assert_output --partial "revoked"
+}
+
+@test "github-app: lease create and list report the granted permissions" {
+	generate_test_key
+	start_mock_github_api
+
+	cat >"$FNOX_CONFIG_FILE" <<EOF
+[leases.github]
+type = "github-app"
+app_id = "12345"
+installation_id = "67890"
+private_key_file = "$TEST_TEMP_DIR/test-app.pem"
+api_base = "http://127.0.0.1:$MOCK_PORT"
+repositories = ["my-repo"]
+
+[leases.github.permissions]
+contents = "read"
+EOF
+
+	run --separate-stderr fnox lease create github --format json
+	assert_success
+	run jq -c '.metadata' <<<"$output"
+	assert_success
+	assert_output '{"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":["my-repo"]}'
+
+	run --separate-stderr fnox lease list --json
+	assert_success
+	run jq -c '.[0].metadata.permissions' <<<"$output"
+	assert_success
+	assert_output '{"contents":"read","metadata":"read"}'
+
+	# The metadata never becomes part of the credential environment
+	run --separate-stderr fnox lease create github --format env
+	assert_success
+	assert_output --regexp '^export GITHUB_TOKEN=[^[:space:]]+$'
 }

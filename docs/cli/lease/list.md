@@ -16,7 +16,7 @@ Prints the ID, backend, label, expiry, and status (`active`, `expired`, or `revo
 
 - **`--active`** — Show only leases that have not expired or been revoked
 - **`--expired`** — Show only expired leases
-- **`--json`** — Print leases as a JSON array with full IDs, labels, and timestamps; cached credentials are never included
+- **`--json`** — Print leases as a JSON array with full IDs, labels, timestamps, and any non-secret `metadata` the backend reported; cached credentials are never included
 - **`-h --help`** — Print help
 
 ## Examples

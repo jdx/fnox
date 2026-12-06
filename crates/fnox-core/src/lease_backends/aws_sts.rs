@@ -188,6 +188,7 @@ impl LeaseBackend for AwsStsBackend {
             credentials: creds,
             expires_at,
             lease_id,
+            metadata: Default::default(),
         })
     }
 

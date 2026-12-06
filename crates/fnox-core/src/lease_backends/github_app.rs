@@ -132,6 +132,34 @@ impl GitHubAppBackend {
     }
 }
 
+/// The non-secret parts of an installation token response: the permissions
+/// GitHub granted, which can be narrower than the installation's when the lease
+/// requests fewer, the repository selection, and the names of the repositories
+/// the token is limited to.
+fn token_metadata(resp: &serde_json::Value) -> IndexMap<String, serde_json::Value> {
+    let mut metadata = IndexMap::new();
+    if let Some(permissions) = resp["permissions"].as_object() {
+        let permissions: serde_json::Map<String, serde_json::Value> = permissions
+            .iter()
+            .filter(|(_, level)| level.is_string())
+            .map(|(name, level)| (name.clone(), level.clone()))
+            .collect();
+        metadata.insert("permissions".to_string(), permissions.into());
+    }
+    if let Some(selection) = resp["repository_selection"].as_str() {
+        metadata.insert("repository_selection".to_string(), selection.into());
+    }
+    if let Some(repositories) = resp["repositories"].as_array() {
+        let names: Vec<serde_json::Value> = repositories
+            .iter()
+            .filter_map(|repo| repo["name"].as_str())
+            .map(Into::into)
+            .collect();
+        metadata.insert("repositories".to_string(), names.into());
+    }
+    metadata
+}
+
 #[async_trait]
 impl LeaseBackend for GitHubAppBackend {
     async fn create_lease(&self, _duration: Duration, _label: &str) -> Result<Lease> {
@@ -256,6 +284,7 @@ impl LeaseBackend for GitHubAppBackend {
             credentials,
             expires_at,
             lease_id,
+            metadata: token_metadata(&resp),
         })
     }
 
@@ -311,5 +340,40 @@ impl LeaseBackend for GitHubAppBackend {
 
     fn max_lease_duration(&self) -> Duration {
         Duration::from_secs(MAX_DURATION_SECS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_metadata_keeps_granted_permissions_and_repositories() {
+        let resp = serde_json::json!({
+            "token": "ghs_secret",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "permissions": {"contents": "read", "pull_requests": "write"},
+            "repository_selection": "selected",
+            "repositories": [
+                {"id": 1, "name": "fnox", "full_name": "jdx/fnox"},
+                {"id": 2, "name": "mise", "full_name": "jdx/mise"}
+            ]
+        });
+        let metadata = token_metadata(&resp);
+        assert_eq!(
+            serde_json::to_value(&metadata).unwrap(),
+            serde_json::json!({
+                "permissions": {"contents": "read", "pull_requests": "write"},
+                "repository_selection": "selected",
+                "repositories": ["fnox", "mise"]
+            })
+        );
+        assert!(!serde_json::to_string(&metadata).unwrap().contains("ghs_"));
+    }
+
+    #[test]
+    fn token_metadata_is_empty_without_those_fields() {
+        let resp = serde_json::json!({"token": "ghs_secret", "expires_at": null});
+        assert!(token_metadata(&resp).is_empty());
     }
 }

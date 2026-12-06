@@ -442,6 +442,7 @@ impl LeaseBackend for CloudflareBackend {
             credentials,
             expires_at: Some(expires_on),
             lease_id,
+            metadata: Default::default(),
         })
     }
 
