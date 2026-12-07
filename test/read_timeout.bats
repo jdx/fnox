@@ -60,10 +60,14 @@ EOF
 }
 
 teardown() {
-	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+	# Hung reads first: a daemon serving one cannot stop until it ends.
 	if [ -f "$OP_STUB_PIDS" ]; then
 		xargs kill <"$OP_STUB_PIDS" >/dev/null 2>&1 || true
 	fi
+	if [ -n "${BUSY_PID:-}" ]; then
+		kill "$BUSY_PID" >/dev/null 2>&1 || true
+	fi
+	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
 	_common_teardown
 }
 
@@ -165,6 +169,41 @@ EOF
 	assert_success
 	assert_output --partial "did not answer within 1s"
 	assert_output --partial "FAST=fast-value SLOW=unset"
+}
+
+@test "a daemon that does not answer in time is bypassed with per-secret handling" {
+	cat >fnox.toml <<'EOF'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.op]
+type = "1password"
+vault = "test"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+FAST = { provider = "plain", value = "fast-value" }
+SLOW = { provider = "op", value = "hang", if_missing = "warn" }
+EOF
+	# A read with no timeout keeps the daemon busy
+	"$FNOX_BIN" --non-interactive get SLOW >/dev/null 2>&1 &
+	BUSY_PID=$!
+	for _ in $(seq 50); do
+		[ -s "$OP_STUB_PIDS" ] && break
+		sleep 0.2
+	done
+	[ -s "$OP_STUB_PIDS" ]
+
+	start=$SECONDS
+	run "$FNOX_BIN" --non-interactive exec --timeout 1s -- sh -c 'echo "FAST=$FAST SLOW=${SLOW-unset}"'
+	assert_success
+	assert_output --partial "the fnox daemon did not answer within 1s; resolving without it"
+	assert_output --partial "FAST=fast-value SLOW=unset"
+	[ $((SECONDS - start)) -lt 15 ]
 }
 
 @test "the daemon does not cache a default used because a read timed out" {

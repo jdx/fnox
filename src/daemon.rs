@@ -293,6 +293,68 @@ pub async fn resolve_batch(
     .await
 }
 
+/// Resolve in this process, without the daemon.
+async fn resolve_batch_here(
+    ctx: &ResolveContext,
+    config: &Config,
+    profile: &[String],
+    secrets: &IndexMap<String, SecretConfig>,
+    purpose: Purpose,
+    include_all_modes: bool,
+) -> Result<IndexMap<String, Option<String>>> {
+    let secrets = if include_all_modes {
+        secrets.clone()
+    } else {
+        secrets
+            .iter()
+            .filter(|(_, secret)| secret.env_mode().in_shell())
+            .map(|(key, secret)| (key.clone(), secret.clone()))
+            .collect()
+    };
+    let resolved = resolve_secrets_batch(config, profile, &secrets).await?;
+    audit_reads(
+        config,
+        profile,
+        purpose.as_str(),
+        &ctx.config,
+        &secrets,
+        &resolved,
+        &HashSet::new(),
+    );
+    Ok(resolved)
+}
+
+/// Resolve one secret in this process, without the daemon.
+async fn resolve_one_here(
+    ctx: &ResolveContext,
+    config: &Config,
+    profile: &[String],
+    key: &str,
+    secret_config: &SecretConfig,
+    purpose: Purpose,
+) -> Result<Option<String>> {
+    let value = crate::secret_resolver::resolve_secret(config, profile, key, secret_config).await?;
+    audit_one(
+        config,
+        profile,
+        purpose,
+        &ctx.config,
+        key,
+        secret_config,
+        false,
+    );
+    Ok(value)
+}
+
+/// The daemon did not answer by the `--timeout` deadline (an older daemon
+/// ignores it, or another request held it up). The caller resolves here
+/// instead with no time left: each secret then gets the timeout's usual
+/// handling (`if_missing`, `default`), and only values that need no waiting,
+/// such as plain or age-encrypted ones, still resolve.
+fn warn_daemon_timed_out(error: &FnoxError) {
+    tracing::warn!("{error}; resolving without it");
+}
+
 pub async fn resolve_batch_with_context(
     ctx: &ResolveContext,
     config: &Config,
@@ -302,26 +364,7 @@ pub async fn resolve_batch_with_context(
     include_all_modes: bool,
 ) -> Result<IndexMap<String, Option<String>>> {
     if !should_use_daemon(ctx, config) {
-        let secrets = if include_all_modes {
-            secrets.clone()
-        } else {
-            secrets
-                .iter()
-                .filter(|(_, secret)| secret.env_mode().in_shell())
-                .map(|(key, secret)| (key.clone(), secret.clone()))
-                .collect()
-        };
-        let resolved = resolve_secrets_batch(config, profile, &secrets).await?;
-        audit_reads(
-            config,
-            profile,
-            purpose.as_str(),
-            &ctx.config,
-            &secrets,
-            &resolved,
-            &HashSet::new(),
-        );
-        return Ok(resolved);
+        return resolve_batch_here(ctx, config, profile, secrets, purpose, include_all_modes).await;
     }
 
     let keys = secrets.keys().cloned().collect();
@@ -345,12 +388,20 @@ pub async fn resolve_batch_with_context(
     // happens in non-interactive mode. Waiting a little longer lets it answer
     // with per-secret results; past that, stop waiting on it (an older daemon
     // ignores the deadline, and another request may hold it up).
-    let response = fnox_core::read_timeout::bounded_with_grace(
+    let response = match fnox_core::read_timeout::bounded_with_grace(
         DAEMON_TIMEOUT_GRACE,
         || "the fnox daemon".to_string(),
         call_or_start(ctx, config, Request::ResolveBatch(batch_request.clone())),
     )
-    .await?;
+    .await
+    {
+        Err(error @ FnoxError::TimedOut { .. }) => {
+            warn_daemon_timed_out(&error);
+            return resolve_batch_here(ctx, config, profile, secrets, purpose, include_all_modes)
+                .await;
+        }
+        response => response?,
+    };
     match response {
         Response::Resolved { values, warnings } => {
             relay_warnings(warnings);
@@ -491,18 +542,7 @@ pub async fn resolve_one_with_context(
     purpose: Purpose,
 ) -> Result<Option<String>> {
     if !should_use_daemon(ctx, config) {
-        let value =
-            crate::secret_resolver::resolve_secret(config, profile, key, secret_config).await?;
-        audit_one(
-            config,
-            profile,
-            purpose,
-            &ctx.config,
-            key,
-            secret_config,
-            false,
-        );
-        return Ok(value);
+        return resolve_one_here(ctx, config, profile, key, secret_config, purpose).await;
     }
 
     let one_request = ResolveOneRequest {
@@ -524,12 +564,19 @@ pub async fn resolve_one_with_context(
     // happens in non-interactive mode. Waiting a little longer lets it answer
     // with per-secret results; past that, stop waiting on it (an older daemon
     // ignores the deadline, and another request may hold it up).
-    let response = fnox_core::read_timeout::bounded_with_grace(
+    let response = match fnox_core::read_timeout::bounded_with_grace(
         DAEMON_TIMEOUT_GRACE,
         || "the fnox daemon".to_string(),
         call_or_start(ctx, config, Request::ResolveOne(one_request.clone())),
     )
-    .await?;
+    .await
+    {
+        Err(error @ FnoxError::TimedOut { .. }) => {
+            warn_daemon_timed_out(&error);
+            return resolve_one_here(ctx, config, profile, key, secret_config, purpose).await;
+        }
+        response => response?,
+    };
     match response {
         Response::Resolved {
             mut values,
