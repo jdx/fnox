@@ -29,6 +29,12 @@ A provider error, such as a missing item or a failed login, makes `get` fail wha
   Looks PATH up in the files of the active profiles (see `fnox files`).
 
 - **`--refresh`** — Re-fetch the value from its provider instead of the daemon cache, and cache it
+- **`--timeout <DURATION>`** — Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+  One deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error, so `get` exits non-zero unless the secret has a `default`. Useful when a shell startup hook must not hang on a provider waiting for an approval or sign-in. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+
+  **Environment Variable:** `FNOX_TIMEOUT`
+
 - **`-h --help`** — Print help
 
 ## Examples

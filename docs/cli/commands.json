@@ -1146,6 +1146,25 @@
             "global": false
           },
           {
+            "name": "timeout",
+            "usage": "--timeout <DURATION>",
+            "help": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "help_long": "Stop waiting on providers after DURATION, such as `5s` or `1m`\n\nOne deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error: the secret's `if_missing` decides whether `exec` fails, or warns and runs the command without it. Only resolving secrets is timed, not the command. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.",
+            "help_first_line": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "short": [],
+            "long": ["timeout"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DURATION",
+              "usage": "<DURATION>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            },
+            "env": "FNOX_TIMEOUT"
+          },
+          {
             "name": "help",
             "usage": "-h --help",
             "help": "Print help",
@@ -1321,6 +1340,25 @@
             "long": ["header"],
             "hide": false,
             "global": false
+          },
+          {
+            "name": "timeout",
+            "usage": "--timeout <DURATION>",
+            "help": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "help_long": "Stop waiting on providers after DURATION, such as `5s` or `1m`\n\nOne deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error: the secret's `if_missing` decides whether `export` fails, warns, or leaves it out. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.",
+            "help_first_line": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "short": [],
+            "long": ["timeout"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DURATION",
+              "usage": "<DURATION>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            },
+            "env": "FNOX_TIMEOUT"
           },
           {
             "name": "help",
@@ -1703,6 +1741,25 @@
             "long": ["refresh"],
             "hide": false,
             "global": false
+          },
+          {
+            "name": "timeout",
+            "usage": "--timeout <DURATION>",
+            "help": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "help_long": "Stop waiting on providers after DURATION, such as `5s` or `1m`\n\nOne deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error, so `get` exits non-zero unless the secret has a `default`. Useful when a shell startup hook must not hang on a provider waiting for an approval or sign-in. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.",
+            "help_first_line": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "short": [],
+            "long": ["timeout"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DURATION",
+              "usage": "<DURATION>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            },
+            "env": "FNOX_TIMEOUT"
           },
           {
             "name": "help",

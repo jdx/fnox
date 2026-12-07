@@ -201,7 +201,21 @@ async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
 
     tracing::debug!("Using config file: {}", cli.config.display());
 
-    cli.command.run(&cli).await.map_err(miette::Report::new)
+    let result = cli.command.run(&cli).await.map_err(miette::Report::new);
+    if fnox::read_timeout::fired() {
+        // A read abandoned at the `--timeout` deadline may be blocking a
+        // thread, such as a Keychain read waiting on a system dialog, and the
+        // runtime would wait for it on shutdown. Exit now instead, as `main`
+        // would on returning this result.
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        if let Err(error) = &result {
+            eprintln!("Error: {error:?}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+    result
 }
 
 #[cfg(unix)]

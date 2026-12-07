@@ -97,6 +97,11 @@ pub struct ResolveBatchRequest {
     #[serde(rename = "include_env_false")]
     pub include_all_modes: bool,
     pub env: Vec<(String, String)>,
+    /// Milliseconds left on the caller's `--timeout`. The daemon fails provider
+    /// reads still running then, as the caller would. Absent from callers
+    /// without a timeout and ignored by older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// One cached secret as `Status` reports it. Never carries the value.
@@ -127,6 +132,11 @@ pub struct ResolveOneRequest {
     pub purpose: String,
     pub key: String,
     pub env: Vec<(String, String)>,
+    /// Milliseconds left on the caller's `--timeout`. The daemon fails provider
+    /// reads still running then, as the caller would. Absent from callers
+    /// without a timeout and ignored by older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -252,6 +262,7 @@ impl fmt::Debug for ResolveBatchRequest {
             .field("purpose", &self.purpose)
             .field("keys", &self.keys)
             .field("include_all_modes", &self.include_all_modes)
+            .field("timeout_ms", &self.timeout_ms)
             .field("env", &Vars(&self.env))
             .finish()
     }
@@ -269,6 +280,7 @@ impl fmt::Debug for ResolveOneRequest {
             .field("non_interactive", &self.non_interactive)
             .field("purpose", &self.purpose)
             .field("key", &self.key)
+            .field("timeout_ms", &self.timeout_ms)
             .field("env", &Vars(&self.env))
             .finish()
     }
@@ -545,6 +557,7 @@ mod tests {
             purpose: "get".to_string(),
             keys: vec!["API_KEY".to_string()],
             include_all_modes: true,
+            timeout_ms: None,
             env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
         }
     }
@@ -605,6 +618,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(keyed, r#"{"type":"clear_keys","keys":["API_KEY"]}"#);
+    }
+
+    #[test]
+    fn timeout_round_trips_and_is_optional() {
+        round_trip(
+            r#"{"type":"resolve_batch","cwd":"/p","config":"fnox.toml","profile":["default"],"age_key_file":null,"if_missing":null,"no_defaults":false,"non_interactive":true,"purpose":"get","keys":["API_KEY"],"include_env_false":true,"env":[],"timeout_ms":1500}"#,
+        );
+        round_trip(
+            r#"{"type":"resolve_one","cwd":"/p","config":"fnox.toml","profile":["default"],"age_key_file":null,"if_missing":null,"no_defaults":false,"non_interactive":true,"purpose":"get","key":"K","env":[],"timeout_ms":0}"#,
+        );
     }
 
     #[test]
@@ -732,6 +755,7 @@ mod tests {
                     non_interactive: true,
                     purpose: "get".to_string(),
                     key: "K".to_string(),
+                    timeout_ms: None,
                     env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
                 })
             ),

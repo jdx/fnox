@@ -28,6 +28,7 @@ pub mod plugins;
 pub mod provider_layers;
 pub mod providers;
 pub mod push_targets;
+pub mod read_timeout;
 pub mod secret_file;
 pub mod secret_resolver;
 pub mod settings;

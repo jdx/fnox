@@ -407,6 +407,16 @@ pub enum FnoxError {
         url: String,
     },
 
+    #[error("{what} did not answer within {timeout}")]
+    #[diagnostic(
+        code(fnox::provider::timed_out),
+        help(
+            "fnox stopped waiting after --timeout / FNOX_TIMEOUT. The provider may be waiting \
+            for an approval or sign-in; complete it and try again, or raise the timeout."
+        )
+    )]
+    TimedOut { what: String, timeout: String },
+
     #[error("Circular dependency detected in provider configuration for '{provider}'")]
     #[diagnostic(
         code(fnox::provider::config_cycle),
@@ -913,6 +923,10 @@ impl FnoxError {
                 details: details.clone(),
                 hint: hint.clone(),
                 url: url.clone(),
+            },
+            FnoxError::TimedOut { what, timeout } => FnoxError::TimedOut {
+                what: what.clone(),
+                timeout: timeout.clone(),
             },
             FnoxError::Plugin {
                 plugin,

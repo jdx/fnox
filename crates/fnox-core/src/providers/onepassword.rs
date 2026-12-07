@@ -267,6 +267,9 @@ impl OnePasswordProvider {
         tracing::debug!("Executing op command with args: {:?}", args);
 
         let mut cmd = Command::new("op");
+        // A read abandoned at the `--timeout` deadline must not leave `op`
+        // waiting for an approval nobody will give.
+        cmd.kill_on_drop(true);
         if let Some(token) = self.get_token() {
             tracing::debug!(
                 "Setting OP_SERVICE_ACCOUNT_TOKEN (token length: {})",
@@ -323,6 +326,9 @@ impl OnePasswordProvider {
         tracing::debug!("Executing op inject");
 
         let mut cmd = Command::new("op");
+        // A read abandoned at the `--timeout` deadline must not leave `op`
+        // waiting for an approval nobody will give.
+        cmd.kill_on_drop(true);
         if let Some(token) = self.get_token() {
             tracing::debug!(
                 "Setting OP_SERVICE_ACCOUNT_TOKEN (token length: {})",

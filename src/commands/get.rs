@@ -54,6 +54,16 @@ pub struct GetCommand {
     /// cache it
     #[usage(long)]
     pub refresh: bool,
+
+    /// Stop waiting on providers after DURATION, such as `5s` or `1m`
+    ///
+    /// One deadline for the whole command, not for each read. A provider read
+    /// still running when it passes fails like any other provider error, so
+    /// `get` exits non-zero unless the secret has a `default`. Useful when a shell
+    /// startup hook must not hang on a provider waiting for an approval or
+    /// sign-in. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+    #[usage(long, env = "FNOX_TIMEOUT", value_name = "DURATION")]
+    pub timeout: Option<String>,
 }
 
 impl GetCommand {
@@ -63,6 +73,7 @@ impl GetCommand {
     }
 
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+        crate::commands::start_read_timeout(self.timeout.as_deref())?;
         if let Some(path) = &self.file {
             if self.base64_decode || self.refresh {
                 return Err(FnoxError::Config(
@@ -244,7 +255,8 @@ impl GetCommand {
                         | FnoxError::ProviderAuthFailed { .. }
                         | FnoxError::ProviderSecretNotFound { .. }
                         | FnoxError::ProviderCliFailed { .. }
-                        | FnoxError::ProviderApiError { .. })
+                        | FnoxError::ProviderApiError { .. }
+                        | FnoxError::TimedOut { .. })
                 );
                 if resolved.is_err() || !provider_unavailable {
                     resolved = retried;

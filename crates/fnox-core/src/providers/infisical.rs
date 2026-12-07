@@ -2,8 +2,9 @@ use crate::env;
 use crate::error::{FnoxError, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 
 const PROVIDER_NAME: &str = "Infisical";
 const PROVIDER_URL: &str = "https://fnox.jdx.dev/providers/infisical";
@@ -28,7 +29,7 @@ impl InfisicalProvider {
     }
 
     /// Get authentication token - either from environment or by logging in with client credentials
-    fn get_auth_token(&self) -> Result<String> {
+    async fn get_auth_token(&self) -> Result<String> {
         // Check if we already have a token
         if let Some(token) = infisical_token() {
             tracing::debug!("Using INFISICAL_TOKEN from environment");
@@ -54,7 +55,7 @@ impl InfisicalProvider {
 
         // Acquire lock for the entire check-and-login operation to prevent race condition
         // where multiple threads might all see no cached token and perform expensive login operations
-        let mut cached_token = CACHED_LOGIN_TOKEN.lock().unwrap();
+        let mut cached_token = CACHED_LOGIN_TOKEN.lock().await;
 
         // Check if another thread cached a token while we were waiting for the lock
         if let Some(token) = cached_token.as_ref() {
@@ -64,8 +65,10 @@ impl InfisicalProvider {
 
         tracing::debug!("Logging in with Universal Auth credentials");
 
-        // Login with client credentials to get a token
-        let mut cmd = std::process::Command::new("infisical");
+        // Login with client credentials to get a token. Awaited, so `--timeout`
+        // can stop a login that hangs.
+        let mut cmd = Command::new("infisical");
+        cmd.kill_on_drop(true);
         cmd.args([
             "login",
             "--method",
@@ -93,7 +96,7 @@ impl InfisicalProvider {
 
         cmd.stdin(std::process::Stdio::null());
 
-        let output = cmd.output().map_err(|e| {
+        let output = cmd.output().await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 FnoxError::ProviderCliNotFound {
                     provider: PROVIDER_NAME.to_string(),
@@ -148,9 +151,11 @@ impl InfisicalProvider {
     ) -> Result<String> {
         tracing::debug!("Executing infisical command with args: {:?}", args);
 
-        let token = self.get_auth_token()?;
+        let token = self.get_auth_token().await?;
 
         let mut cmd = Command::new("infisical");
+        // A read abandoned at the `--timeout` deadline must not leave it running
+        cmd.kill_on_drop(true);
         cmd.args(args);
 
         // Add authentication token
@@ -418,7 +423,7 @@ impl crate::providers::Provider for InfisicalProvider {
         tracing::debug!("Testing connection to Infisical");
 
         // Try to authenticate and get a token
-        let _token = self.get_auth_token()?;
+        let _token = self.get_auth_token().await?;
 
         tracing::debug!("Infisical connection test successful");
 

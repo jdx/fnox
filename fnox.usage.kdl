@@ -420,6 +420,14 @@ Replace the fnox process with the command (Unix only)
 The command keeps fnox's process ID and receives signals directly. Not allowed when the command would receive an `as_file` secret or the profile configures lease backends, because fnox must clean those up after the command exits.
 """#
     }
+    flag --timeout help="Stop waiting on providers after DURATION, such as `5s` or `1m`" env=FNOX_TIMEOUT {
+        long_help #"""
+Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+One deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error: the secret's `if_missing` decides whether `exec` fails, or warns and runs the command without it. Only resolving secrets is timed, not the command. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+"""#
+        arg <DURATION>
+    }
     flag "-h --help" help="Print help" action=help builtin=#true
     arg "[COMMAND]..." help="Command to run, with its arguments" double_dash=automatic
     complete command type=command_args
@@ -468,6 +476,14 @@ Has no effect on output to stdout, which still contains the values.
     }
     flag --all help="Include secrets with `env = false` or `env = \"exec\"`"
     flag --header help="Start env and shell output with comments naming the profile, time, and count"
+    flag --timeout help="Stop waiting on providers after DURATION, such as `5s` or `1m`" env=FNOX_TIMEOUT {
+        long_help #"""
+Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+One deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error: the secret's `if_missing` decides whether `export` fails, warns, or leaves it out. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+"""#
+        arg <DURATION>
+    }
     flag "-h --help" help="Print help" action=help builtin=#true
     arg "[KEY]..." help="Secrets to export; all eligible secrets when omitted"
     example "fnox export" header="Print dotenv lines"
@@ -578,6 +594,14 @@ Looks PATH up in the files of the active profiles (see `fnox files`).
         arg <FILE>
     }
     flag --refresh help="Re-fetch the value from its provider instead of the daemon cache, and cache it"
+    flag --timeout help="Stop waiting on providers after DURATION, such as `5s` or `1m`" env=FNOX_TIMEOUT {
+        long_help #"""
+Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+One deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error, so `get` exits non-zero unless the secret has a `default`. Useful when a shell startup hook must not hang on a provider waiting for an approval or sign-in. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+"""#
+        arg <DURATION>
+    }
     flag "-h --help" help="Print help" action=help builtin=#true
     arg "[KEY]" help="Secret to print"
     complete file type=path
