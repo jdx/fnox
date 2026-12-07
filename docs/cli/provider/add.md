@@ -26,7 +26,7 @@ The `aws` and `gcp` choices create `aws-sm` and `gcp-sm` providers. With an expl
 
 - **`-g --global`** — Write to the global config file (`~/.config/fnox/config.toml`)
 - **`--plugin <PLUGIN>`** — Lua plugin name or path (type `lua` only; default: the provider name)
-- **`--vault <VAULT>`** — Default Proton Pass vault (type `proton-pass` only)
+- **`--vault <VAULT>`** — Vault to read secrets from (types `1password` and `proton-pass` only)
 - **`-h --help`** — Print help
 
 ## Examples
@@ -35,6 +35,12 @@ The `aws` and `gcp` choices create `aws-sm` and `gcp-sm` providers. With an expl
 
 ```sh
 fnox provider add op 1password
+```
+
+**Add a 1Password provider that reads from the Engineering vault**
+
+```sh
+fnox provider add op 1password --vault Engineering
 ```
 
 **Add an age provider to the global config**

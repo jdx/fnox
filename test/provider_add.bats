@@ -80,6 +80,30 @@ vault|vault|vault"
 	assert_output --partial 'vault = "MyVault"'
 }
 
+@test "fnox provider add sets the 1Password vault with --vault" {
+	run "$FNOX_BIN" init --skip-wizard
+	assert_success
+
+	run "$FNOX_BIN" provider add op 1password --vault "Engineering"
+	assert_success
+
+	run cat "$FNOX_CONFIG_FILE"
+	assert_success
+	assert_output --partial "[providers.op]"
+	assert_output --partial 'type = "1password"'
+	assert_output --partial 'vault = "Engineering"'
+	refute_output --partial 'vault = "default"'
+}
+
+@test "fnox provider add rejects --vault for types without a vault" {
+	run "$FNOX_BIN" init --skip-wizard
+	assert_success
+
+	run "$FNOX_BIN" provider add myage age --vault "MyVault"
+	assert_failure
+	assert_output --partial "--vault is only supported for provider types"
+}
+
 @test "fnox provider add writes to top-level without --profile" {
 	# Clear any inherited FNOX_PROFILE so provider add targets the top-level
 	unset FNOX_PROFILE
