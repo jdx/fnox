@@ -454,7 +454,17 @@ impl LeaseCreateCommand {
                     "lease_id".to_string(),
                     serde_json::Value::String(result.lease_id),
                 );
-                if !result.metadata.is_empty() {
+                // A credential variable may itself be named `metadata`
+                // (`env_var = "metadata"`); the credential wins, and the
+                // metadata stays readable through `fnox lease list --json`.
+                if result.credentials.contains_key("metadata") {
+                    if !result.metadata.is_empty() {
+                        tracing::warn!(
+                            "Lease '{backend_name}' has a credential named 'metadata', so its \
+                             metadata is left out of this output; run `fnox lease list --json` to see it"
+                        );
+                    }
+                } else if !result.metadata.is_empty() {
                     output.insert(
                         "metadata".to_string(),
                         serde_json::to_value(&result.metadata)

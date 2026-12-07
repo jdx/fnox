@@ -333,3 +333,30 @@ EOF
 	assert_success
 	assert_output --regexp '^export GITHUB_TOKEN=[^[:space:]]+$'
 }
+
+@test "github-app: a token variable named metadata keeps the token in create JSON" {
+	generate_test_key
+	start_mock_github_api
+
+	cat >"$FNOX_CONFIG_FILE" <<EOF
+[leases.github]
+type = "github-app"
+app_id = "12345"
+installation_id = "67890"
+private_key_file = "$TEST_TEMP_DIR/test-app.pem"
+env_var = "metadata"
+api_base = "http://127.0.0.1:$MOCK_PORT"
+EOF
+
+	run --separate-stderr fnox lease create github --format json
+	assert_success
+	run jq -r '.metadata' <<<"$output"
+	assert_success
+	assert_output "ghs_mock_installation_token_abc123"
+
+	run --separate-stderr fnox lease list --json
+	assert_success
+	run jq -c '.[0].metadata.permissions' <<<"$output"
+	assert_success
+	assert_output '{"contents":"read","metadata":"read"}'
+}
