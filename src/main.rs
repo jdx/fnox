@@ -138,22 +138,8 @@ mod touch_id_helper_tests {
     }
 }
 
-fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| miette::miette!("Failed to start the async runtime: {e}"))?;
-    let result = runtime.block_on(run_async(argv));
-    if fnox::read_timeout::fired() {
-        // A read abandoned at the `--timeout` deadline may be blocking a
-        // thread, such as a Keychain read waiting on a system dialog. Don't
-        // wait for it on the way out.
-        runtime.shutdown_background();
-    }
-    result
-}
-
-async fn run_async(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
+#[tokio::main]
+async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
     // Restore the default SIGPIPE handler. Rust inherits SIG_IGN from libc,
     // so writes to a closed pipe return EPIPE and `println!` panics — e.g.
     // `fnox get FOO | head -c 0` would crash with "failed printing to stdout".
@@ -215,7 +201,21 @@ async fn run_async(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
 
     tracing::debug!("Using config file: {}", cli.config.display());
 
-    cli.command.run(&cli).await.map_err(miette::Report::new)
+    let result = cli.command.run(&cli).await.map_err(miette::Report::new);
+    if fnox::read_timeout::fired() {
+        // A read abandoned at the `--timeout` deadline may be blocking a
+        // thread, such as a Keychain read waiting on a system dialog, and the
+        // runtime would wait for it on shutdown. Exit now instead, as `main`
+        // would on returning this result.
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        if let Err(error) = &result {
+            eprintln!("Error: {error:?}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+    result
 }
 
 #[cfg(unix)]
