@@ -138,8 +138,22 @@ mod touch_id_helper_tests {
     }
 }
 
-#[tokio::main]
-async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
+fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| miette::miette!("Failed to start the async runtime: {e}"))?;
+    let result = runtime.block_on(run_async(argv));
+    if fnox::read_timeout::fired() {
+        // A read abandoned at the `--timeout` deadline may be blocking a
+        // thread, such as a Keychain read waiting on a system dialog. Don't
+        // wait for it on the way out.
+        runtime.shutdown_background();
+    }
+    result
+}
+
+async fn run_async(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
     // Restore the default SIGPIPE handler. Rust inherits SIG_IGN from libc,
     // so writes to a closed pipe return EPIPE and `println!` panics — e.g.
     // `fnox get FOO | head -c 0` would crash with "failed printing to stdout".

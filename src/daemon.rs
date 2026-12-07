@@ -338,11 +338,15 @@ pub async fn resolve_batch_with_context(
         keys,
         include_all_modes,
         env: crate::env::utf8_vars().collect(),
+        timeout_ms: timeout_ms(),
     };
 
-    // In non-interactive mode the daemon reads cache misses itself, so the
-    // deadline also bounds the wait for its answer.
-    let response = fnox_core::read_timeout::bounded(
+    // The daemon applies the deadline to the reads it makes itself, which
+    // happens in non-interactive mode. Waiting a little longer lets it answer
+    // with per-secret results; past that, stop waiting on it (an older daemon
+    // ignores the deadline, and another request may hold it up).
+    let response = fnox_core::read_timeout::bounded_with_grace(
+        DAEMON_TIMEOUT_GRACE,
         || "the fnox daemon".to_string(),
         call_or_start(ctx, config, Request::ResolveBatch(batch_request.clone())),
     )
@@ -400,7 +404,9 @@ pub async fn resolve_batch_with_context(
             );
             // A caller that signs in later resolves again, and must not then be
             // served the fallbacks this resolution used
+            // Nor fallbacks used because a read timed out
             if !fnox_core::auth_prompt::auth_failure_collected()
+                && !fnox_core::read_timeout::fired()
                 && let Err(error) = store_foreground_values(
                     ctx,
                     config,
@@ -511,11 +517,15 @@ pub async fn resolve_one_with_context(
         purpose: purpose.as_str().to_string(),
         key: key.to_string(),
         env: crate::env::utf8_vars().collect(),
+        timeout_ms: timeout_ms(),
     };
 
-    // In non-interactive mode the daemon reads cache misses itself, so the
-    // deadline also bounds the wait for its answer.
-    let response = fnox_core::read_timeout::bounded(
+    // The daemon applies the deadline to the reads it makes itself, which
+    // happens in non-interactive mode. Waiting a little longer lets it answer
+    // with per-secret results; past that, stop waiting on it (an older daemon
+    // ignores the deadline, and another request may hold it up).
+    let response = fnox_core::read_timeout::bounded_with_grace(
+        DAEMON_TIMEOUT_GRACE,
         || "the fnox daemon".to_string(),
         call_or_start(ctx, config, Request::ResolveOne(one_request.clone())),
     )
@@ -555,10 +565,13 @@ pub async fn resolve_one_with_context(
                 keys: vec![key.to_string()],
                 include_all_modes: true,
                 env: one_request.env,
+                timeout_ms: one_request.timeout_ms,
             };
-            if let Err(error) =
-                store_foreground_values(ctx, config, batch_request, fingerprint, epoch, values)
-                    .await
+            // A `default` used because the read timed out is not cached
+            if !fnox_core::read_timeout::fired()
+                && let Err(error) =
+                    store_foreground_values(ctx, config, batch_request, fingerprint, epoch, values)
+                        .await
             {
                 tracing::warn!("failed to fill daemon cache after foreground resolution: {error}");
             }
@@ -569,6 +582,15 @@ pub async fn resolve_one_with_context(
             "Invalid daemon response for ResolveOne".to_string(),
         )),
     }
+}
+
+/// How long past the `--timeout` deadline a client waits for the daemon.
+const DAEMON_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
+
+/// What is left of this command's `--timeout`, for the daemon to apply.
+fn timeout_ms() -> Option<u64> {
+    fnox_core::read_timeout::remaining()
+        .map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
 }
 
 async fn store_foreground_values(
@@ -1528,127 +1550,139 @@ async fn process_request(
             Ok(Response::Ok)
         }
         Request::ResolveBatch(req) => {
-            let _guard = request_lock.lock().await;
-            let _env = EnvOverlay::apply(&req.env)?;
-            let _cwd = CwdGuard::change_to(&req.cwd)?;
-            apply_request_settings(
-                req.age_key_file.clone(),
-                req.profile.clone(),
-                req.if_missing.clone(),
-                req.no_defaults,
-                req.non_interactive,
-            );
-            let config = Config::load_smart(&req.config)?;
-            let all_secrets = config.get_secrets(&req.profile)?;
-            let requested = req.keys.iter().cloned().collect::<HashSet<_>>();
-            let secrets: IndexMap<String, SecretConfig> = all_secrets
-                .into_iter()
-                .filter(|(key, sc)| {
-                    requested.contains(key) && (req.include_all_modes || sc.env_mode().in_shell())
-                })
-                .collect();
-            if let Some(foreground) =
-                foreground_resolution_if_needed(&config, &req.profile, &secrets, &req, &state)
-                    .await?
-            {
-                return Ok(Response::ResolveInForeground {
-                    fingerprint: foreground.fingerprint,
-                    cached_values: foreground.cached_values,
-                    keys: foreground.keys,
-                    epoch: Some(foreground.epoch),
-                });
-            }
-            let (values, cached, warnings) = resolve_with_cache_tracking(
-                &config,
-                &req.profile,
-                secrets.clone(),
-                &req,
-                state,
-                ReadKind::Batch,
-            )
-            .await?;
-            audit_reads(
-                &config,
-                &req.profile,
-                &req.purpose,
-                &req.config,
-                &secrets,
-                &values,
-                &cached,
-            );
-            Ok(Response::Resolved { values, warnings })
+            // The deadline starts now, so waiting for the lock counts against it
+            let timeout = req.timeout_ms.map(Duration::from_millis);
+            fnox_core::read_timeout::scope(timeout, async move {
+                let _guard = request_lock.lock().await;
+                let _env = EnvOverlay::apply(&req.env)?;
+                let _cwd = CwdGuard::change_to(&req.cwd)?;
+                apply_request_settings(
+                    req.age_key_file.clone(),
+                    req.profile.clone(),
+                    req.if_missing.clone(),
+                    req.no_defaults,
+                    req.non_interactive,
+                );
+                let config = Config::load_smart(&req.config)?;
+                let all_secrets = config.get_secrets(&req.profile)?;
+                let requested = req.keys.iter().cloned().collect::<HashSet<_>>();
+                let secrets: IndexMap<String, SecretConfig> = all_secrets
+                    .into_iter()
+                    .filter(|(key, sc)| {
+                        requested.contains(key)
+                            && (req.include_all_modes || sc.env_mode().in_shell())
+                    })
+                    .collect();
+                if let Some(foreground) =
+                    foreground_resolution_if_needed(&config, &req.profile, &secrets, &req, &state)
+                        .await?
+                {
+                    return Ok(Response::ResolveInForeground {
+                        fingerprint: foreground.fingerprint,
+                        cached_values: foreground.cached_values,
+                        keys: foreground.keys,
+                        epoch: Some(foreground.epoch),
+                    });
+                }
+                let (values, cached, warnings) = resolve_with_cache_tracking(
+                    &config,
+                    &req.profile,
+                    secrets.clone(),
+                    &req,
+                    state,
+                    ReadKind::Batch,
+                )
+                .await?;
+                audit_reads(
+                    &config,
+                    &req.profile,
+                    &req.purpose,
+                    &req.config,
+                    &secrets,
+                    &values,
+                    &cached,
+                );
+                Ok(Response::Resolved { values, warnings })
+            })
+            .await
         }
         Request::ResolveOne(req) => {
-            let _guard = request_lock.lock().await;
-            let _env = EnvOverlay::apply(&req.env)?;
-            let _cwd = CwdGuard::change_to(&req.cwd)?;
-            apply_request_settings(
-                req.age_key_file.clone(),
-                req.profile.clone(),
-                req.if_missing.clone(),
-                req.no_defaults,
-                req.non_interactive,
-            );
-            let config = Config::load_smart(&req.config)?;
-            let Some(mut secret_config) = config.get_secret(&req.profile, &req.key)?.cloned()
-            else {
-                return Ok(Response::Resolved {
-                    values: [(req.key, None)].into_iter().collect(),
-                    warnings: Vec::new(),
-                });
-            };
-            // StoreResolved keys the cache on `get_secrets()`, which applies the
-            // top-level `env` default. Do the same here so the keys match.
-            config.apply_env_default(&mut secret_config);
-            let batch_req = ResolveBatchRequest {
-                cwd: req.cwd,
-                config: req.config,
-                profile: req.profile,
-                age_key_file: req.age_key_file,
-                if_missing: req.if_missing,
-                no_defaults: req.no_defaults,
-                non_interactive: req.non_interactive,
-                purpose: req.purpose,
-                keys: vec![req.key.clone()],
-                include_all_modes: true,
-                env: req.env,
-            };
-            let secrets = [(req.key, secret_config)].into_iter().collect();
-            if let Some(foreground) = foreground_resolution_if_needed(
-                &config,
-                &batch_req.profile,
-                &secrets,
-                &batch_req,
-                &state,
-            )
-            .await?
-            {
-                return Ok(Response::ResolveInForeground {
-                    fingerprint: foreground.fingerprint,
-                    cached_values: foreground.cached_values,
-                    keys: foreground.keys,
-                    epoch: Some(foreground.epoch),
-                });
-            }
-            let (values, cached, warnings) = resolve_with_cache_tracking(
-                &config,
-                &batch_req.profile,
-                secrets.clone(),
-                &batch_req,
-                state,
-                ReadKind::Single,
-            )
-            .await?;
-            audit_reads(
-                &config,
-                &batch_req.profile,
-                &batch_req.purpose,
-                &batch_req.config,
-                &secrets,
-                &values,
-                &cached,
-            );
-            Ok(Response::Resolved { values, warnings })
+            // The deadline starts now, so waiting for the lock counts against it
+            let timeout = req.timeout_ms.map(Duration::from_millis);
+            fnox_core::read_timeout::scope(timeout, async move {
+                let _guard = request_lock.lock().await;
+                let _env = EnvOverlay::apply(&req.env)?;
+                let _cwd = CwdGuard::change_to(&req.cwd)?;
+                apply_request_settings(
+                    req.age_key_file.clone(),
+                    req.profile.clone(),
+                    req.if_missing.clone(),
+                    req.no_defaults,
+                    req.non_interactive,
+                );
+                let config = Config::load_smart(&req.config)?;
+                let Some(mut secret_config) = config.get_secret(&req.profile, &req.key)?.cloned()
+                else {
+                    return Ok(Response::Resolved {
+                        values: [(req.key, None)].into_iter().collect(),
+                        warnings: Vec::new(),
+                    });
+                };
+                // StoreResolved keys the cache on `get_secrets()`, which applies the
+                // top-level `env` default. Do the same here so the keys match.
+                config.apply_env_default(&mut secret_config);
+                let batch_req = ResolveBatchRequest {
+                    cwd: req.cwd,
+                    config: req.config,
+                    profile: req.profile,
+                    age_key_file: req.age_key_file,
+                    if_missing: req.if_missing,
+                    no_defaults: req.no_defaults,
+                    non_interactive: req.non_interactive,
+                    purpose: req.purpose,
+                    keys: vec![req.key.clone()],
+                    include_all_modes: true,
+                    env: req.env,
+                    timeout_ms: req.timeout_ms,
+                };
+                let secrets = [(req.key, secret_config)].into_iter().collect();
+                if let Some(foreground) = foreground_resolution_if_needed(
+                    &config,
+                    &batch_req.profile,
+                    &secrets,
+                    &batch_req,
+                    &state,
+                )
+                .await?
+                {
+                    return Ok(Response::ResolveInForeground {
+                        fingerprint: foreground.fingerprint,
+                        cached_values: foreground.cached_values,
+                        keys: foreground.keys,
+                        epoch: Some(foreground.epoch),
+                    });
+                }
+                let (values, cached, warnings) = resolve_with_cache_tracking(
+                    &config,
+                    &batch_req.profile,
+                    secrets.clone(),
+                    &batch_req,
+                    state,
+                    ReadKind::Single,
+                )
+                .await?;
+                audit_reads(
+                    &config,
+                    &batch_req.profile,
+                    &batch_req.purpose,
+                    &batch_req.config,
+                    &secrets,
+                    &values,
+                    &cached,
+                );
+                Ok(Response::Resolved { values, warnings })
+            })
+            .await
         }
     }
 }
@@ -2043,7 +2077,9 @@ async fn resolve_with_cache_tracking(
             .collect();
         let mut state = state.lock().await;
         for (key, value) in resolved {
+            // A fallback used because a read timed out is not cached
             if let Some(cache_key) = miss_keys.remove(&key)
+                && !fnox_core::read_timeout::fired()
                 && let Some(value) = &value
                 && let Some(secret) = secrets.get(&key)
             {
@@ -3109,6 +3145,7 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             keys: vec!["API_KEY".to_string()],
             include_all_modes: true,
             env: Vec::new(),
+            timeout_ms: None,
         }
     }
 

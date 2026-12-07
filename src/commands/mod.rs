@@ -469,7 +469,8 @@ pub(crate) fn start_read_timeout(timeout: Option<&str>) -> Result<()> {
     if let Some(timeout) = timeout.filter(|timeout| !matches!(timeout.trim(), "" | "0")) {
         let timeout = crate::daemon::parse_duration(timeout)
             .map_err(|e| FnoxError::Config(format!("--timeout: {e}")))?;
-        fnox_core::read_timeout::start(timeout);
+        fnox_core::read_timeout::start(timeout)
+            .map_err(|e| FnoxError::Config(format!("--timeout: {e}")))?;
     }
     Ok(())
 }

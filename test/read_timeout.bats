@@ -3,7 +3,8 @@
 # --timeout / FNOX_TIMEOUT: stop waiting on a provider that does not answer,
 # such as `op` waiting for the 1Password app to approve a read.
 #
-# Uses a stub `op` on PATH that hangs for items named "hang".
+# Uses a stub `op` on PATH. Items named "hang" never answer, "slow" answers
+# after two seconds, and "flaky" hangs only while $TEST_TEMP_DIR/hang exists.
 
 setup() {
 	load 'test_helper/common_setup'
@@ -19,10 +20,13 @@ for arg in "$@"; do
 	case "$arg" in op://*) ref="$arg" ;; esac
 done
 case "$ref" in
-*/hang/*)
-	echo $$ >>"$OP_STUB_PIDS"
-	exec sleep 30
+*/hang/* | */flaky/*)
+	if [ "${ref#*/flaky/}" = "$ref" ] || [ -f "$OP_STUB_HANG" ]; then
+		echo $$ >>"$OP_STUB_PIDS"
+		exec sleep 30
+	fi
 	;;
+*/slow/*) sleep 2 ;;
 esac
 printf 'fast-value'
 STUB
@@ -30,6 +34,7 @@ STUB
 	export PATH="$TEST_TEMP_DIR/bin:$PATH"
 	export OP_SERVICE_ACCOUNT_TOKEN=test-token
 	export OP_STUB_PIDS="$TEST_TEMP_DIR/op-pids"
+	export OP_STUB_HANG="$TEST_TEMP_DIR/hang"
 
 	cat >fnox.toml <<'EOF'
 root = true
@@ -41,6 +46,16 @@ vault = "test"
 [secrets]
 FAST = { provider = "op", value = "fast" }
 SLOW = { provider = "op", value = "hang", if_missing = "warn" }
+LATE = { provider = "op", value = "slow" }
+FLAKY = { provider = "op", value = "flaky", default = "fallback" }
+EOF
+}
+
+daemon_on() {
+	cat >>fnox.toml <<'EOF'
+
+[daemon]
+enabled = true
 EOF
 }
 
@@ -113,23 +128,96 @@ EOF
 	run "$FNOX_BIN" get FAST --timeout soon
 	assert_failure
 	assert_output --partial "--timeout"
+
+	run "$FNOX_BIN" get FAST --timeout 18446744073709551615s
+	assert_failure
+	assert_output --partial "timeout is too large"
 }
 
 @test "get --timeout bounds the wait for a non-interactive daemon read" {
-	cat >>fnox.toml <<'EOF'
-
-[daemon]
-enabled = true
-EOF
+	daemon_on
 	start=$SECONDS
 	run "$FNOX_BIN" --non-interactive get SLOW --timeout 2s
 	assert_failure
-	assert_output --partial "did not answer within 2s"
+	assert_output --partial "provider 'op' did not answer within 2s"
 	[ $((SECONDS - start)) -lt 15 ]
 }
 
-@test "--timeout 0 overrides FNOX_TIMEOUT with no timeout" {
-	FNOX_TIMEOUT=1 run "$FNOX_BIN" exec --timeout 0 --only FAST -- sh -c 'echo "$FAST"'
+@test "the daemon applies if_missing to a read that timed out" {
+	cat >fnox.toml <<'EOF'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.op]
+type = "1password"
+vault = "test"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+FAST = { provider = "plain", value = "fast-value" }
+SLOW = { provider = "op", value = "hang", if_missing = "warn" }
+EOF
+	run "$FNOX_BIN" --non-interactive exec --timeout 1s -- sh -c 'echo "FAST=$FAST SLOW=${SLOW-unset}"'
+	assert_success
+	assert_output --partial "did not answer within 1s"
+	assert_output --partial "FAST=fast-value SLOW=unset"
+}
+
+@test "the daemon does not cache a default used because a read timed out" {
+	daemon_on
+	touch "$OP_STUB_HANG"
+	run "$FNOX_BIN" --non-interactive get FLAKY --timeout 1s
+	assert_success
+	assert_output --partial "fallback"
+
+	rm "$OP_STUB_HANG"
+	run "$FNOX_BIN" --non-interactive get FLAKY --timeout 5s
 	assert_success
 	assert_output "fast-value"
+}
+
+@test "a foreground read does not cache a default used because it timed out" {
+	daemon_on
+	touch "$OP_STUB_HANG"
+	run "$FNOX_BIN" get FLAKY --timeout 1s
+	assert_success
+	assert_output --partial "fallback"
+
+	rm "$OP_STUB_HANG"
+	run "$FNOX_BIN" get FLAKY --timeout 5s
+	assert_success
+	assert_output "fast-value"
+}
+
+@test "--timeout 0 overrides FNOX_TIMEOUT with no timeout" {
+	FNOX_TIMEOUT=1 run "$FNOX_BIN" get LATE
+	assert_failure
+	assert_output --partial "did not answer within 1s"
+
+	FNOX_TIMEOUT=1 run "$FNOX_BIN" get LATE --timeout 0
+	assert_success
+	assert_output "fast-value"
+}
+
+@test "a timed-out op read is stopped" {
+	run "$FNOX_BIN" get SLOW --timeout 1s
+	assert_failure
+	pid=$(cat "$OP_STUB_PIDS")
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.2
+	done
+	run kill -0 "$pid"
+	assert_failure
+}
+
+@test "get --timeout falls back to the secret's default" {
+	touch "$OP_STUB_HANG"
+	run "$FNOX_BIN" get FLAKY --timeout 1s
+	assert_success
+	assert_output --partial "fallback"
 }
