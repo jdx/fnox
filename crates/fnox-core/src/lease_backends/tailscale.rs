@@ -270,6 +270,7 @@ impl LeaseBackend for TailscaleBackend {
             credentials,
             expires_at: Some(expires_at),
             lease_id: key_id.to_string(),
+            metadata: Default::default(),
         })
     }
 

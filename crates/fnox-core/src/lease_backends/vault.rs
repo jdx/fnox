@@ -353,6 +353,7 @@ impl LeaseBackend for VaultBackend {
             credentials,
             expires_at,
             lease_id,
+            metadata: Default::default(),
         })
     }
 

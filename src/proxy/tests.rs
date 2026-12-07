@@ -1747,6 +1747,7 @@ impl crate::lease_backends::LeaseBackend for FakeBackend {
                 .collect(),
             expires_at: (self.expiry)(n).map(|after| chrono::Utc::now() + after),
             lease_id: format!("lease-{n}"),
+            metadata: Default::default(),
         })
     }
 

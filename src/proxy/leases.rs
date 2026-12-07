@@ -691,6 +691,7 @@ impl LeaseSlot {
             encryption_provider,
             revoke_credentials,
             config_hash: Some(self.config_hash.clone()),
+            metadata: lease.metadata.clone(),
         })
     }
 }
@@ -723,6 +724,7 @@ mod tests {
             encryption_provider: None,
             revoke_credentials: Some([("TOKEN".to_string(), "x".to_string())].into()),
             config_hash: None,
+            metadata: Default::default(),
         };
         let first = Utc::now() - chrono::Duration::minutes(5);
         let second = Utc::now();

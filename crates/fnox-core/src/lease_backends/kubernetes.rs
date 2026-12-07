@@ -169,6 +169,7 @@ impl LeaseBackend for KubernetesBackend {
             credentials,
             expires_at: Some(expires_at),
             lease_id: super::generate_lease_id("kubernetes"),
+            metadata: Default::default(),
         })
     }
 

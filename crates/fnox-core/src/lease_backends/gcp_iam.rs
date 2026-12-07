@@ -179,6 +179,7 @@ impl LeaseBackend for GcpIamBackend {
             credentials,
             expires_at: expire_time,
             lease_id,
+            metadata: Default::default(),
         })
     }
 

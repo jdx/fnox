@@ -366,6 +366,7 @@ impl LeaseBackend for GitHubOauthBackend {
             credentials,
             expires_at: Some(token.expires_at),
             lease_id: super::generate_lease_id("github-oauth"),
+            metadata: Default::default(),
         })
     }
 

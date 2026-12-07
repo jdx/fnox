@@ -27,6 +27,12 @@ pub struct Lease {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Lease ID for tracking/revocation
     pub lease_id: String,
+    /// Non-secret details the backend reported when it minted the lease, such
+    /// as the permissions GitHub actually granted. Recorded in the ledger and
+    /// printed by `fnox lease create --format json` and `fnox lease list
+    /// --json`; never exported as environment variables. Values must not be
+    /// JSON `null`, which the TOML ledger cannot store.
+    pub metadata: IndexMap<String, serde_json::Value>,
 }
 
 /// Lease backend capability for vending short-lived credentials

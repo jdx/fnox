@@ -41,7 +41,8 @@ pub enum LeaseSubcommand {
 pub enum OutputFormat {
     /// Summary with masked credential values
     Shell,
-    /// JSON object with the credentials, `lease_id`, and `expires_at`
+    /// JSON object with the credentials, `lease_id`, `expires_at`, and any
+    /// non-secret `metadata` the backend reported
     Json,
     /// `export KEY=value` lines with the real credentials
     Env,
@@ -127,8 +128,9 @@ pub struct LeaseListCommand {
     #[usage(long)]
     pub expired: bool,
 
-    /// Print leases as a JSON array with full IDs, labels, and timestamps;
-    /// cached credentials are never included
+    /// Print leases as a JSON array with full IDs, labels, timestamps, and any
+    /// non-secret `metadata` the backend reported; cached credentials are
+    /// never included
     #[usage(long)]
     pub json: bool,
 }
@@ -452,6 +454,23 @@ impl LeaseCreateCommand {
                     "lease_id".to_string(),
                     serde_json::Value::String(result.lease_id),
                 );
+                // A credential variable may itself be named `metadata`
+                // (`env_var = "metadata"`); the credential wins, and the
+                // metadata stays readable through `fnox lease list --json`.
+                if result.credentials.contains_key("metadata") {
+                    if !result.metadata.is_empty() {
+                        tracing::warn!(
+                            "Lease '{backend_name}' has a credential named 'metadata', so its \
+                             metadata is left out of this output; run `fnox lease list --json` to see it"
+                        );
+                    }
+                } else if !result.metadata.is_empty() {
+                    output.insert(
+                        "metadata".to_string(),
+                        serde_json::to_value(&result.metadata)
+                            .map_err(|e| FnoxError::Json { source: e })?,
+                    );
+                }
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&output)
@@ -504,14 +523,18 @@ impl LeaseListCommand {
             let entries: Vec<serde_json::Value> = records
                 .iter()
                 .map(|r| {
-                    serde_json::json!({
+                    let mut entry = serde_json::json!({
                         "lease_id": r.lease_id,
                         "backend": r.backend_name,
                         "label": r.label,
                         "status": lease_status(r),
                         "created_at": r.created_at.to_rfc3339(),
                         "expires_at": r.expires_at.map(|exp| exp.to_rfc3339()),
-                    })
+                    });
+                    if !r.metadata.is_empty() {
+                        entry["metadata"] = serde_json::json!(r.metadata);
+                    }
+                    entry
                 })
                 .collect();
             println!(

@@ -162,6 +162,7 @@ impl LeaseBackend for CommandBackend {
             credentials,
             expires_at,
             lease_id,
+            metadata: Default::default(),
         })
     }
 

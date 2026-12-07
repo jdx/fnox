@@ -37,6 +37,10 @@ pub struct LeaseRecord {
     /// cached credentials when the config changes (e.g., role ARN rotation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_hash: Option<String>,
+    /// Non-secret details the backend reported when it minted the lease
+    /// (see [`crate::lease_backends::Lease::metadata`])
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub metadata: IndexMap<String, serde_json::Value>,
 }
 
 /// The lease ledger, tracking all issued leases
@@ -415,6 +419,7 @@ fn record_lease(
         encryption_provider,
         revoke_credentials: None,
         config_hash: Some(config_hash),
+        metadata: result.metadata.clone(),
     });
     if let Err(save_err) = ledger.save(project_dir) {
         tracing::warn!(
@@ -922,6 +927,7 @@ mod tests {
             encryption_provider: None,
             revoke_credentials: None,
             config_hash: Some(lease_config.config_hash()),
+            metadata: IndexMap::new(),
         });
         ledger.save(project_dir).unwrap();
         let usable = ensure_lease_usable("aws", &lease_config, project_dir);

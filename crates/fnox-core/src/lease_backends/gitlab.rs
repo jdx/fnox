@@ -201,6 +201,7 @@ impl LeaseBackend for GitLabBackend {
             credentials,
             expires_at: Some(expires_at),
             lease_id: token_id.to_string(),
+            metadata: Default::default(),
         })
     }
 

@@ -2255,7 +2255,7 @@
                       },
                       {
                         "value": "json",
-                        "help": "JSON object with the credentials, `lease_id`, and `expires_at`"
+                        "help": "JSON object with the credentials, `lease_id`, `expires_at`, and any non-secret `metadata` the backend reported"
                       },
                       {
                         "value": "env",
@@ -2368,8 +2368,8 @@
               {
                 "name": "json",
                 "usage": "--json",
-                "help": "Print leases as a JSON array with full IDs, labels, and timestamps; cached credentials are never included",
-                "help_first_line": "Print leases as a JSON array with full IDs, labels, and timestamps; cached credentials are never included",
+                "help": "Print leases as a JSON array with full IDs, labels, timestamps, and any non-secret `metadata` the backend reported; cached credentials are never included",
+                "help_first_line": "Print leases as a JSON array with full IDs, labels, timestamps, and any non-secret `metadata` the backend reported; cached credentials are never included",
                 "short": [],
                 "long": ["json"],
                 "hide": false,

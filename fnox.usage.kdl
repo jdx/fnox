@@ -732,7 +732,7 @@ See also:
             arg <FORMAT> {
                 choices {
                     choice shell help="Summary with masked credential values"
-                    choice json help="JSON object with the credentials, `lease_id`, and `expires_at`"
+                    choice json help="JSON object with the credentials, `lease_id`, `expires_at`, and any non-secret `metadata` the backend reported"
                     choice env help="`export KEY=value` lines with the real credentials"
                 }
             }
@@ -759,7 +759,7 @@ See also:
 """#
         flag --active help="Show only leases that have not expired or been revoked"
         flag --expired help="Show only expired leases"
-        flag --json help="Print leases as a JSON array with full IDs, labels, and timestamps; cached credentials are never included"
+        flag --json help="Print leases as a JSON array with full IDs, labels, timestamps, and any non-secret `metadata` the backend reported; cached credentials are never included"
         flag "-h --help" help="Print help" action=help builtin=#true
         example "fnox lease list" header="List every recorded lease"
         example "fnox lease list --active" header="List leases that are still valid"

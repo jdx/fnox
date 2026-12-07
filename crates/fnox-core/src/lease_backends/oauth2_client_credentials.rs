@@ -218,6 +218,7 @@ impl LeaseBackend for Oauth2ClientCredentialsBackend {
             credentials,
             expires_at: Some(expires_at),
             lease_id: format!("oauth2-{}", &hash.to_hex()[..16]),
+            metadata: Default::default(),
         })
     }
 
