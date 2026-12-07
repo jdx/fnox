@@ -1002,9 +1002,13 @@ async fn try_get_secret(
         return Err(error);
     }
 
-    let provider = get_provider_resolved(config, profile, provider_name, provider_config).await?;
-    *auth_command = provider.auth_command();
-    provider.get_secret(provider_value).await
+    crate::read_timeout::bounded(|| format!("provider '{provider_name}'"), async {
+        let provider =
+            get_provider_resolved(config, profile, provider_name, provider_config).await?;
+        *auth_command = provider.auth_command();
+        provider.get_secret(provider_value).await
+    })
+    .await
 }
 
 /// Explain why a secret resolved to nothing.
@@ -1796,6 +1800,13 @@ fn handle_batch_error(
         let provider_error = error
             .clone_not_in_build()
             .or_else(|| error.clone_provider_config_failure())
+            .or_else(|| match error {
+                FnoxError::TimedOut { what, timeout } => Some(FnoxError::TimedOut {
+                    what: what.clone(),
+                    timeout: timeout.clone(),
+                }),
+                _ => None,
+            })
             .unwrap_or_else(|| FnoxError::Provider(error.to_string()));
         explain_local_failure(config, key, secret_config, &provider_error);
         if let Some(err) = handle_provider_error(key, provider_error, if_missing, true) {
@@ -1840,7 +1851,7 @@ async fn try_get_secrets_batch(
         .iter()
         .map(|(key, _)| key.clone())
         .collect();
-    crate::providers::unlocking::for_secrets(names, async {
+    let read = async {
         let provider = get_provider_resolved(
             ctx.config,
             ctx.profile,
@@ -1850,7 +1861,11 @@ async fn try_get_secrets_batch(
         .await?;
         *auth_command = provider.auth_command();
         Ok(provider.get_secrets_batch(provider_secrets).await)
-    })
+    };
+    crate::providers::unlocking::for_secrets(
+        names,
+        crate::read_timeout::bounded(|| format!("provider '{}'", ctx.provider_name), read),
+    )
     .await
 }
 

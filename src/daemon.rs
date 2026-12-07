@@ -340,7 +340,14 @@ pub async fn resolve_batch_with_context(
         env: crate::env::utf8_vars().collect(),
     };
 
-    match call_or_start(ctx, config, Request::ResolveBatch(batch_request.clone())).await? {
+    // In non-interactive mode the daemon reads cache misses itself, so the
+    // deadline also bounds the wait for its answer.
+    let response = fnox_core::read_timeout::bounded(
+        || "the fnox daemon".to_string(),
+        call_or_start(ctx, config, Request::ResolveBatch(batch_request.clone())),
+    )
+    .await?;
+    match response {
         Response::Resolved { values, warnings } => {
             relay_warnings(warnings);
             Ok(values)
@@ -506,7 +513,14 @@ pub async fn resolve_one_with_context(
         env: crate::env::utf8_vars().collect(),
     };
 
-    match call_or_start(ctx, config, Request::ResolveOne(one_request.clone())).await? {
+    // In non-interactive mode the daemon reads cache misses itself, so the
+    // deadline also bounds the wait for its answer.
+    let response = fnox_core::read_timeout::bounded(
+        || "the fnox daemon".to_string(),
+        call_or_start(ctx, config, Request::ResolveOne(one_request.clone())),
+    )
+    .await?;
+    match response {
         Response::Resolved {
             mut values,
             warnings,

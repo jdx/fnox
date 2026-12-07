@@ -103,6 +103,16 @@ pub struct ExecCommand {
     #[usage(long)]
     pub replace: bool,
 
+    /// Stop waiting on providers after DURATION, such as `5s` or `1m`
+    ///
+    /// One deadline for the whole command, not for each read. A provider read
+    /// still running when it passes fails like any other provider error:
+    /// the secret's `if_missing` decides whether `exec` fails, or warns and runs
+    /// the command without it. Only resolving secrets is timed, not the command.
+    /// Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+    #[usage(long, env = "FNOX_TIMEOUT", value_name = "DURATION")]
+    pub timeout: Option<String>,
+
     /// Command to run, with its arguments
     #[usage(
         arg,
@@ -117,6 +127,7 @@ impl ExecCommand {
         if self.command.is_empty() {
             return Err(FnoxError::CommandNotSpecified);
         }
+        crate::commands::start_read_timeout(self.timeout.as_deref())?;
 
         #[cfg(unix)]
         if self.replace {

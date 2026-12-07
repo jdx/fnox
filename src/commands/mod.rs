@@ -463,6 +463,17 @@ pub(crate) fn load_read_config(cli: &Cli) -> Result<Config> {
     Ok(config)
 }
 
+/// Start the provider-read deadline for a command's `--timeout` / `FNOX_TIMEOUT`.
+/// An empty value or `0` means no timeout.
+pub(crate) fn start_read_timeout(timeout: Option<&str>) -> Result<()> {
+    if let Some(timeout) = timeout.filter(|timeout| !matches!(timeout.trim(), "" | "0")) {
+        let timeout = crate::daemon::parse_duration(timeout)
+            .map_err(|e| FnoxError::Config(format!("--timeout: {e}")))?;
+        fnox_core::read_timeout::start(timeout);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

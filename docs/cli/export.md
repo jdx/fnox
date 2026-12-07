@@ -36,6 +36,12 @@ JSON, YAML, and TOML put the values in a `secrets` object, which `fnox import` r
 - **`-o --output <OUTPUT>`** — Write to this file instead of stdout
 - **`--all`** — Include secrets with `env = false` or `env = "exec"`
 - **`--header`** — Start env and shell output with comments naming the profile, time, and count
+- **`--timeout <DURATION>`** — Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+  One deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error: the secret's `if_missing` decides whether `export` fails, warns, or leaves it out. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+
+  **Environment Variable:** `FNOX_TIMEOUT`
+
 - **`-h --help`** — Print help
 
 ## Examples

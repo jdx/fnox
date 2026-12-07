@@ -48,6 +48,18 @@ Then check that provider's **Authentication** section in the [provider docs](/pr
 
 In a terminal, fnox offers to run the provider's login command for you. That's disabled by `prompt_auth = false`, `FNOX_PROMPT_AUTH=false`, `--non-interactive`, or when there's no terminal, as in CI. In CI, supply credentials up front; see [CI/CD](/guide/ci).
 
+## fnox hangs while reading a secret
+
+A provider can wait indefinitely for something only you can do, such as `op` waiting for the 1Password app to approve a read. When fnox runs where nobody sees that prompt, such as a mise `[env]` template or a shell startup hook, the shell hangs.
+
+Give `get`, `export`, or `exec` a deadline with `--timeout` or `FNOX_TIMEOUT`:
+
+```sh
+fnox get API_KEY --timeout 5s
+```
+
+A provider read still running at the deadline fails like any provider error: `get` exits non-zero, and `export` and `exec` follow the secret's `if_missing`. `--non-interactive` doesn't prevent this kind of wait, since the prompt comes from the provider's own app rather than from fnox.
+
 ## age can't decrypt a secret
 
 Usually your key isn't one of the recipients the value was encrypted to.

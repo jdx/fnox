@@ -44,6 +44,12 @@ With `--redact` (or `redact_exec = true` / `FNOX_EXEC_REDACT=1`), secret values 
 
   The command keeps fnox's process ID and receives signals directly. Not allowed when the command would receive an `as_file` secret or the profile configures lease backends, because fnox must clean those up after the command exits.
 
+- **`--timeout <DURATION>`** — Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+  One deadline for the whole command, not for each read. A provider read still running when it passes fails like any other provider error: the secret's `if_missing` decides whether `exec` fails, or warns and runs the command without it. Only resolving secrets is timed, not the command. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+
+  **Environment Variable:** `FNOX_TIMEOUT`
+
 - **`-h --help`** — Print help
 
 ## Examples

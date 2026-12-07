@@ -139,6 +139,10 @@ STRIPE_KEY = { provider = "op", value = "environment://blgexucrwfr2dtsxe2q4uu7dp
 op whoami
 ```
 
+### A read hangs until the 1Password app approves it
+
+With the desktop-app integration, `op` waits for you to approve access in the app, and fnox waits with it. `--non-interactive` doesn't stop that prompt. Where nobody will see it, such as a shell startup hook, set a deadline with `--timeout 5s` or `FNOX_TIMEOUT=5s`; see [fnox hangs while reading a secret](/guide/troubleshooting#fnox-hangs-while-reading-a-secret).
+
 ### Unknown secret vault
 
 A short reference (`Item` or `Item/field`) needs `vault` in the provider config. Set it, or use a full `op://vault/item/field` reference.

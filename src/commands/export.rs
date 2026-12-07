@@ -88,6 +88,15 @@ pub struct ExportCommand {
     /// Start env and shell output with comments naming the profile, time, and count
     #[usage(long)]
     header: bool,
+
+    /// Stop waiting on providers after DURATION, such as `5s` or `1m`
+    ///
+    /// One deadline for the whole command, not for each read. A provider read
+    /// still running when it passes fails like any other provider error:
+    /// the secret's `if_missing` decides whether `export` fails, warns, or
+    /// leaves it out. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+    #[usage(long, env = "FNOX_TIMEOUT", value_name = "DURATION")]
+    timeout: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +114,7 @@ struct ExportMetadata {
 
 impl ExportCommand {
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+        crate::commands::start_read_timeout(self.timeout.as_deref())?;
         let profile = Config::get_profiles(cli.profile.as_slice());
         tracing::debug!(
             "Exporting secrets from profiles '{}'",
