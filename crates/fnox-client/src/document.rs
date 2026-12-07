@@ -168,6 +168,20 @@ pub enum KeyKind {
     Lease,
 }
 
+/// How a secret's value is stored, in a [`KeyInfo`]. Never carries the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyStorage {
+    /// Fetched from a provider; see [`KeyInfo::provider`].
+    Provider,
+    /// A value stored in the config file (for example age ciphertext or a plain value).
+    Value,
+    /// A literal `default` in the config.
+    Default,
+    /// Nothing configured: read from the environment.
+    Env,
+}
+
 /// Where a key may be injected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Injectable {
@@ -209,6 +223,14 @@ pub struct KeyInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub injectable: Injectable,
+    /// How the secret is stored. Absent for lease keys and in documents from
+    /// fnox versions that predate this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<KeyStorage>,
+    /// The configured provider's name (never its key or value), when `storage`
+    /// is `provider`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// Absent in documents from fnox versions that predate this field, and for
     /// a key fnox cannot attribute to a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,8 +255,16 @@ impl KeyInfo {
             as_file,
             description,
             injectable,
+            storage: None,
+            provider: None,
             source: None,
         }
+    }
+
+    pub fn with_storage(mut self, storage: Option<KeyStorage>, provider: Option<String>) -> Self {
+        self.storage = storage;
+        self.provider = provider;
+        self
     }
 
     pub fn with_source(mut self, source: Option<KeySource>) -> Self {
@@ -409,6 +439,8 @@ mod tests {
                         exec: true,
                         shell: true,
                     },
+                    storage: None,
+                    provider: None,
                     source: Some(KeySource::new("/app/fnox.toml".into(), false)),
                 },
                 KeyInfo {
@@ -422,6 +454,8 @@ mod tests {
                         exec: true,
                         shell: false,
                     },
+                    storage: None,
+                    provider: None,
                     source: None,
                 },
                 KeyInfo {
@@ -435,6 +469,8 @@ mod tests {
                         exec: false,
                         shell: false,
                     },
+                    storage: None,
+                    provider: None,
                     source: None,
                 },
                 KeyInfo {
@@ -448,6 +484,8 @@ mod tests {
                         exec: true,
                         shell: false,
                     },
+                    storage: None,
+                    provider: None,
                     source: Some(KeySource::new(
                         "/home/me/.config/fnox/config.toml".into(),
                         true,

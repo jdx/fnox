@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 // programs can read them without depending on fnox-core.
 pub use fnox_client::document::{
     DescribeDocument, ENV_SCHEMA, EnvDocument, EnvScope, ErrorBody, ErrorDocument, ErrorKind,
-    Injectable, KeyInfo, KeyKind, KeyRejection, KeySource, NotInjectable, SecretValue,
+    Injectable, KeyInfo, KeyKind, KeyRejection, KeySource, KeyStorage, NotInjectable, SecretValue,
 };
 
 /// Whether a secret with this `env` mode is injected for `scope`.
@@ -724,6 +724,22 @@ pub fn describe(
                 shell: env.is_some_and(EnvMode::in_shell),
             },
         )
+        .with_storage(
+            secret.filter(|_| lease.is_none()).map(|secret| {
+                if secret.provider().is_some() {
+                    KeyStorage::Provider
+                } else if secret.value().is_some() {
+                    KeyStorage::Value
+                } else if secret.default.is_some() {
+                    KeyStorage::Default
+                } else {
+                    KeyStorage::Env
+                }
+            }),
+            secret
+                .filter(|_| lease.is_none())
+                .and_then(|secret| secret.provider().map(String::from)),
+        )
         .with_source(files.key_source(
             key,
             secrets,
@@ -1411,6 +1427,41 @@ create_command = "true"
             ]
         );
         assert_eq!(dynamic_leases(&leases), ["cmd"]);
+    }
+
+    #[test]
+    fn describe_reports_storage_without_values() {
+        let (secrets, leases) = fixture(
+            r#"
+root = true
+[providers.op]
+type = "plain"
+[secrets]
+FROM_PROVIDER = { provider = "op", value = "secret-ref" }
+FROM_DEFAULT = { default = "d" }
+FROM_ENV = { if_missing = "ignore" }
+"#,
+        );
+        let infos = describe(&secrets, &leases, &DefinitionFiles::default(), None);
+        let got: Vec<_> = infos
+            .iter()
+            .map(|i| (i.key.as_str(), i.storage, i.provider.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("FROM_PROVIDER", Some(KeyStorage::Provider), Some("op")),
+                ("FROM_DEFAULT", Some(KeyStorage::Default), None),
+                ("FROM_ENV", Some(KeyStorage::Env), None),
+            ]
+        );
+        let json = serde_json::to_string(&infos).unwrap();
+        assert!(!json.contains("secret-ref"));
+
+        let (secrets, leases) = fixture(BASE);
+        let infos = describe(&secrets, &leases, &DefinitionFiles::default(), None);
+        let lease = infos.iter().find(|i| i.kind == KeyKind::Lease).unwrap();
+        assert_eq!((lease.storage, lease.provider.as_deref()), (None, None));
     }
 
     #[test]
