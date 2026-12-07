@@ -1,5 +1,85 @@
 # Changelog
 
+## [1.52.0](https://github.com/jdx/fnox/compare/v1.51.0..v1.52.0) - 2026-12-07
+
+### 🚀 Features
+
+- **(age)** support post-quantum keys by [@jdx](https://github.com/jdx) in [#1297](https://github.com/jdx/fnox/pull/1297)
+- **(aws-ps)** write sensitive = false secrets as String parameters when opted in by [@jdx](https://github.com/jdx) in [#1309](https://github.com/jdx/fnox/pull/1309)
+- **(aws-ps)** choose the KMS key for fnox set with kms_key_id on aws-ps and aws-sm by [@jdx](https://github.com/jdx) in [#1312](https://github.com/jdx/fnox/pull/1312)
+- **(config)** merge provider entries across config files with merge = true by [@jdx](https://github.com/jdx) in [#1296](https://github.com/jdx/fnox/pull/1296)
+- **(config)** add read_only to refuse writes to externally managed secrets by [@jdx](https://github.com/jdx) in [#1310](https://github.com/jdx/fnox/pull/1310)
+- **(config)** warn before a secret's expires date by [@jdx](https://github.com/jdx) in [#1332](https://github.com/jdx/fnox/pull/1332)
+- **(env)** show each secret's storage kind and provider in env --json --describe by [@jdx](https://github.com/jdx) in [#1341](https://github.com/jdx/fnox/pull/1341)
+- **(get)** add --timeout to stop waiting on providers that do not answer by [@jdx](https://github.com/jdx) in [#1349](https://github.com/jdx/fnox/pull/1349)
+- **(keychain)** show which secrets a Touch ID approval unlocks by [@jdx](https://github.com/jdx) in [#1321](https://github.com/jdx/fnox/pull/1321)
+- **(lease)** report the permissions GitHub granted to github-app leases by [@jdx](https://github.com/jdx) in [#1343](https://github.com/jdx/fnox/pull/1343)
+- **(provider)** allow nested Vault secret paths with a # field delimiter by [@jdx](https://github.com/jdx) in [#1328](https://github.com/jdx/fnox/pull/1328)
+- **(provider)** accept --vault for 1password in provider add by [@jdx](https://github.com/jdx) in [#1347](https://github.com/jdx/fnox/pull/1347)
+- delete secrets from fnox tui by [@jdx](https://github.com/jdx) in [#1313](https://github.com/jdx/fnox/pull/1313)
+- forward secrets to SSH hosts with fnox forward serve by [@jdx](https://github.com/jdx) in [#1323](https://github.com/jdx/fnox/pull/1323)
+
+### 🐛 Bug Fixes
+
+- **(aws-sm)** create missing secrets on fnox set by [@jdx](https://github.com/jdx) in [#1308](https://github.com/jdx/fnox/pull/1308)
+- **(check)** report secrets that fail when exec resolves them together, and print daemon resolve warnings by [@jdx](https://github.com/jdx) in [#1284](https://github.com/jdx/fnox/pull/1284)
+- **(config)** flag provider secrets that have no value in doctor, list and get by [@jdx](https://github.com/jdx) in [#1283](https://github.com/jdx/fnox/pull/1283)
+- **(config)** keep the env default and stray spaces out of rewritten secrets by [@jdx](https://github.com/jdx) in [#1334](https://github.com/jdx/fnox/pull/1334)
+- **(daemon)** don't cache a value resolved with an older config by [@jdx](https://github.com/jdx) in [#1331](https://github.com/jdx/fnox/pull/1331)
+- **(doppler)** resolve present secrets when other secrets in the batch are missing by [@jdx](https://github.com/jdx) in [#1282](https://github.com/jdx/fnox/pull/1282)
+- **(edit)** keep stored values when another file overrides or only defaults a secret by [@jdx](https://github.com/jdx) in [#1315](https://github.com/jdx/fnox/pull/1315)
+- **(env)** warn when fnox import keeps ${VAR} references as literal text by [@jdx](https://github.com/jdx) in [#1306](https://github.com/jdx/fnox/pull/1306)
+- **(get)** report provider errors when the daemon resolves a non-interactive read by [@jdx](https://github.com/jdx) in [#1326](https://github.com/jdx/fnox/pull/1326)
+- **(get)** show errors from the daemon without a configuration error prefix by [@jdx](https://github.com/jdx) in [#1329](https://github.com/jdx/fnox/pull/1329)
+- **(import)** keep secrets in input file order by [@jdx](https://github.com/jdx) in [#1307](https://github.com/jdx/fnox/pull/1307)
+- **(proton-pass)** offer login when pass-cli has no session by [@jdx](https://github.com/jdx) in [#1327](https://github.com/jdx/fnox/pull/1327)
+- **(proxy)** allow encoded slashes in paths for rules without paths by [@jdx](https://github.com/jdx) in [#1318](https://github.com/jdx/fnox/pull/1318)
+- **(set)** store and restore binary data with --base64-encode and --base64-decode by [@jdx](https://github.com/jdx) in [#1292](https://github.com/jdx/fnox/pull/1292)
+- **(tui)** offer to authenticate when a provider session has expired by [@jdx](https://github.com/jdx) in [#1339](https://github.com/jdx/fnox/pull/1339)
+- save secrets edited or added in fnox tui by [@jdx](https://github.com/jdx) in [#1311](https://github.com/jdx/fnox/pull/1311)
+
+### 📚 Documentation
+
+- **(keychain)** explain re-prompts after upgrading source-built binaries by [@jdx](https://github.com/jdx) in [#1285](https://github.com/jdx/fnox/pull/1285)
+
+### ⚡ Performance
+
+- **(keychain)** read Touch ID secrets two seconds sooner after approval by [@jdx](https://github.com/jdx) in [#1320](https://github.com/jdx/fnox/pull/1320)
+
+### 🧪 Testing
+
+- add hermetic perf benches for hook-env, get and exec by [@jdx](https://github.com/jdx) in [#1276](https://github.com/jdx/fnox/pull/1276)
+- edit age keys and ciphertexts without sed so macOS bats pass with age 1.4 by [@jdx](https://github.com/jdx) in [#1298](https://github.com/jdx/fnox/pull/1298)
+
+### 🛡️ Security
+
+- **(forward)** cache forwarded reads in the daemon and allow name-only remotes by [@jdx](https://github.com/jdx) in [#1330](https://github.com/jdx/fnox/pull/1330)
+- **(release)** keep release artifacts long enough to re-run failed jobs by [@jdx](https://github.com/jdx) in [#1293](https://github.com/jdx/fnox/pull/1293)
+- install new mise releases immediately so downloads retry GitHub's status 618 by [@jdx](https://github.com/jdx) in [#1278](https://github.com/jdx/fnox/pull/1278)
+
+### 🔍 Other Changes
+
+- keep mise's 24h release age and require 2026.12.0 with min_version by [@jdx](https://github.com/jdx) in [#1281](https://github.com/jdx/fnox/pull/1281)
+- measure the merge base when the perf gate has no baseline for it by [@jdx](https://github.com/jdx) in [#1274](https://github.com/jdx/fnox/pull/1274)
+- remove pr-closer and fix jactionlint 2.7.0 findings by [@jdx](https://github.com/jdx) in [#1290](https://github.com/jdx/fnox/pull/1290)
+- link discussions on push to main so merged pull requests update them again by [@jdx](https://github.com/jdx) in [#1324](https://github.com/jdx/fnox/pull/1324)
+- cache builds with the mbx action instead of a cached target dir and rust-cache by [@jdx](https://github.com/jdx) in [#1336](https://github.com/jdx/fnox/pull/1336)
+- share one Namespace cache tag per OS between the mbx jobs by [@jdx](https://github.com/jdx) in [#1337](https://github.com/jdx/fnox/pull/1337)
+
+### 📦️ Dependency Updates
+
+- update rust crate usage-rs to v7.5.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1275](https://github.com/jdx/fnox/pull/1275)
+- update github actions by [@renovate[bot]](https://github.com/renovate[bot]) in [#1286](https://github.com/jdx/fnox/pull/1286)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1289](https://github.com/jdx/fnox/pull/1289)
+- update rust crate gcp_auth to 0.13 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1288](https://github.com/jdx/fnox/pull/1288)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1291](https://github.com/jdx/fnox/pull/1291)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1294](https://github.com/jdx/fnox/pull/1294)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1299](https://github.com/jdx/fnox/pull/1299)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1300](https://github.com/jdx/fnox/pull/1300)
+- bump mbx to 2.0.0 by [@jdx](https://github.com/jdx) in [#1335](https://github.com/jdx/fnox/pull/1335)
+- update serde_json to 1.0.157 for RUSTSEC-2026-0649 and -0650 by [@jdx](https://github.com/jdx) in [#1344](https://github.com/jdx/fnox/pull/1344)
+- update rust crate xx to v2.7.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1346](https://github.com/jdx/fnox/pull/1346)
+
 ## [1.51.0](https://github.com/jdx/fnox/compare/v1.50.0..v1.51.0) - 2026-11-30
 
 ### 🚀 Features
