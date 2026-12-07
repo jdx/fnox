@@ -154,6 +154,8 @@ impl InfisicalProvider {
         let token = self.get_auth_token().await?;
 
         let mut cmd = Command::new("infisical");
+        // A read abandoned at the `--timeout` deadline must not leave it running
+        cmd.kill_on_drop(true);
         cmd.args(args);
 
         // Add authentication token

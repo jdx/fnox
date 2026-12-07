@@ -664,7 +664,9 @@ async fn store_foreground_values(
         return Ok(());
     }
     // Under `--timeout`, a daemon kept busy by another request must not hold
-    // up a value already resolved; it just goes uncached.
+    // up a value already resolved, so stop waiting for it. The daemon may
+    // still store the values once it gets to the request. That is harmless:
+    // nothing is sent here after a read timed out, so they are never fallbacks.
     let stored = fnox_core::read_timeout::waited_with_grace(
         DAEMON_TIMEOUT_GRACE,
         || "the fnox daemon".to_string(),
@@ -682,7 +684,7 @@ async fn store_foreground_values(
     .await;
     let response = match stored {
         Err(error @ FnoxError::TimedOut { .. }) => {
-            tracing::debug!("{error}; not caching the values resolved here");
+            tracing::debug!("{error}; not waiting for it to cache the values resolved here");
             return Ok(());
         }
         stored => stored?,
