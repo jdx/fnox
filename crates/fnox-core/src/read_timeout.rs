@@ -97,6 +97,26 @@ pub async fn bounded_with_grace<T>(
     what: impl FnOnce() -> String,
     fut: impl Future<Output = Result<T>>,
 ) -> Result<T> {
+    bounded_at(grace, true, what, fut).await
+}
+
+/// As [`bounded_with_grace`], for a wait that is not a read, such as handing
+/// resolved values to the daemon to cache. Giving up on it does not count as
+/// a timed-out read for [`fired`].
+pub async fn waited_with_grace<T>(
+    grace: Duration,
+    what: impl FnOnce() -> String,
+    fut: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    bounded_at(grace, false, what, fut).await
+}
+
+async fn bounded_at<T>(
+    grace: Duration,
+    is_read: bool,
+    what: impl FnOnce() -> String,
+    fut: impl Future<Output = Result<T>>,
+) -> Result<T> {
     let Some(deadline) = current() else {
         return fut.await;
     };
@@ -104,7 +124,9 @@ pub async fn bounded_with_grace<T>(
     match tokio::time::timeout_at(at, fut).await {
         Ok(result) => result,
         Err(_) => {
-            deadline.fired.store(true, Ordering::Release);
+            if is_read {
+                deadline.fired.store(true, Ordering::Release);
+            }
             Err(FnoxError::TimedOut {
                 what: what(),
                 timeout: format_duration(deadline.timeout),
@@ -163,6 +185,21 @@ mod tests {
         // The scope's deadline does not leak out of it (no test starts a
         // process-wide one).
         assert!(remaining().is_none());
+    }
+
+    #[tokio::test]
+    async fn giving_up_on_a_wait_that_is_not_a_read_does_not_fire() {
+        let result = scope(Some(Duration::from_millis(50)), async {
+            let wait = waited_with_grace(Duration::ZERO, || "the fnox daemon".to_string(), async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(())
+            })
+            .await;
+            assert!(!fired());
+            wait
+        })
+        .await;
+        assert!(matches!(result, Err(FnoxError::TimedOut { .. })));
     }
 
     #[tokio::test]

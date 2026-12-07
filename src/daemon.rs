@@ -665,7 +665,7 @@ async fn store_foreground_values(
     }
     // Under `--timeout`, a daemon kept busy by another request must not hold
     // up a value already resolved; it just goes uncached.
-    let stored = fnox_core::read_timeout::bounded_with_grace(
+    let stored = fnox_core::read_timeout::waited_with_grace(
         DAEMON_TIMEOUT_GRACE,
         || "the fnox daemon".to_string(),
         call_or_start(
