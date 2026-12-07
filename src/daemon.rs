@@ -663,18 +663,31 @@ async fn store_foreground_values(
         );
         return Ok(());
     }
-    match call_or_start(
-        ctx,
-        config,
-        Request::StoreResolved(StoreResolvedRequest {
-            request,
-            fingerprint,
-            values,
-            epoch,
-        }),
+    // Under `--timeout`, a daemon kept busy by another request must not hold
+    // up a value already resolved; it just goes uncached.
+    let stored = fnox_core::read_timeout::bounded_with_grace(
+        DAEMON_TIMEOUT_GRACE,
+        || "the fnox daemon".to_string(),
+        call_or_start(
+            ctx,
+            config,
+            Request::StoreResolved(StoreResolvedRequest {
+                request,
+                fingerprint,
+                values,
+                epoch,
+            }),
+        ),
     )
-    .await?
-    {
+    .await;
+    let response = match stored {
+        Err(error @ FnoxError::TimedOut { .. }) => {
+            tracing::debug!("{error}; not caching the values resolved here");
+            return Ok(());
+        }
+        stored => stored?,
+    };
+    match response {
         Response::Ok => Ok(()),
         Response::Error { message } => Err(FnoxError::Config(message)),
         _ => Err(FnoxError::Config(
@@ -1325,6 +1338,18 @@ pub(crate) fn described_socket(config: &Config) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `request` with its `timeout_ms` set to what is left of `--timeout` now,
+/// so time spent before sending it (such as starting the daemon) counts.
+#[cfg(any(unix, windows))]
+fn with_time_left(mut request: Request) -> Request {
+    match &mut request {
+        Request::ResolveBatch(req) if req.timeout_ms.is_some() => req.timeout_ms = timeout_ms(),
+        Request::ResolveOne(req) if req.timeout_ms.is_some() => req.timeout_ms = timeout_ms(),
+        _ => {}
+    }
+    request
+}
+
 async fn call_or_start(
     ctx: &ResolveContext,
     config: &Config,
@@ -1343,11 +1368,14 @@ async fn call_or_start(
     #[cfg(any(unix, windows))]
     {
         let path = socket_path_for_context(ctx, uses_user_socket(config));
-        match call(path.clone(), request.clone()).await {
+        match call(path.clone(), with_time_left(request.clone())).await {
             Ok(response) => Ok(response),
             Err(e) if e.is_socket_missing() => {
                 start_background_for_context(ctx, Some(config)).await?;
-                call(path, request).await.map_err(into_fnox_error)
+                // Starting the daemon used some of the `--timeout`
+                call(path, with_time_left(request))
+                    .await
+                    .map_err(into_fnox_error)
             }
             Err(e) => Err(into_fnox_error(e)),
         }

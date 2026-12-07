@@ -57,8 +57,9 @@ pub fn start(timeout: Duration) -> Result<()> {
     Ok(())
 }
 
-/// Run `fut` with provider reads failing `timeout` from now, or with no
-/// deadline when `timeout` is `None`.
+/// Run `fut` with provider reads failing `timeout` from now. With `None`,
+/// `fut` gets no deadline of its own and keeps whichever one is already in
+/// effect, if any.
 pub async fn scope<F: Future<Output = Result<T>>, T>(
     timeout: Option<Duration>,
     fut: F,
