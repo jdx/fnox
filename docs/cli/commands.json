@@ -3301,8 +3301,8 @@
               {
                 "name": "vault",
                 "usage": "--vault <VAULT>",
-                "help": "Default Proton Pass vault (type `proton-pass` only)",
-                "help_first_line": "Default Proton Pass vault (type `proton-pass` only)",
+                "help": "Vault to read secrets from (types `1password` and `proton-pass` only)",
+                "help_first_line": "Vault to read secrets from (types `1password` and `proton-pass` only)",
                 "short": [],
                 "long": ["vault"],
                 "hide": false,
@@ -3342,6 +3342,12 @@
               {
                 "code": "fnox provider add op 1password",
                 "header": "Add a 1Password provider",
+                "help": null,
+                "lang": ""
+              },
+              {
+                "code": "fnox provider add op 1password --vault Engineering",
+                "header": "Add a 1Password provider that reads from the Engineering vault",
                 "help": null,
                 "lang": ""
               },

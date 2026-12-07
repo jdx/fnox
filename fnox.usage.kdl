@@ -968,7 +968,7 @@ See also:
         flag --plugin help="Lua plugin name or path (type `lua` only; default: the provider name)" {
             arg <PLUGIN>
         }
-        flag --vault help="Default Proton Pass vault (type `proton-pass` only)" {
+        flag --vault help="Vault to read secrets from (types `1password` and `proton-pass` only)" {
             arg <VAULT>
         }
         flag "-h --help" help="Print help" action=help builtin=#true
@@ -1008,6 +1008,7 @@ See also:
             }
         }
         example "fnox provider add op 1password" header="Add a 1Password provider"
+        example "fnox provider add op 1password --vault Engineering" header="Add a 1Password provider that reads from the Engineering vault"
         example "fnox provider add sync-age age --global" header="Add an age provider to the global config"
         example "fnox provider add corp lua --plugin fnox-plugin-corp" header="Add a Lua plugin provider"
     }

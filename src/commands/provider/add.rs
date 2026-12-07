@@ -19,6 +19,10 @@ use super::ProviderType;
 #[usage(
     example("fnox provider add op 1password", header = "Add a 1Password provider"),
     example(
+        "fnox provider add op 1password --vault Engineering",
+        header = "Add a 1Password provider that reads from the Engineering vault"
+    ),
+    example(
         "fnox provider add sync-age age --global",
         header = "Add an age provider to the global config"
     ),
@@ -44,7 +48,7 @@ pub struct AddCommand {
     #[usage(long)]
     pub plugin: Option<String>,
 
-    /// Default Proton Pass vault (type `proton-pass` only)
+    /// Vault to read secrets from (types `1password` and `proton-pass` only)
     #[usage(long)]
     pub vault: Option<String>,
 }
@@ -57,9 +61,15 @@ impl AddCommand {
             self.provider_type
         );
 
-        if self.vault.is_some() && self.provider_type != ProviderType::ProtonPass {
+        if self.vault.is_some()
+            && !matches!(
+                self.provider_type,
+                ProviderType::OnePassword | ProviderType::ProtonPass
+            )
+        {
             return Err(FnoxError::Config(
-                "--vault is only supported for provider type 'proton-pass'".to_string(),
+                "--vault is only supported for provider types '1password' and 'proton-pass'"
+                    .to_string(),
             ));
         }
         if self.plugin.is_some() && self.provider_type != ProviderType::Lua {
@@ -129,7 +139,9 @@ impl AddCommand {
         // Create a template provider config based on type
         let provider_config = match self.provider_type {
             ProviderType::OnePassword => crate::config::ProviderConfig::OnePassword {
-                vault: OptionStringOrSecretRef::literal("default"),
+                vault: OptionStringOrSecretRef::literal(
+                    self.vault.clone().unwrap_or_else(|| "default".to_string()),
+                ),
                 account: OptionStringOrSecretRef::none(),
                 token: OptionStringOrSecretRef::none(),
                 auth_command: None,
