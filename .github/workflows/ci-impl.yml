@@ -97,7 +97,9 @@ jobs:
             runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=cache
             tranche: 1
     runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
-    timeout-minutes: 20
+    # GitHub-hosted macOS runs the bats tranches several times slower than
+    # Namespace does, close to the per-attempt limit.
+    timeout-minutes: ${{ inputs.trusted && 20 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,7 +232,7 @@ jobs:
           KEEPASS_PASSWORD: fnox-test-password
           BATS_FILTER_TAGS: ${{ (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-plz')) && '!expensive' || '' }}
         with:
-          timeout_minutes: 10
+          timeout_minutes: ${{ inputs.trusted && 10 || 20 }}
           max_attempts: 3
           command: mise run test:bats
 
