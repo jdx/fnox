@@ -267,7 +267,11 @@ jobs:
           - os: ubuntu-latest
             runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
     runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
-    timeout-minutes: 20
+    # Untrusted runs (Renovate's pushes to main included) build cold on
+    # GitHub-hosted runners until one of them succeeds on main and saves the
+    # mbx cache. A cold run on macos-latest takes about 30 minutes, so with a
+    # 20-minute limit it was cancelled every time and never saved the cache.
+    timeout-minutes: ${{ inputs.trusted && 20 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -340,7 +344,8 @@ jobs:
       - name: Check formatting
         uses: jdx/workflows/retry@292d647ab33822f4f2f10b6704310f979ef80fb4 # v1.3.2
         with:
-          timeout_minutes: 5
+          # hk's clippy step compiles from nothing on a cold untrusted run.
+          timeout_minutes: ${{ inputs.trusted && 5 || 15 }}
           max_attempts: 3
           command: mise run lint
         env:
