@@ -96,7 +96,7 @@ jobs:
             exit 1
           fi
       - if: matrix.os == 'macos-latest'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           package-manager-cache: false
@@ -500,7 +500,7 @@ jobs:
               printf '[[artifact]]\npath = "%s"\nbin = ["Fnox.app/Contents/MacOS/fnox"]\n\n' "$asset"
             done
           } > release-assets/packslip.toml
-      - uses: jdx/packslip@9d5b1c469ba90d26b6dbd0a0162e84a95da524d5 # v1.11.5
+      - uses: jdx/packslip@85105b1b987eb6f1e7c90e8a7bb84ac204370749 # v1.11.6
         env:
           # Override the workflow's PAT; Packslip only needs this job's token.
           GITHUB_TOKEN: ${{ github.token }}
