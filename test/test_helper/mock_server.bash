@@ -20,7 +20,7 @@ start_mock_server() {
 	printf '%s\n' "$respond_src" >"$TEST_TEMP_DIR/mock_respond.py"
 
 	cat >"$TEST_TEMP_DIR/mock_server.py" <<'PYEOF'
-import http.server, json, os
+import http.server, json, os, socketserver
 
 LOG = os.environ["MOCK_LOG"]
 PORT_FILE = os.environ["MOCK_PORT_FILE"]
@@ -60,8 +60,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+# HTTPServer.server_bind looks up the host's fully qualified name with
+# socket.getfqdn, a reverse DNS lookup that can take seconds on GitHub's macOS
+# runners. Tests only need the port, so bind without that lookup.
+class Server(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
 # Bind to port 0 so the OS picks a free port, then publish it for the test.
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+server = Server(("127.0.0.1", 0), Handler)
 with open(PORT_FILE, "w") as f:
     f.write(str(server.server_address[1]))
     f.flush()
