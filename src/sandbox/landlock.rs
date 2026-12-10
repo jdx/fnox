@@ -1446,6 +1446,11 @@ mod tests {
                     &raw const program,
                 )
             };
+            // Held until the check is over, since closing a listener frees
+            // its place for another.
+            // SAFETY: a successful call returns a descriptor that is ours.
+            let _listener =
+                (listener >= 0).then(|| unsafe { OwnedFd::from_raw_fd(listener as RawFd) });
             let dir = tempfile::tempdir().unwrap();
             let ruleset = Ruleset::default()
                 .handle_access(AccessFs::from_all(LANDLOCK_ABI))
