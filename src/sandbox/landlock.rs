@@ -208,13 +208,7 @@ impl Confinement {
         let outcome = (|| {
             let listener = match receive(&ours) {
                 Received::Listener(listener) => listener,
-                Received::Failed(step, errno) => {
-                    return Err(format!(
-                        "{}: {}",
-                        step.describe(),
-                        io::Error::from_raw_os_error(errno)
-                    ));
-                }
+                Received::Failed(step, errno) => return Err(step.failure(errno)),
                 Received::Nothing => return Err("the test process exited early".to_string()),
             };
             if !wait_readable(listener.as_raw_fd(), 5000) {
@@ -689,6 +683,22 @@ impl Step {
             Self::Channel => "handing the seccomp listener to fnox",
             Self::Descriptors => "closing inherited descriptors",
         }
+    }
+
+    /// Why this step failed with `errno`.
+    fn failure(self, errno: i32) -> String {
+        let what = self.describe();
+        // The kernel allows one user notification listener among a process's
+        // filters, and some container runtimes keep one for themselves.
+        if matches!(self, Self::Seccomp) && errno == libc::EBUSY {
+            return format!(
+                "{what}: a seccomp listener is already installed, as container runtimes such \
+                 as Sysbox do, and the kernel allows only one. The landlock sandbox cannot \
+                 run here; try `sandbox_backend = \"bwrap\"`, which needs unprivileged user \
+                 namespaces"
+            );
+        }
+        format!("{what}: {}", io::Error::from_raw_os_error(errno))
     }
 }
 
@@ -1402,6 +1412,64 @@ mod tests {
             libc::SYS_socket,
             [domain as u64, kind as u64, protocol as u64, 0, 0, 0],
         )
+    }
+
+    #[test]
+    fn explains_a_listener_that_is_already_held() {
+        // Filters belong to the thread that installs them, and to what it
+        // forks, so this one goes away with the thread.
+        std::thread::spawn(|| {
+            // Notifies on a system call nothing here makes, so it never
+            // has to be answered.
+            let program = [
+                bpf::load(0),
+                libc::sock_filter {
+                    code: bpf::JEQ,
+                    jt: 0,
+                    jf: 1,
+                    k: libc::SYS_mount as u32,
+                },
+                bpf::ret(libc::SECCOMP_RET_USER_NOTIF),
+                bpf::ret(libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = libc::sock_fprog {
+                len: program.len() as libc::c_ushort,
+                filter: program.as_ptr().cast_mut(),
+            };
+            // SAFETY: both calls take integers or a pointer to a live filter.
+            let listener = unsafe {
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                libc::syscall(
+                    libc::SYS_seccomp,
+                    libc::SECCOMP_SET_MODE_FILTER,
+                    libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+                    &raw const program,
+                )
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let ruleset = Ruleset::default()
+                .handle_access(AccessFs::from_all(LANDLOCK_ABI))
+                .and_then(|ruleset| ruleset.create())
+                .ok()
+                .and_then(Option::<OwnedFd>::from);
+            // A machine without seccomp listeners or Landlock cannot show this.
+            let (true, Some(ruleset), true) = (listener >= 0, ruleset, check_abi().is_ok()) else {
+                return;
+            };
+            let confinement = Confinement {
+                dir,
+                ruleset,
+                filter: filter(),
+            };
+            let error = confinement.check().unwrap_err().to_string();
+            assert!(
+                error.contains("a seccomp listener is already installed"),
+                "{error}"
+            );
+            assert!(error.contains("sandbox_backend = \"bwrap\""), "{error}");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

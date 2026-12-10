@@ -287,6 +287,7 @@ It differs from `bwrap` in a few ways:
 - **Only standard input, output, and error are passed on.** Other file descriptors fnox inherits are closed when the command starts, because a file opened before the sandbox keeps its access.
 - **Leftover processes are stopped.** When the command exits, fnox stops any process it left running in the background. It keeps trying for up to 5 seconds; if some are still running after that, fnox exits with an error instead of the command's status.
 - **fnox must be able to read the command's memory** to see where it connects. With `kernel.yama.ptrace_scope` at 2 or 3, the sandbox fails to start.
+- **fnox needs the seccomp listener.** The kernel allows a process only one, so the sandbox fails to start where something else already holds it, as the Sysbox container runtime does. Use `bwrap` there if it can create user namespaces.
 
 Like `bwrap`, it fails before any secret is resolved if the kernel can't run it.
 
