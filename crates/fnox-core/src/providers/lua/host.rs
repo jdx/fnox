@@ -369,17 +369,19 @@ async fn run_command(command: Value, opts: Option<Table>) -> mlua::Result<CmdOut
 
     let mut child = cmd.spawn().into_lua_err()?;
     // Feed stdin while the output is read: a child that writes before it has
-    // consumed all of its input would otherwise block on a full pipe.
-    let writer = match (stdin_data, child.stdin.take()) {
-        (Some(data), Some(stdin)) => Some(tokio::spawn(async move {
-            crate::child_stdin::write_all(stdin, &data).await
-        })),
-        _ => None,
+    // consumed all of its input would otherwise block on a full pipe. Both are
+    // futures of this one, not a spawned task, so a timeout that drops this
+    // command also stops the write and restores SIGPIPE before fnox prints.
+    let stdin = child.stdin.take();
+    let write = async {
+        match (stdin_data, stdin) {
+            (Some(data), Some(stdin)) => crate::child_stdin::write_all(stdin, &data).await,
+            _ => Ok(()),
+        }
     };
-    let output = child.wait_with_output().await.into_lua_err()?;
-    if let Some(writer) = writer {
-        writer.await.into_lua_err()?.into_lua_err()?;
-    }
+    let (written, output) = tokio::join!(write, child.wait_with_output());
+    let output = output.into_lua_err()?;
+    written.into_lua_err()?;
     Ok(CmdOutput {
         status: output.status.code(),
         stdout: output.stdout,

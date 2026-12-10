@@ -104,3 +104,36 @@ EOF2
 	refute_line "fnox_exit=0"
 	assert_output --partial "not currently signed in"
 }
+
+# A read that times out falls back to the secret's default, which fnox then
+# prints. A Lua plugin still writing to a command's stdin at that point must
+# not leave SIGPIPE ignored, or printing to a closed stdout panics instead of
+# ending fnox quietly.
+@test "a timed-out Lua command write does not stop a closed stdout ending fnox" {
+	mkdir -p plugins
+	cat >plugins/stuck.lua <<'LUA'
+local cmd = require("fnox.cmd")
+return {
+  get = function(ctx, ref)
+    -- More than a pipe holds, to a command that never reads it.
+    cmd.run("sleep 10", { stdin = string.rep("x", 1000000) })
+    return "unreachable"
+  end,
+}
+LUA
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.stuck]
+type = "lua"
+plugin = "./plugins/stuck.lua"
+
+[secrets]
+STUCK = { provider = "stuck", value = "x", default = "fallback" }
+EOF2
+
+	run bash -c '"$FNOX_BIN" get STUCK --timeout 1s | false; echo "fnox_exit=${PIPESTATUS[0]}"'
+	refute_output --partial "panicked"
+	refute_output --partial "failed printing to stdout"
+	refute_line "fnox_exit=1"
+}
