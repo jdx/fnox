@@ -12,7 +12,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use mlua::{ExternalResult, Lua, LuaSerdeExt, Table, Value, Variadic};
 use std::collections::HashMap;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 
 /// Raised by `fnox.auth_error`; mapped to an authentication failure so fnox
 /// can offer the provider's `auth_command`.
@@ -372,20 +371,14 @@ async fn run_command(command: Value, opts: Option<Table>) -> mlua::Result<CmdOut
     // Feed stdin while the output is read: a child that writes before it has
     // consumed all of its input would otherwise block on a full pipe.
     let writer = match (stdin_data, child.stdin.take()) {
-        (Some(data), Some(mut stdin)) => Some(tokio::spawn(async move {
-            let result = stdin.write_all(&data).await;
-            drop(stdin);
-            result
+        (Some(data), Some(stdin)) => Some(tokio::spawn(async move {
+            crate::child_stdin::write_all(stdin, &data).await
         })),
         _ => None,
     };
     let output = child.wait_with_output().await.into_lua_err()?;
     if let Some(writer) = writer {
-        match writer.await.into_lua_err()? {
-            // The child exited without reading all of its input
-            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
-            result => result.into_lua_err()?,
-        }
+        writer.await.into_lua_err()?.into_lua_err()?;
     }
     Ok(CmdOutput {
         status: output.status.code(),

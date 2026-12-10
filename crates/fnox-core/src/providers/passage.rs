@@ -120,8 +120,8 @@ impl PassageProvider {
 
         let mut child = cmd.spawn().map_err(Self::cli_error)?;
 
-        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(input.as_bytes())
+        if let (Some(input), Some(pipe)) = (stdin, child.stdin.take()) {
+            crate::child_stdin::write_all(pipe, input.as_bytes())
                 .await
                 .map_err(|e| FnoxError::ProviderCliFailed {
                     provider: "passage".to_string(),
@@ -129,7 +129,6 @@ impl PassageProvider {
                     hint: "This is an internal error".to_string(),
                     url: URL.to_string(),
                 })?;
-            drop(pipe);
         }
 
         // Forward stderr to the terminal as it arrives while also keeping it for error

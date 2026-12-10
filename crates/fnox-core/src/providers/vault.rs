@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use serde_json::json;
 use std::process::Stdio;
 use std::sync::Once;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 const URL: &str = "https://fnox.jdx.dev/providers/vault";
@@ -263,25 +262,23 @@ impl HashiCorpVaultProvider {
         })?;
 
         if let Some(input) = stdin {
-            let mut child_stdin =
-                child
-                    .stdin
-                    .take()
-                    .ok_or_else(|| FnoxError::ProviderCliFailed {
-                        provider: PROVIDER_NAME.to_string(),
-                        details: "Vault child process did not expose piped stdin".to_string(),
-                        hint: "This is an internal error".to_string(),
-                        url: URL.to_string(),
-                    })?;
-            child_stdin.write_all(input.as_bytes()).await.map_err(|e| {
-                FnoxError::ProviderCliFailed {
+            let child_stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| FnoxError::ProviderCliFailed {
+                    provider: PROVIDER_NAME.to_string(),
+                    details: "Vault child process did not expose piped stdin".to_string(),
+                    hint: "This is an internal error".to_string(),
+                    url: URL.to_string(),
+                })?;
+            crate::child_stdin::write_all(child_stdin, input.as_bytes())
+                .await
+                .map_err(|e| FnoxError::ProviderCliFailed {
                     provider: PROVIDER_NAME.to_string(),
                     details: format!("Failed to write secret to Vault stdin: {e}"),
                     hint: "This is an internal error".to_string(),
                     url: URL.to_string(),
-                }
-            })?;
-            drop(child_stdin);
+                })?;
         }
 
         let output = child

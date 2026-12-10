@@ -442,7 +442,6 @@ fn staged_files(dir: &Path) -> Result<(PathBuf, Vec<StagedFile>)> {
 
 /// Blob sizes for all staged files in a single `git cat-file --batch-check`.
 fn staged_sizes(top: &Path, files: &[StagedFile]) -> Result<Vec<u64>> {
-    use std::io::Write;
     use std::process::Stdio;
 
     if files.is_empty() {
@@ -460,7 +459,9 @@ fn staged_sizes(top: &Path, files: &[StagedFile]) -> Result<Vec<u64>> {
     let input: String = files.iter().map(|f| format!("{}\n", f.sha)).collect();
     let mut stdin = child.stdin.take().expect("piped stdin");
     // Write from a thread so a full stdout pipe cannot deadlock a large input.
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let writer = std::thread::spawn(move || {
+        fnox_core::child_stdin::write_all_blocking(&mut stdin, input.as_bytes())
+    });
     let output = child
         .wait_with_output()
         .map_err(|err| FnoxError::Config(format!("Failed to run git: {err}")))?;

@@ -69,3 +69,38 @@ EOF2
 	assert_line "proxy=1"
 	assert_line "child=0"
 }
+
+# A provider CLI that fails early, say because it is not signed in, can exit
+# without reading what fnox writes to its stdin. fnox used to die of SIGPIPE
+# on that write, exiting 141 with no message. It must report the CLI's error.
+@test "a provider CLI that exits without reading its input does not kill fnox" {
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	cat >"$TEST_TEMP_DIR/bin/op" <<'STUB'
+#!/usr/bin/env bash
+echo '[ERROR] 2026/12/10 00:00:00 You are not currently signed in.' >&2
+exit 1
+STUB
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	export OP_SERVICE_ACCOUNT_TOKEN=test-token
+
+	# An item name larger than a pipe holds makes the `op inject` template
+	# fill the pipe, so fnox's write always meets the closed end.
+	big=$(head -c 100000 /dev/zero | tr '\0' x)
+	cat >fnox.toml <<EOF2
+root = true
+
+[providers.op]
+type = "1password"
+vault = "test"
+
+[secrets]
+BIG = { provider = "op", value = "$big", if_missing = "error" }
+SMALL = { provider = "op", value = "small", if_missing = "error" }
+EOF2
+
+	run bash -c '"$FNOX_BIN" --non-interactive export; echo "fnox_exit=$?"'
+	refute_line "fnox_exit=141"
+	refute_line "fnox_exit=0"
+	assert_output --partial "not currently signed in"
+}

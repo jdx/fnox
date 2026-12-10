@@ -411,7 +411,6 @@ pub(super) mod native {
         input: Option<&[u8]>,
         needed_for: Option<&str>,
     ) -> std::result::Result<Vec<u8>, (i32, String)> {
-        use std::io::Write;
         use std::process::{Command, Stdio};
 
         let executable = touch_id_helper_executable()?;
@@ -438,7 +437,9 @@ pub(super) mod native {
             return Err((status, details));
         }
         let mut stdin = child.stdin.take().expect("Touch ID helper stdin was piped");
-        if let Err(error) = stdin.write_all(&[super::TOUCH_ID_HELPER_APPROVAL]) {
+        if let Err(error) =
+            crate::child_stdin::write_all_blocking(&mut stdin, &[super::TOUCH_ID_HELPER_APPROVAL])
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err((
@@ -447,7 +448,7 @@ pub(super) mod native {
             ));
         }
         if let Some(input) = input {
-            let write_result = stdin.write_all(input);
+            let write_result = crate::child_stdin::write_all_blocking(&mut stdin, input);
             if let Err(error) = write_result {
                 let _ = child.kill();
                 let _ = child.wait();
