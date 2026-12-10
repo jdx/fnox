@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.52.1](https://github.com/jdx/fnox/compare/v1.52.0..v1.52.1) - 2026-12-10
+
+### 🐛 Bug Fixes
+
+- **(provider)** show a provider CLI's error when it exits without reading stdin by [@jdx](https://github.com/jdx) in [#1364](https://github.com/jdx/fnox/pull/1364)
+- **(proxy)** explain a landlock sandbox start failure under another seccomp listener by [@jdx](https://github.com/jdx) in [#1368](https://github.com/jdx/fnox/pull/1368)
+
+### 🧪 Testing
+
+- stop the read timeout tests' fake op dying of SIGPIPE by [@jdx](https://github.com/jdx) in [#1363](https://github.com/jdx/fnox/pull/1363)
+
+### 🛡️ Security
+
+- **(deps)** update mise tools to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1356](https://github.com/jdx/fnox/pull/1356)
+
+### 🔍 Other Changes
+
+- **(ci)** update mbx action to v1.10.0 so empty cache volumes restore from the GitHub cache by [@jdx](https://github.com/jdx) in [#1370](https://github.com/jdx/fnox/pull/1370)
+- **(deps)** update p521 and replace yanked dependencies by [@jdx](https://github.com/jdx) in [#1369](https://github.com/jdx/fnox/pull/1369)
+- give cold untrusted ci-other runs time to finish and save their cache by [@jdx](https://github.com/jdx) in [#1359](https://github.com/jdx/fnox/pull/1359)
+- stop macOS bats tranches timing out on Renovate runs by [@jdx](https://github.com/jdx) in [#1361](https://github.com/jdx/fnox/pull/1361)
+- make binary smoke checks reliable under pipefail by [@jdx](https://github.com/jdx) in [#1366](https://github.com/jdx/fnox/pull/1366)
+
+### 📦️ Dependency Updates
+
+- update rust crate usage-rs to v7.6.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1352](https://github.com/jdx/fnox/pull/1352)
+- update github actions by [@renovate[bot]](https://github.com/renovate[bot]) in [#1355](https://github.com/jdx/fnox/pull/1355)
+- update rust crates by [@renovate[bot]](https://github.com/renovate[bot]) in [#1357](https://github.com/jdx/fnox/pull/1357)
+- update dependency infisical to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1360](https://github.com/jdx/fnox/pull/1360)
+- update dependency infisical to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1362](https://github.com/jdx/fnox/pull/1362)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1358](https://github.com/jdx/fnox/pull/1358)
+
 ## [1.52.0](https://github.com/jdx/fnox/compare/v1.51.0..v1.52.0) - 2026-12-07
 
 ### 🚀 Features
