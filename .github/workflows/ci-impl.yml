@@ -64,7 +64,7 @@ jobs:
       - name: Install Rust components
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
       # After rustup, so the GitHub cache key sees the rustc the build uses.
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-build-v2
@@ -251,7 +251,7 @@ jobs:
           fetch_from_github: false
       # Saves only on pushes to main; pull requests restore only, so they
       # cannot poison the cache.
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         with:
           cache-generation: ci-v2
       - name: Check Windows build
@@ -310,7 +310,7 @@ jobs:
             ~/.cargo/git
             ~/.cargo/.global-cache
             ${{ runner.os == 'macOS' && '~/Library/Caches/mbx' || '~/.cache/mbx' }}
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-other-v2
@@ -417,7 +417,7 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       # Its own cache key: a build without default features shares little with
       # the other jobs.
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-no-default-features-v2
