@@ -69,3 +69,71 @@ EOF2
 	assert_line "proxy=1"
 	assert_line "child=0"
 }
+
+# A provider CLI that fails early, say because it is not signed in, can exit
+# without reading what fnox writes to its stdin. fnox used to die of SIGPIPE
+# on that write, exiting 141 with no message. It must report the CLI's error.
+@test "a provider CLI that exits without reading its input does not kill fnox" {
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	cat >"$TEST_TEMP_DIR/bin/op" <<'STUB'
+#!/usr/bin/env bash
+echo '[ERROR] 2026/12/10 00:00:00 You are not currently signed in.' >&2
+exit 1
+STUB
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	export OP_SERVICE_ACCOUNT_TOKEN=test-token
+
+	# An item name larger than a pipe holds makes the `op inject` template
+	# fill the pipe, so fnox's write always meets the closed end.
+	big=$(head -c 100000 /dev/zero | tr '\0' x)
+	cat >fnox.toml <<EOF2
+root = true
+
+[providers.op]
+type = "1password"
+vault = "test"
+
+[secrets]
+BIG = { provider = "op", value = "$big", if_missing = "error" }
+SMALL = { provider = "op", value = "small", if_missing = "error" }
+EOF2
+
+	run bash -c '"$FNOX_BIN" --non-interactive export; echo "fnox_exit=$?"'
+	refute_line "fnox_exit=141"
+	refute_line "fnox_exit=0"
+	assert_output --partial "not currently signed in"
+}
+
+# A read that times out falls back to the secret's default, which fnox then
+# prints. A Lua plugin still writing to a command's stdin at that point must
+# not leave SIGPIPE ignored, or printing to a closed stdout panics instead of
+# ending fnox quietly.
+@test "a timed-out Lua command write does not stop a closed stdout ending fnox" {
+	mkdir -p plugins
+	cat >plugins/stuck.lua <<'LUA'
+local cmd = require("fnox.cmd")
+return {
+  get = function(ctx, ref)
+    -- More than a pipe holds, to a command that never reads it.
+    cmd.run("sleep 10", { stdin = string.rep("x", 1000000) })
+    return "unreachable"
+  end,
+}
+LUA
+	cat >fnox.toml <<'EOF2'
+root = true
+
+[providers.stuck]
+type = "lua"
+plugin = "./plugins/stuck.lua"
+
+[secrets]
+STUCK = { provider = "stuck", value = "x", default = "fallback" }
+EOF2
+
+	run bash -c '"$FNOX_BIN" get STUCK --timeout 1s | false; echo "fnox_exit=${PIPESTATUS[0]}"'
+	refute_output --partial "panicked"
+	refute_output --partial "failed printing to stdout"
+	refute_line "fnox_exit=1"
+}

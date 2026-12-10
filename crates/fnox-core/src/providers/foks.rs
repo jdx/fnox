@@ -202,7 +202,7 @@ impl FoksProvider {
         // stdin was configured as `piped()` above, so `take()` should always
         // return `Some`. If it doesn't, fail loudly instead of silently
         // skipping the write and blocking forever on `wait_with_output`.
-        let mut stdin = child
+        let stdin = child
             .stdin
             .take()
             .ok_or_else(|| FnoxError::ProviderCliFailed {
@@ -211,9 +211,8 @@ impl FoksProvider {
                 hint: "This is an internal error".to_string(),
                 url: PROVIDER_URL.to_string(),
             })?;
-        use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(value.as_bytes())
+        // Closing stdin signals EOF; foks treats EOF as end-of-value.
+        crate::child_stdin::write_all(stdin, value.as_bytes())
             .await
             .map_err(|e| FnoxError::ProviderCliFailed {
                 provider: PROVIDER_NAME.to_string(),
@@ -221,8 +220,6 @@ impl FoksProvider {
                 hint: "This is an internal error".to_string(),
                 url: PROVIDER_URL.to_string(),
             })?;
-        // Closing stdin signals EOF; foks treats EOF as end-of-value.
-        drop(stdin);
 
         let output = child
             .wait_with_output()

@@ -172,17 +172,14 @@ impl crate::providers::Provider for PasswordStoreProvider {
         })?;
 
         // Write value to stdin
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-
+        if let Some(stdin) = child.stdin.take() {
             // Append the terminating newline `pass` entries conventionally have; reads strip
             // exactly one, so the value round-trips byte for byte.
             let mut data = Vec::with_capacity(value.len() + 1);
             data.extend_from_slice(value.as_bytes());
             data.push(b'\n');
 
-            stdin
-                .write_all(&data)
+            crate::child_stdin::write_all(stdin, &data)
                 .await
                 .map_err(|e| FnoxError::ProviderCliFailed {
                     provider: "password-store".to_string(),
@@ -190,7 +187,6 @@ impl crate::providers::Provider for PasswordStoreProvider {
                     hint: "This is an internal error".to_string(),
                     url: "https://fnox.jdx.dev/providers/password-store".to_string(),
                 })?;
-            drop(stdin); // Explicitly close stdin to signal EOF
         }
 
         let output = child

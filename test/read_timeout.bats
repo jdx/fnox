@@ -19,6 +19,10 @@ ref="${@: -1}"
 for arg in "$@"; do
 	case "$arg" in op://*) ref="$arg" ;; esac
 done
+# Like the real CLI, `op inject` reads its template before answering.
+if [ "$1" = inject ]; then
+	cat >/dev/null
+fi
 case "$ref" in
 */hang/* | */flaky/*)
 	if [ "${ref#*/flaky/}" = "$ref" ] || [ -f "$OP_STUB_HANG" ]; then

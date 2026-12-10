@@ -247,7 +247,8 @@ jobs:
         env:
           BINARY: target/${{ matrix.target }}/release/fnox
         run: |
-          if ! readelf -h "$BINARY" | grep -q 'Type:.*EXEC'; then
+          elf_header=$(readelf -h "$BINARY")
+          if ! grep -q 'Type:.*EXEC' <<< "$elf_header"; then
             echo "::error::$BINARY is not linked non-PIE; FNOX_NO_PIE did not reach build.rs"
             exit 1
           fi
@@ -257,8 +258,9 @@ jobs:
         env:
           BINARY: target/${{ matrix.target }}/release/fnox
         run: |
-          readelf -d "$BINARY" | grep NEEDED
-          if readelf -d "$BINARY" | grep -q 'NEEDED.*libudev'; then
+          elf_dynamic=$(readelf -d "$BINARY")
+          grep NEEDED <<< "$elf_dynamic"
+          if grep -q 'NEEDED.*libudev' <<< "$elf_dynamic"; then
             echo "::error::$BINARY needs libudev; the lite build should not"
             exit 1
           fi
@@ -463,7 +465,8 @@ jobs:
             bin/fnox completion "$shell" > fnox.$shell
             test -s fnox.$shell
             grep -Fq '__complete_word__' fnox.$shell
-            bin/fnox __complete_word__ --shell "$shell" --line 'fnox ge' | grep -Fq -- 'get'
+            candidates=$(bin/fnox __complete_word__ --shell "$shell" --line 'fnox ge')
+            grep -Fq -- 'get' <<< "$candidates"
           done
           bash -n fnox.bash
           zsh -n fnox.zsh
