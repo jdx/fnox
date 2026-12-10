@@ -43,7 +43,9 @@ fnox exec -- npm start
 
 ## Post-quantum keys
 
-fnox supports age's hybrid ML-KEM-768 + X25519 keys: recipients that start with `age1pq1` and identities that start with `AGE-SECRET-KEY-PQ-1`. They need no plugin. `age-keygen` creates them by default from age 1.4; on age 1.3, pass `-pq`.
+fnox supports age's hybrid ML-KEM-768 + X25519 keys: recipients that start with `age1pq1` and identities that start with `AGE-SECRET-KEY-PQ-1`. They need no plugin, but they do need fnox 1.52.0 or later. `age-keygen` creates them by default from age 1.4; on age 1.3, pass `-pq`.
+
+fnox before 1.52.0 fails on such an identity file with `identity file contains non-identity data`. Run `fnox --version` and upgrade if it is older.
 
 age does not allow post-quantum recipients to share a ciphertext with classic `age1...` X25519 or SSH recipients. If a provider's `recipients` include either, every key you add to it must be classic too:
 
@@ -53,7 +55,7 @@ age-keygen -pq=false -o ~/.config/fnox/age.txt
 
 To move a provider to post-quantum keys:
 
-1. Upgrade fnox everywhere that decrypts, including CI, to a version with post-quantum support. Older versions reject an identity file that holds a post-quantum key, even if the old key is still in it.
+1. Upgrade fnox everywhere that decrypts, including CI, to 1.52.0 or later. Older versions reject an identity file that holds a post-quantum key, even if the old key is still in it.
 2. Everyone who decrypts, including CI, creates a post-quantum key and adds it to the identity fnox decrypts with on their machine, keeping the old one. The [lookup order](#set-decryption-key) determines which identity that is, and a selected [named identity](#multiple-identities) replaces the provider's `key_file`.
 
    For an unencrypted age identity file, append the new key to that file. The command shows the default path; replace it with yours:
