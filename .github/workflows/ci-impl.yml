@@ -427,8 +427,9 @@ jobs:
         run: cargo test -p fnox-core -p fnox --no-default-features
       - name: Check the binary does not link libudev
         run: |
-          ldd target/debug/fnox
-          if ldd target/debug/fnox | grep -q libudev; then
+          dependencies=$(ldd target/debug/fnox)
+          printf '%s\n' "$dependencies"
+          if grep -q libudev <<< "$dependencies"; then
             echo "fnox built without default features links libudev" >&2
             exit 1
           fi
