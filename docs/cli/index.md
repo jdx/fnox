@@ -6,7 +6,7 @@ description: "Load secrets from encrypted files, password managers, and cloud se
 
 # `fnox`
 
-**Version:** 1.52.0
+**Version:** 1.52.1
 
 - **Usage:** `fnox [FLAGS] <SUBCOMMAND>`
 
