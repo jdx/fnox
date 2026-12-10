@@ -8,7 +8,6 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -366,9 +365,8 @@ impl OnePasswordProvider {
         })?;
 
         // Write input to stdin
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(input.as_bytes())
+        if let Some(stdin) = child.stdin.take() {
+            crate::child_stdin::write_all(stdin, input.as_bytes())
                 .await
                 .map_err(|e| FnoxError::ProviderCliFailed {
                     provider: "1Password".to_string(),

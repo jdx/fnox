@@ -1,7 +1,6 @@
 use crate::error::{FnoxError, Result};
 use crate::providers::ProviderCapability;
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 const URL: &str = "https://fnox.jdx.dev/providers/gopass";
@@ -96,8 +95,8 @@ impl GopassProvider {
 
         let mut child = cmd.spawn().map_err(Self::cli_error)?;
 
-        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(input.as_bytes())
+        if let (Some(input), Some(pipe)) = (stdin, child.stdin.take()) {
+            crate::child_stdin::write_all(pipe, input.as_bytes())
                 .await
                 .map_err(|e| FnoxError::ProviderCliFailed {
                     provider: "gopass".to_string(),
@@ -105,7 +104,6 @@ impl GopassProvider {
                     hint: "This is an internal error".to_string(),
                     url: URL.to_string(),
                 })?;
-            drop(pipe);
         }
 
         let output = child
