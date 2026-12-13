@@ -45,20 +45,26 @@ pub(crate) async fn for_secrets<F: Future>(
 /// Runs `future`, which reads some secrets only because others need them (such
 /// as a session token for another secret's provider), so that `describe` names
 /// the ones that need them. `needs` pairs each secret with what it needs, in the
-/// order the names should be listed.
+/// order the names should be listed. A needed secret in `released` also reaches
+/// the caller itself, so it stays listed beside those waiting on it.
 pub(crate) async fn for_dependents<F: Future>(
     needs: &[(&str, Vec<String>)],
+    released: &HashSet<&str>,
     future: F,
 ) -> F::Output {
     let outer = NEEDED_BY.try_with(Arc::clone).unwrap_or_default();
     NEEDED_BY
-        .scope(Arc::new(needed_by(needs, &outer)), future)
+        .scope(Arc::new(needed_by(needs, released, &outer)), future)
         .await
 }
 
 /// Extends `outer` with `needs`, naming for each needed secret the ones at the
 /// end of its chains: those that nothing else waits on.
-fn needed_by(needs: &[(&str, Vec<String>)], outer: &NeededBy) -> HashMap<String, Vec<String>> {
+fn needed_by(
+    needs: &[(&str, Vec<String>)],
+    released: &HashSet<&str>,
+    outer: &NeededBy,
+) -> HashMap<String, Vec<String>> {
     let mut direct: HashMap<&str, Vec<&str>> = HashMap::new();
     for (secret, needed) in needs {
         for dependency in needed.iter().filter(|dependency| dependency != secret) {
@@ -79,6 +85,9 @@ fn needed_by(needs: &[(&str, Vec<String>)], outer: &NeededBy) -> HashMap<String,
         }
         // A cycle has no end, so such a secret keeps its own name
         if !ends.is_empty() {
+            if released.contains(dependency) {
+                ends.insert(0, dependency.to_string());
+            }
             all.insert(dependency.to_string(), expand(&ends, outer));
         }
     }
@@ -150,7 +159,7 @@ mod tests {
         let session = vec!["SESSION".to_string()];
         // A and B need SESSION, which itself needs TOKEN
         let needs = [("A", session.clone()), ("B", session), ("SESSION", token)];
-        for_dependents(&needs, async {
+        for_dependents(&needs, &HashSet::new(), async {
             for dependency in ["SESSION", "TOKEN"] {
                 for_secrets(vec![dependency.into()], async {
                     assert_eq!(describe().as_deref(), Some("2 secrets: A, B"));
@@ -166,11 +175,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keeps_a_released_dependency_beside_those_waiting_on_it() {
+        let needs = [("A", vec!["SESSION".to_string()])];
+        for_dependents(&needs, &HashSet::from(["SESSION"]), async {
+            for_secrets(vec!["SESSION".into()], async {
+                assert_eq!(describe().as_deref(), Some("2 secrets: SESSION, A"));
+            })
+            .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn carries_the_waiting_secrets_into_a_nested_resolution() {
         let inner = vec!["INNER".to_string()];
         let outer = vec!["OUTER".to_string()];
-        for_dependents(&[("ROOT", outer)], async {
-            for_dependents(&[("OUTER", inner)], async {
+        for_dependents(&[("ROOT", outer)], &HashSet::new(), async {
+            for_dependents(&[("OUTER", inner)], &HashSet::new(), async {
                 for_secrets(vec!["INNER".into()], async {
                     assert_eq!(describe().as_deref(), Some("ROOT"));
                 })
@@ -185,7 +206,7 @@ mod tests {
     async fn keeps_its_own_name_in_a_cycle() {
         let a = vec!["A".to_string()];
         let b = vec!["B".to_string()];
-        for_dependents(&[("A", b), ("B", a)], async {
+        for_dependents(&[("A", b), ("B", a)], &HashSet::new(), async {
             for_secrets(vec!["A".into()], async {
                 assert_eq!(describe().as_deref(), Some("A"));
             })

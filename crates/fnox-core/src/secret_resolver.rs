@@ -1077,7 +1077,7 @@ pub async fn on_behalf_of<F: std::future::Future>(
     future: F,
 ) -> F::Output {
     let needs = [(secret, dependencies.into_iter().collect())];
-    crate::providers::unlocking::for_dependents(&needs, future).await
+    crate::providers::unlocking::for_dependents(&needs, &HashSet::new(), future).await
 }
 
 /// Resolves multiple secrets efficiently using batch operations when possible.
@@ -1286,62 +1286,74 @@ async fn resolve_secrets_batch_in_scope(
         })
         .collect();
 
-    for ready in &levels {
-        let level = resolve_level(
-            config,
-            profile,
-            secrets,
-            &secret_provider,
-            &no_provider,
-            ready,
-            &temp_results,
-        );
-        let level_results = crate::providers::unlocking::for_dependents(&needs, level).await?;
+    // Secrets whose values the caller can receive, not only use
+    let released: HashSet<&str> = secrets
+        .iter()
+        .filter(|(_, secret)| secret.env_mode().in_exec())
+        .map(|(key, _)| key.as_str())
+        .collect();
 
-        // Set resolved env vars so next level's providers can see them
-        for (key, value) in &level_results {
-            if let Some(val) = value {
-                env::set_var(key, val);
+    let resolve_in_order = async {
+        for ready in &levels {
+            let level_results = resolve_level(
+                config,
+                profile,
+                secrets,
+                &secret_provider,
+                &no_provider,
+                ready,
+                &temp_results,
+            )
+            .await?;
+
+            // Set resolved env vars so next level's providers can see them
+            for (key, value) in &level_results {
+                if let Some(val) = value {
+                    env::set_var(key, val);
+                }
             }
+
+            temp_results.extend(level_results);
         }
 
-        temp_results.extend(level_results);
-    }
+        // Handle any remaining secrets (cycles) - resolve best-effort
+        if !cycle.is_empty() {
+            let cycle_keys: HashSet<&str> = cycle.iter().map(|key| key.as_str()).collect();
+            let has_default_cycle = cycle.iter().any(|key| {
+                hard_default_deps.get(key).is_some_and(|refs| {
+                    refs.iter()
+                        .any(|reference| cycle_keys.contains(reference.as_str()))
+                })
+            });
+            if has_default_cycle {
+                let mut sorted_cycle = cycle.clone();
+                sorted_cycle.sort();
+                return Err(FnoxError::Config(format!(
+                    "Interpolation dependency cycle among secrets: {}",
+                    sorted_cycle.join(", ")
+                )));
+            }
 
-    // Handle any remaining secrets (cycles) - resolve best-effort
-    if !cycle.is_empty() {
-        let cycle_keys: HashSet<&str> = cycle.iter().map(|key| key.as_str()).collect();
-        let has_default_cycle = cycle.iter().any(|key| {
-            hard_default_deps.get(key).is_some_and(|refs| {
-                refs.iter()
-                    .any(|reference| cycle_keys.contains(reference.as_str()))
-            })
-        });
-        if has_default_cycle {
-            let mut sorted_cycle = cycle.clone();
-            sorted_cycle.sort();
-            return Err(FnoxError::Config(format!(
-                "Interpolation dependency cycle among secrets: {}",
-                sorted_cycle.join(", ")
-            )));
+            tracing::warn!(
+                "Detected dependency cycle among secrets: {}. Resolving best-effort.",
+                cycle.join(", ")
+            );
+            let level_results = resolve_level(
+                config,
+                profile,
+                secrets,
+                &secret_provider,
+                &no_provider,
+                &cycle,
+                &temp_results,
+            )
+            .await?;
+            temp_results.extend(level_results);
         }
 
-        tracing::warn!(
-            "Detected dependency cycle among secrets: {}. Resolving best-effort.",
-            cycle.join(", ")
-        );
-        let level = resolve_level(
-            config,
-            profile,
-            secrets,
-            &secret_provider,
-            &no_provider,
-            &cycle,
-            &temp_results,
-        );
-        let level_results = crate::providers::unlocking::for_dependents(&needs, level).await?;
-        temp_results.extend(level_results);
-    }
+        Ok::<_, FnoxError>(())
+    };
+    crate::providers::unlocking::for_dependents(&needs, &released, resolve_in_order).await?;
 
     // Build final results in the original order from the input secrets IndexMap
     let mut results = IndexMap::new();
