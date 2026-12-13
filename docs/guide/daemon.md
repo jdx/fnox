@@ -45,11 +45,32 @@ The settings are independent. `share_across_commands` shares entries within a
 daemon. `socket_scope = "user"` shares the daemon process across profiles and
 flags for the same global configuration directory and socket directory. Cache
 entries still distinguish profiles, `--no-defaults`, age key paths, and
-missing-value overrides. Warm and read from the same directory with the same
-`--if-missing` setting. With `socket_scope = "context"` (the default), profiles,
+missing-value overrides. Warm and read from the same directory.
+
+A read can use a value cached under a stricter `--if-missing` (or
+`FNOX_IF_MISSING`) override, but not under a laxer one. From strictest:
+
+| The read uses | It can use values cached with |
+| ------------- | ----------------------------- |
+| no override   | no override, `error`          |
+| `ignore`      | `ignore`, `warn`, `error`     |
+| `warn`        | `warn`, `error`               |
+| `error`       | `error`                       |
+
+So warming with `--if-missing error` covers later reads with any setting. This
+needs one daemon to see both requests, as `socket_scope = "user"` does. With
+`socket_scope = "context"` (the default), profiles,
 `--no-defaults`, age key paths, and missing-value overrides
 select separate daemons. In user scope, the first caller to start the daemon
 sets the process idle timeout.
+
+If a read asks your provider again when you expected a cached value, run it with
+`--verbose`. When the secret has a cache entry that the read couldn't use, fnox
+logs why:
+
+```
+cache miss for API_TOKEN: if_missing differs (entry=default, request=error)
+```
 
 ## Refresh a changed secret
 
@@ -93,12 +114,14 @@ fnox daemon status --verbose
 ```
 
 ```
-KEY      PROFILE  PURPOSE  AGE  IDLE LEFT  MAX LEFT
-PROD_DB  default  get      12m  2m         3m
-FOO      default  exec     2h   28m        2h
+KEY      PROFILE  PURPOSE  AGE  IDLE LEFT  MAX LEFT  IF MISSING
+PROD_DB  default  get      12m  2m         3m        -
+FOO      default  exec     2h   28m        2h        error
 ```
 
-`-` means that timer is not set. `--json` prints the same data for scripts.
+`IF MISSING` is the override the value was cached under. `CWD`, `AGE KEY FILE`
+and `NO DEFAULTS` columns appear when they limit which reads can use an entry.
+`PURPOSE` is the command that filled it. `-` means not set. `--json` prints the same data for scripts.
 
 The timers limit how long a value stays readable by other programs running as you. They don't affect a value that was already read or exported, and they are not rotation.
 

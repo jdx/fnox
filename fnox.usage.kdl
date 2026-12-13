@@ -249,7 +249,7 @@ Prints the daemon's process ID and the number of cached entries, or that it is n
 See also:
 - Daemon: https://fnox.jdx.dev/guide/daemon
 """#
-        flag "-v --verbose" help="List each cached entry (key, profile, purpose, age, and TTL time left) without its value"
+        flag "-v --verbose" help="List each cached entry (key, profile, purpose, age, TTL time left, and what limits which reads can use it) without its value"
         flag --json help="Print the status and cached entries as JSON; values are never included"
         flag "-h --help" help="Print help" action=help builtin=#true
         example "fnox daemon status" header="Show daemon status"

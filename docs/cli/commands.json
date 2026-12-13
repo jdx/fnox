@@ -589,8 +589,8 @@
               {
                 "name": "verbose",
                 "usage": "-v --verbose",
-                "help": "List each cached entry (key, profile, purpose, age, and TTL time left) without its value",
-                "help_first_line": "List each cached entry (key, profile, purpose, age, and TTL time left) without its value",
+                "help": "List each cached entry (key, profile, purpose, age, TTL time left, and what limits which reads can use it) without its value",
+                "help_first_line": "List each cached entry (key, profile, purpose, age, TTL time left, and what limits which reads can use it) without its value",
                 "short": ["v"],
                 "long": ["verbose"],
                 "hide": false,
