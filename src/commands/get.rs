@@ -210,19 +210,21 @@ impl GetCommand {
             let values = if dependencies.is_empty() {
                 Default::default()
             } else {
-                crate::daemon::resolve_batch(
+                let read = crate::daemon::resolve_batch(
                     cli,
                     &config,
                     &profile,
                     &dependencies,
                     crate::daemon::Purpose::Get,
                     true,
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::debug!("could not resolve dependencies of {}: {e}", self.key());
-                    Default::default()
-                })
+                );
+                let names = dependencies.keys().cloned();
+                crate::secret_resolver::on_behalf_of(self.key(), names, read)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::debug!("could not resolve dependencies of {}: {e}", self.key());
+                        Default::default()
+                    })
             };
             // Resolving may have overwritten supplied variables in this process
             for (key, value) in &supplied {

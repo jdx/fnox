@@ -1069,6 +1069,17 @@ fn resolve_default_value(
     Ok(Some(apply_post_processing(value, secret_config)?))
 }
 
+/// Runs `future`, which reads `dependencies` only so that `secret` can be read,
+/// so that an approval prompt raised meanwhile names `secret`.
+pub async fn on_behalf_of<F: std::future::Future>(
+    secret: &str,
+    dependencies: impl IntoIterator<Item = String>,
+    future: F,
+) -> F::Output {
+    let needs = [(secret, dependencies.into_iter().collect())];
+    crate::providers::unlocking::for_dependents(&needs, future).await
+}
+
 /// Resolves multiple secrets efficiently using batch operations when possible.
 ///
 /// Secrets are resolved in dependency order using Kahn's algorithm. If a provider
@@ -1259,8 +1270,24 @@ async fn resolve_secrets_batch_in_scope(
         }
     }
 
+    // What each secret can't be read without, so an approval prompt raised
+    // while reading a dependency names the secrets it is for. A default that
+    // only backs up a provider doesn't count.
+    let needs: Vec<(&str, Vec<String>)> = all_keys
+        .iter()
+        .map(|key| {
+            let mut needed = hard_default_deps.get(key).cloned().unwrap_or_default();
+            if let Some((provider_name, _)) = secret_provider.get(key)
+                && let Some(provider) = providers.get(provider_name)
+            {
+                needed.extend(provider.env_dependencies().iter().map(|d| d.to_string()));
+            }
+            (key.as_str(), needed)
+        })
+        .collect();
+
     for ready in &levels {
-        let level_results = resolve_level(
+        let level = resolve_level(
             config,
             profile,
             secrets,
@@ -1268,8 +1295,8 @@ async fn resolve_secrets_batch_in_scope(
             &no_provider,
             ready,
             &temp_results,
-        )
-        .await?;
+        );
+        let level_results = crate::providers::unlocking::for_dependents(&needs, level).await?;
 
         // Set resolved env vars so next level's providers can see them
         for (key, value) in &level_results {
@@ -1303,7 +1330,7 @@ async fn resolve_secrets_batch_in_scope(
             "Detected dependency cycle among secrets: {}. Resolving best-effort.",
             cycle.join(", ")
         );
-        let level_results = resolve_level(
+        let level = resolve_level(
             config,
             profile,
             secrets,
@@ -1311,8 +1338,8 @@ async fn resolve_secrets_batch_in_scope(
             &no_provider,
             &cycle,
             &temp_results,
-        )
-        .await?;
+        );
+        let level_results = crate::providers::unlocking::for_dependents(&needs, level).await?;
         temp_results.extend(level_results);
     }
 
