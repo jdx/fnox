@@ -100,17 +100,11 @@ fn expand(names: &[String], needed_by: &HashMap<String, Vec<String>>) -> Vec<Str
 }
 
 /// One line naming the secrets being resolved, or `None` outside resolution.
-/// `shown` is what the prompt already names, which is left out unless it is the
-/// only name.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn describe(shown: &str) -> Option<String> {
+pub(crate) fn describe() -> Option<String> {
     let names = UNLOCKING.try_with(Arc::clone).ok()?;
     let needed_by = NEEDED_BY.try_with(Arc::clone).unwrap_or_default();
-    let mut names = expand(&names, &needed_by);
-    if names.len() > 1 {
-        names.retain(|name| name != shown);
-    }
-    match names.as_slice() {
+    match expand(&names, &needed_by).as_slice() {
         [] => None,
         [name] => Some(list(std::slice::from_ref(name))),
         names => Some(format!("{} secrets: {}", names.len(), list(names))),
@@ -138,16 +132,16 @@ mod tests {
 
     #[tokio::test]
     async fn describes_the_innermost_secrets() {
-        assert_eq!(describe(""), None);
+        assert_eq!(describe(), None);
         for_secrets(vec!["A".into(), "B".into()], async {
-            assert_eq!(describe("").as_deref(), Some("2 secrets: A, B"));
+            assert_eq!(describe().as_deref(), Some("2 secrets: A, B"));
             for_secrets(vec!["B".into()], async {
-                assert_eq!(describe("").as_deref(), Some("B"));
+                assert_eq!(describe().as_deref(), Some("B"));
             })
             .await;
         })
         .await;
-        assert_eq!(describe(""), None);
+        assert_eq!(describe(), None);
     }
 
     #[tokio::test]
@@ -160,23 +154,18 @@ mod tests {
         ];
         for_dependents(&needs, async {
             for_secrets(vec!["SESSION".into()], async {
-                assert_eq!(describe("SESSION").as_deref(), Some("2 secrets: A, B"));
-                // Read through another item, such as an age identity
-                assert_eq!(
-                    describe("age-key").as_deref(),
-                    Some("3 secrets: A, B, SESSION")
-                );
+                assert_eq!(describe().as_deref(), Some("3 secrets: A, B, SESSION"));
             })
             .await;
             for_secrets(vec!["TOKEN".into()], async {
                 assert_eq!(
-                    describe("TOKEN").as_deref(),
-                    Some("3 secrets: SESSION, A, B")
+                    describe().as_deref(),
+                    Some("4 secrets: SESSION, A, B, TOKEN")
                 );
             })
             .await;
             for_secrets(vec!["C".into()], async {
-                assert_eq!(describe("C").as_deref(), Some("C"));
+                assert_eq!(describe().as_deref(), Some("C"));
             })
             .await;
         })
@@ -188,7 +177,7 @@ mod tests {
         for_dependents(&[("ROOT", vec!["OUTER".to_string()])], async {
             for_dependents(&[("OUTER", vec!["INNER".to_string()])], async {
                 for_secrets(vec!["INNER".into()], async {
-                    assert_eq!(describe("INNER").as_deref(), Some("2 secrets: ROOT, OUTER"));
+                    assert_eq!(describe().as_deref(), Some("3 secrets: ROOT, OUTER, INNER"));
                 })
                 .await;
             })
@@ -201,7 +190,7 @@ mod tests {
     async fn bounds_a_long_list() {
         let names: Vec<_> = (0..20_000).map(|n| format!("SECRET_{n:057}")).collect();
         for_secrets(names, async {
-            let description = describe("").unwrap();
+            let description = describe().unwrap();
             assert!(description.starts_with("20000 secrets: SECRET_"));
             assert!(description.ends_with(" not listed"));
             assert!(description.len() < MAX_LIST_BYTES + 64);
