@@ -367,7 +367,11 @@ impl BitwardenProvider {
         collection: &str,
         reference: &str,
     ) -> Result<String> {
-        let args = ["items", "--collectionid", collection, "--search", reference];
+        let mut args = vec!["items", "--collectionid", collection];
+        // An ID is matched here, against the whole collection, not left to `--search`
+        if !is_item_id(reference) {
+            args.extend(["--search", reference]);
+        }
         let mut cmd = self.build_bw_list_command(&args)?;
         let output = self.execute_command(&mut cmd).await?;
         let mut items = parse_list_entries("items", &output)?;
@@ -586,10 +590,24 @@ fn select_entry(kind: &str, name: &str, entries: Vec<BitwardenListEntry>) -> Res
 
 /// Takes the entry whose ID is `reference`, or else selects one by name.
 fn select_item_by_id_or_name(reference: &str, entries: Vec<BitwardenListEntry>) -> Result<String> {
-    if entries.iter().any(|e| e.id.as_deref() == Some(reference)) {
-        return Ok(reference.to_string());
+    // IDs are matched in any case, as `bw get` does
+    let by_id = entries
+        .iter()
+        .filter_map(|e| e.id.as_ref())
+        .find(|id| id.eq_ignore_ascii_case(reference));
+    match by_id {
+        Some(id) => Ok(id.clone()),
+        None => select_entry("item", reference, entries),
     }
-    select_entry("item", reference, entries)
+}
+
+/// Whether `reference` has the form of a Bitwarden item ID (a GUID).
+fn is_item_id(reference: &str) -> bool {
+    reference.len() == 36
+        && reference.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 fn bw_session_token() -> Option<String> {
@@ -742,12 +760,19 @@ mod tests {
     fn collection_lookup_accepts_an_item_id_or_a_name() {
         let json = r#"[{"id": "item-id", "name": "Database"}]"#;
 
-        for reference in ["item-id", "Database"] {
+        for reference in ["item-id", "ITEM-ID", "Database"] {
             let entries = parse_list_entries("items", json).unwrap();
             let id = select_item_by_id_or_name(reference, entries).unwrap();
 
             assert_eq!(id, "item-id");
         }
+    }
+
+    #[test]
+    fn recognizes_item_ids() {
+        assert!(is_item_id("99EE88d2-6046-4ea7-92c2-acac464b1412"));
+        assert!(!is_item_id("Database"));
+        assert!(!is_item_id("99ee88d2x6046-4ea7-92c2-acac464b1412"));
     }
 
     #[test]

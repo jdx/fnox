@@ -21,7 +21,11 @@ case "$args" in
 	echo "error: unknown option '--collectionid'" >&2
 	exit 1
 	;;
+"list items --collectionid coll-1 --session "*)
+	echo '[{"id": "99ee88d2-6046-4ea7-92c2-acac464b1412", "name": "By ID", "collectionIds": ["coll-1"]}]'
+	;;
 "get password item-1 "*) echo "from-collection" ;;
+"get password 99ee88d2-6046-4ea7-92c2-acac464b1412 "*) echo "by-id" ;;
 *)
 	echo "unexpected: $args" >&2
 	exit 1
@@ -39,6 +43,7 @@ collection = "coll-1"
 
 [secrets]
 DATABASE_PASSWORD = { provider = "bw", value = "Database" }
+BY_ID = { provider = "bw", value = "99EE88D2-6046-4EA7-92C2-ACAC464B1412" }
 TOML
 }
 
@@ -50,4 +55,10 @@ teardown() {
 	run "$FNOX_BIN" get DATABASE_PASSWORD
 	assert_success
 	assert_output "from-collection"
+}
+
+@test "bitwarden reads an item from a collection by ID in any case" {
+	run "$FNOX_BIN" get BY_ID
+	assert_success
+	assert_output "by-id"
 }
