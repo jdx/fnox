@@ -70,6 +70,8 @@ pub struct AzureTokenBackend {
     scope: String,
     env_var: String,
     auth: AzureAuth,
+    /// Whether the user set a duration. fnox's global default is not one.
+    explicit_duration: bool,
 }
 
 impl AzureTokenBackend {
@@ -91,7 +93,15 @@ impl AzureTokenBackend {
             scope,
             env_var,
             auth: AzureAuth::from_config(auth, managed_identity_client_id, tenant_id)?,
+            explicit_duration: false,
         })
+    }
+
+    /// Mark the lease duration as set by the user, so a shorter one than Azure
+    /// issues is reported as ignored.
+    pub fn explicit_duration(mut self, explicit: bool) -> Self {
+        self.explicit_duration = explicit;
+        self
     }
 
     fn failure_hint(&self) -> String {
@@ -117,7 +127,7 @@ impl AzureTokenBackend {
 #[async_trait]
 impl LeaseBackend for AzureTokenBackend {
     async fn create_lease(&self, duration: Duration, _label: &str) -> Result<Lease> {
-        if duration < Duration::from_secs(3600) {
+        if self.explicit_duration && duration < Duration::from_secs(3600) {
             tracing::warn!(
                 "Azure controls token lifetime (~1h); requested duration {}m will be ignored",
                 duration.as_secs() / 60

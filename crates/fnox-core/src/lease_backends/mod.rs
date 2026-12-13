@@ -647,14 +647,17 @@ impl LeaseBackendConfig {
                 auth,
                 managed_identity_client_id,
                 tenant_id,
-                ..
-            } => Ok(Box::new(azure_token::AzureTokenBackend::new(
-                scope.clone(),
-                env_var.clone(),
-                auth.as_deref(),
-                managed_identity_client_id.clone(),
-                tenant_id.clone(),
-            )?)),
+                duration,
+            } => Ok(Box::new(
+                azure_token::AzureTokenBackend::new(
+                    scope.clone(),
+                    env_var.clone(),
+                    auth.as_deref(),
+                    managed_identity_client_id.clone(),
+                    tenant_id.clone(),
+                )?
+                .explicit_duration(duration_override.is_some() || duration.is_some()),
+            )),
             #[cfg(not(feature = "azure"))]
             LeaseBackendConfig::AzureToken { .. } => Err(crate::error::FnoxError::not_in_build(
                 "Lease backend",
