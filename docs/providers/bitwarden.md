@@ -80,7 +80,7 @@ The `rbw` backend is experimental. `auth_command` makes fnox offer `rbw unlock` 
 | ----------------- | -------- | ------- | ------------------------------------------------------------------------------------ |
 | `backend`         | No       | `"bw"`  | `"bw"` or `"rbw"`.                                                                   |
 | `folder`          | No       | none    | Folder name, or `Parent/Child` path, that items must be in. See [Folders](#folders). |
-| `collection`      | No       | none    | Collection ID passed to `bw --collectionid`. `bw` only.                              |
+| `collection`      | No       | none    | Collection ID that items must be in. See [Collections](#collections). `bw` only.     |
 | `organization_id` | No       | none    | Organization ID passed to `bw --organizationid`. `bw` only.                          |
 | `profile`         | No       | none    | Account profile. See [Multiple accounts](#multiple-accounts).                        |
 
@@ -115,6 +115,19 @@ DATABASE_PASSWORD = { provider = "bw-prod", value = "Database" } # "Database" in
 - `bw` resolves the folder ID with `bw list folders`, then searches that folder with `bw list items --folderid`. For both the folder and the item, an exact name match wins; otherwise a single name that contains the reference (case-insensitive) is used. Matches on usernames, URIs or other fields are ignored.
 - Several candidates are an error rather than a guess.
 - When `collection` or `organization_id` is also set, the item must be in the folder and match those filters.
+
+## Collections
+
+```toml
+[providers.bw-team]
+type = "bitwarden"
+collection = "<collection ID>"
+
+[secrets]
+DATABASE_PASSWORD = { provider = "bw-team", value = "Database" }
+```
+
+`bw get` cannot filter by collection, so fnox first finds the item with `bw list items --collectionid` and then reads it by ID. `value` can name the item or give its ID. Names match as they do for [folders](#folders): an exact name wins, and several candidates are an error.
 
 ## Multiple accounts
 
