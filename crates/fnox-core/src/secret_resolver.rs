@@ -1077,7 +1077,7 @@ pub async fn on_behalf_of<F: std::future::Future>(
     future: F,
 ) -> F::Output {
     let needs = [(secret, dependencies.into_iter().collect())];
-    crate::providers::unlocking::for_dependents(&needs, &HashSet::new(), future).await
+    crate::providers::unlocking::for_dependents(&needs, future).await
 }
 
 /// Resolves multiple secrets efficiently using batch operations when possible.
@@ -1286,13 +1286,6 @@ async fn resolve_secrets_batch_in_scope(
         })
         .collect();
 
-    // Secrets whose values the caller can receive, not only use
-    let released: HashSet<&str> = secrets
-        .iter()
-        .filter(|(_, secret)| secret.env_mode().in_exec())
-        .map(|(key, _)| key.as_str())
-        .collect();
-
     let resolve_in_order = async {
         for ready in &levels {
             let level_results = resolve_level(
@@ -1353,7 +1346,7 @@ async fn resolve_secrets_batch_in_scope(
 
         Ok::<_, FnoxError>(())
     };
-    crate::providers::unlocking::for_dependents(&needs, &released, resolve_in_order).await?;
+    crate::providers::unlocking::for_dependents(&needs, resolve_in_order).await?;
 
     // Build final results in the original order from the input secrets IndexMap
     let mut results = IndexMap::new();

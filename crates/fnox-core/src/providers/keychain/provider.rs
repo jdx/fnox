@@ -213,7 +213,7 @@ impl crate::providers::Provider for KeychainProvider {
                 )
                 .expect("current directory cannot contain NUL bytes");
                 let command_c = invoking_command_cstring();
-                let needed_for = crate::providers::unlocking::describe();
+                let needed_for = crate::providers::unlocking::describe(value);
                 let result = spawn_keychain_blocking(move || {
                     get(
                         &service_c,
