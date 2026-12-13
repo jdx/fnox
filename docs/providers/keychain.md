@@ -49,6 +49,8 @@ recipients = ["age1..."]
 identity = { provider = "keychain", value = "age-key" }
 ```
 
+The same applies when the item supplies something another secret's provider needs, such as a `FNOX_BW_SESSION` stored here: **Needed for** names the secrets being read with that session, followed by `FNOX_BW_SESSION` itself. If `fnox get` goes through the [daemon](/guide/daemon), the row can still name only the session.
+
 Secrets encrypted together with a shared batch key, or stored with the same ciphertext, are opened by one read, so they are listed together. **Needed for** shows up to 320 characters; its copy button gives the longer list, which counts rather than names whatever exceeds 16 KiB. Like the command and project, the names come from the calling process and are marked unverified. This needs both the CLI and `Fnox.app` to be new enough; with an older one of either, the row is not shown. Canceling or failing authentication blocks access; there is no password fallback. Touch ID is macOS-only and prompts for every protected read.
 
 The Homebrew formula and `cargo install` builds cannot use `touch_id = true`: they do not install `Fnox.app`, and the official helper does not work with a binary signed by anyone else. Use a release `fnox` with the helper described below.
