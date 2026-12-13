@@ -111,23 +111,47 @@ struct CacheTtls {
     max_ttl: Option<Duration>,
 }
 
+/// The parts of a request's cache key that can be named to the user. The key
+/// also covers the config, the secret's definition and the environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct KeyParts {
+    /// `None` when the key does not include the working directory.
+    cwd: Option<String>,
+    /// The `--if-missing` override, normalized.
+    if_missing: Option<&'static str>,
+    /// Absolute path of the age key file, when one is named.
+    age_key_file: Option<String>,
+    no_defaults: bool,
+    /// Empty when commands share entries.
+    purpose: String,
+}
+
 /// A cached value with the bookkeeping its TTLs need.
 struct CacheEntry {
     value: String,
     profile: Vec<String>,
+    /// The command that filled the entry.
     purpose: String,
+    parts: KeyParts,
     stored_at: Instant,
     last_used: Instant,
     ttls: CacheTtls,
 }
 
 impl CacheEntry {
-    fn new(value: String, profile: &[String], purpose: &str, ttls: CacheTtls) -> Self {
+    fn new(
+        value: String,
+        profile: &[String],
+        purpose: &str,
+        parts: KeyParts,
+        ttls: CacheTtls,
+    ) -> Self {
         let now = Instant::now();
         Self {
             value,
             profile: profile.to_vec(),
             purpose: purpose.to_string(),
+            parts,
             stored_at: now,
             last_used: now,
             ttls,
@@ -185,6 +209,7 @@ impl DaemonState {
         value: String,
         profile: &[String],
         purpose: &str,
+        parts: KeyParts,
         ttls: CacheTtls,
     ) {
         // A foreground batch sends its cache hits back with the newly resolved
@@ -199,7 +224,30 @@ impl DaemonState {
             return;
         }
         self.cache
-            .insert(key, CacheEntry::new(value, profile, purpose, ttls));
+            .insert(key, CacheEntry::new(value, profile, purpose, parts, ttls));
+    }
+
+    /// The value cached under the first of `keys` that has one.
+    fn get_first(&mut self, keys: impl IntoIterator<Item = CacheKey>) -> Option<String> {
+        keys.into_iter().find_map(|key| self.get(&key))
+    }
+
+    /// Why `secret` missed although it has entries: the parts in which the
+    /// closest one differs from the request. `None` when it has no entry.
+    fn explain_miss(&self, secret: &str, profile: &[String], parts: &KeyParts) -> Option<String> {
+        let now = Instant::now();
+        let differences = self
+            .cache
+            .iter()
+            .filter(|(key, entry)| key.secret == secret && !entry.expired(now))
+            .map(|(_, entry)| key_differences(&entry.profile, &entry.parts, profile, parts))
+            .min_by_key(|differences| (differences.len(), differences.join("; ")))?;
+        let reason = if differences.is_empty() {
+            "the config, secret definition or environment differs".to_string()
+        } else {
+            differences.join("; ")
+        };
+        Some(format!("cache miss for {secret}: {reason}"))
     }
 
     /// Drop expired entries and describe the rest, without their values.
@@ -213,6 +261,10 @@ impl DaemonState {
                 key: key.secret.clone(),
                 profile: entry.profile.clone(),
                 purpose: entry.purpose.clone(),
+                cwd: entry.parts.cwd.clone(),
+                if_missing: entry.parts.if_missing.map(str::to_string),
+                age_key_file: entry.parts.age_key_file.clone(),
+                no_defaults: entry.parts.no_defaults,
                 age_secs: now.saturating_duration_since(entry.stored_at).as_secs(),
                 idle_left_secs: entry.idle_left(now).map(|d| d.as_secs()),
                 max_left_secs: entry.max_left(now).map(|d| d.as_secs()),
@@ -246,6 +298,49 @@ impl DaemonState {
                 .get(key)
                 .is_some_and(|cleared| *cleared > epoch)
     }
+}
+
+/// The named key parts in which an entry differs from a request.
+fn key_differences(
+    entry_profile: &[String],
+    entry: &KeyParts,
+    profile: &[String],
+    request: &KeyParts,
+) -> Vec<String> {
+    let mut differences = Vec::new();
+    let mut compare = |name: &str, entry: &str, request: &str| {
+        if entry != request {
+            differences.push(format!("{name} differs (entry={entry}, request={request})"));
+        }
+    };
+    compare("profile", &entry_profile.join(","), &profile.join(","));
+    // A stricter entry serves this request, so only name the policy when it
+    // is one the request can't use.
+    let if_missing = entry.if_missing.unwrap_or("default");
+    if !accepted_if_missing(request.if_missing).contains(&entry.if_missing) {
+        compare(
+            "if_missing",
+            if_missing,
+            request.if_missing.unwrap_or("default"),
+        );
+    }
+    compare(
+        "working directory",
+        entry.cwd.as_deref().unwrap_or("any"),
+        request.cwd.as_deref().unwrap_or("any"),
+    );
+    compare(
+        "age key file",
+        entry.age_key_file.as_deref().unwrap_or("default"),
+        request.age_key_file.as_deref().unwrap_or("default"),
+    );
+    compare(
+        "no_defaults",
+        &entry.no_defaults.to_string(),
+        &request.no_defaults.to_string(),
+    );
+    compare("command", &entry.purpose, &request.purpose);
+    differences
 }
 
 /// Appends audit-log entries (names only) for secrets that resolved, when auditing is on.
@@ -403,7 +498,12 @@ pub async fn resolve_batch_with_context(
         response => response?,
     };
     match response {
-        Response::Resolved { values, warnings } => {
+        Response::Resolved {
+            values,
+            warnings,
+            cache_misses,
+        } => {
+            log_cache_misses(&cache_misses);
             relay_warnings(warnings);
             Ok(values)
         }
@@ -412,7 +512,9 @@ pub async fn resolve_batch_with_context(
             mut cached_values,
             keys,
             epoch,
+            cache_misses,
         } => {
+            log_cache_misses(&cache_misses);
             let secrets = if include_all_modes {
                 secrets.clone()
             } else {
@@ -581,13 +683,19 @@ pub async fn resolve_one_with_context(
         Response::Resolved {
             mut values,
             warnings,
+            cache_misses,
         } => {
+            log_cache_misses(&cache_misses);
             relay_warnings(warnings);
             Ok(values.swap_remove(key).flatten())
         }
         Response::ResolveInForeground {
-            fingerprint, epoch, ..
+            fingerprint,
+            epoch,
+            cache_misses,
+            ..
         } => {
+            log_cache_misses(&cache_misses);
             let value =
                 crate::secret_resolver::resolve_secret(config, profile, key, secret_config).await?;
             audit_one(
@@ -628,6 +736,12 @@ pub async fn resolve_one_with_context(
         _ => Err(FnoxError::Config(
             "Invalid daemon response for ResolveOne".to_string(),
         )),
+    }
+}
+
+fn log_cache_misses(cache_misses: &[String]) {
+    for miss in cache_misses {
+        tracing::debug!("{miss}");
     }
 }
 
@@ -718,32 +832,55 @@ fn format_secs(secs: u64) -> String {
 /// The `status --verbose` table. `-` means that timer is not set.
 pub fn format_entries(entries: &[CacheEntryInfo]) -> String {
     let timer = |secs: Option<u64>| secs.map_or_else(|| "-".to_string(), format_secs);
+    let dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".to_string());
+    let mut header = vec![
+        "KEY",
+        "PROFILE",
+        "PURPOSE",
+        "AGE",
+        "IDLE LEFT",
+        "MAX LEFT",
+        "IF MISSING",
+    ];
+    // The rest of the cache key, shown only when an entry has it. The working
+    // directory goes last, being the longest.
+    let no_defaults = entries.iter().any(|e| e.no_defaults);
+    let age_key_file = entries.iter().any(|e| e.age_key_file.is_some());
+    let cwd = entries.iter().any(|e| e.cwd.is_some());
+    header.extend(no_defaults.then_some("NO DEFAULTS"));
+    header.extend(age_key_file.then_some("AGE KEY FILE"));
+    header.extend(cwd.then_some("CWD"));
     let rows = entries
         .iter()
         .map(|e| {
-            [
+            let mut row = vec![
                 e.key.clone(),
                 e.profile.join(","),
                 e.purpose.clone(),
                 format_secs(e.age_secs),
                 timer(e.idle_left_secs),
                 timer(e.max_left_secs),
-            ]
+                dash(&e.if_missing),
+            ];
+            row.extend(no_defaults.then(|| if e.no_defaults { "yes" } else { "-" }.to_string()));
+            row.extend(age_key_file.then(|| dash(&e.age_key_file)));
+            row.extend(cwd.then(|| dash(&e.cwd)));
+            row
         })
         .collect::<Vec<_>>();
-    let header = ["KEY", "PROFILE", "PURPOSE", "AGE", "IDLE LEFT", "MAX LEFT"];
-    let mut widths = header.map(str::len);
+    let mut widths = header.iter().map(|cell| cell.len()).collect::<Vec<_>>();
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.len());
         }
     }
     let mut out = String::new();
-    for row in std::iter::once(header.map(str::to_string)).chain(rows) {
+    let header = header.into_iter().map(str::to_string).collect();
+    for row in std::iter::once(header).chain(rows) {
         let line = row
             .iter()
-            .zip(widths)
-            .map(|(cell, width)| format!("{cell:<width$}"))
+            .zip(&widths)
+            .map(|(cell, &width)| format!("{cell:<width$}"))
             .collect::<Vec<_>>()
             .join("  ");
         out.push_str(line.trim_end());
@@ -1659,9 +1796,10 @@ async fn process_request(
                         cached_values: foreground.cached_values,
                         keys: foreground.keys,
                         epoch: Some(foreground.epoch),
+                        cache_misses: foreground.cache_misses,
                     });
                 }
-                let (values, cached, warnings) = resolve_with_cache_tracking(
+                let (values, cached, warnings, cache_misses) = resolve_with_cache_tracking(
                     &config,
                     &req.profile,
                     secrets.clone(),
@@ -1679,7 +1817,11 @@ async fn process_request(
                     &values,
                     &cached,
                 );
-                Ok(Response::Resolved { values, warnings })
+                Ok(Response::Resolved {
+                    values,
+                    warnings,
+                    cache_misses,
+                })
             })
             .await
         }
@@ -1703,6 +1845,7 @@ async fn process_request(
                     return Ok(Response::Resolved {
                         values: [(req.key, None)].into_iter().collect(),
                         warnings: Vec::new(),
+                        cache_misses: Vec::new(),
                     });
                 };
                 // StoreResolved keys the cache on `get_secrets()`, which applies the
@@ -1737,9 +1880,10 @@ async fn process_request(
                         cached_values: foreground.cached_values,
                         keys: foreground.keys,
                         epoch: Some(foreground.epoch),
+                        cache_misses: foreground.cache_misses,
                     });
                 }
-                let (values, cached, warnings) = resolve_with_cache_tracking(
+                let (values, cached, warnings, cache_misses) = resolve_with_cache_tracking(
                     &config,
                     &batch_req.profile,
                     secrets.clone(),
@@ -1757,7 +1901,11 @@ async fn process_request(
                     &values,
                     &cached,
                 );
-                Ok(Response::Resolved { values, warnings })
+                Ok(Response::Resolved {
+                    values,
+                    warnings,
+                    cache_misses,
+                })
             })
             .await
         }
@@ -1826,7 +1974,7 @@ async fn resolve_env_response(
     }
 
     let purpose = child_env::scope_purpose(req.scope).as_str();
-    let fingerprint = request_fingerprint(
+    let fingerprints = lookup_fingerprints(
         config,
         &req.env,
         req.age_key_file.as_deref(),
@@ -1843,15 +1991,16 @@ async fn resolve_env_response(
                 if !secret_is_cacheable(&providers, default_provider, secret, purpose) {
                     return None;
                 }
-                let cache_key = cache_key(
-                    &fingerprint,
-                    &req.profile,
-                    key,
-                    secret,
-                    req.no_defaults,
-                    cache_purpose(config, purpose),
-                );
-                state.get(&cache_key)
+                state.get_first(fingerprints.iter().map(|fingerprint| {
+                    cache_key(
+                        fingerprint,
+                        &req.profile,
+                        key,
+                        secret,
+                        req.no_defaults,
+                        cache_purpose(config, purpose),
+                    )
+                }))
             });
             match cached {
                 Some(value) => {
@@ -1911,6 +2060,7 @@ struct ForegroundResolution {
     cached_values: IndexMap<String, Option<String>>,
     keys: Vec<String>,
     epoch: u64,
+    cache_misses: Vec<String>,
 }
 
 async fn foreground_resolution_if_needed(
@@ -1924,45 +2074,61 @@ async fn foreground_resolution_if_needed(
         return Ok(None);
     }
 
-    let fingerprint = request_fingerprint(
+    let fingerprints = lookup_fingerprints(
         config,
         &req.env,
         req.age_key_file.as_deref(),
         req.if_missing.as_deref(),
+    )?;
+    let parts = key_parts(
+        config,
+        req.age_key_file.as_deref(),
+        req.if_missing.as_deref(),
+        req.no_defaults,
+        &req.purpose,
     )?;
     let providers = config.get_providers(profile)?;
     let default_provider = cache_policy_default_provider(config, profile, &providers);
     let mut state = state.lock().await;
     let mut cached_values = IndexMap::new();
     let mut keys = Vec::new();
+    let mut cache_misses = Vec::new();
     for (key, secret) in secrets {
         if secret_is_cacheable(&providers, default_provider, secret, &req.purpose) {
             // Reject a bad TTL now, not after the user has already been prompted.
             cache_ttls(config, &providers, default_provider, secret)?;
         }
         if secret_is_cacheable(&providers, default_provider, secret, &req.purpose)
-            && let Some(value) = state.get(&cache_key(
-                &fingerprint,
-                profile,
-                key,
-                secret,
-                req.no_defaults,
-                cache_purpose(config, &req.purpose),
-            ))
+            && let Some(value) = state.get_first(fingerprints.iter().map(|fingerprint| {
+                cache_key(
+                    fingerprint,
+                    profile,
+                    key,
+                    secret,
+                    req.no_defaults,
+                    cache_purpose(config, &req.purpose),
+                )
+            }))
         {
             cached_values.insert(key.clone(), Some(value));
         } else {
+            if secret_is_cacheable(&providers, default_provider, secret, &req.purpose) {
+                cache_misses.extend(state.explain_miss(key, profile, &parts));
+            }
             keys.push(key.clone());
         }
     }
     if keys.is_empty() {
         Ok(None)
     } else {
+        // The first is the request's own, which the write-back must match
+        let fingerprint = fingerprints.into_iter().next().unwrap_or_default();
         Ok(Some(ForegroundResolution {
             fingerprint,
             cached_values,
             keys,
             epoch: state.epoch,
+            cache_misses,
         }))
     }
 }
@@ -1989,6 +2155,13 @@ async fn store_resolved_values(
         return Ok(());
     }
 
+    let parts = key_parts(
+        config,
+        req.age_key_file.as_deref(),
+        req.if_missing.as_deref(),
+        req.no_defaults,
+        &req.purpose,
+    )?;
     let providers = config.get_providers(profile)?;
     let default_provider = cache_policy_default_provider(config, profile, &providers);
     let mut state = state.lock().await;
@@ -2009,7 +2182,7 @@ async fn store_resolved_values(
                 cache_purpose(config, &req.purpose),
             );
             let ttls = cache_ttls(config, &providers, default_provider, secret)?;
-            state.insert(cache_key, value, profile, &req.purpose, ttls);
+            state.insert(cache_key, value, profile, &req.purpose, parts.clone(), ttls);
         }
     }
     Ok(())
@@ -2069,12 +2242,20 @@ async fn resolve_with_cache_tracking(
     IndexMap<String, Option<String>>,
     HashSet<String>,
     Vec<ResolveWarning>,
+    Vec<String>,
 )> {
-    let fingerprint = request_fingerprint(
+    let fingerprints = lookup_fingerprints(
         config,
         &req.env,
         req.age_key_file.as_deref(),
         req.if_missing.as_deref(),
+    )?;
+    let parts = key_parts(
+        config,
+        req.age_key_file.as_deref(),
+        req.if_missing.as_deref(),
+        req.no_defaults,
+        &req.purpose,
     )?;
     let providers = config.get_providers(profile)?;
     let default_provider = cache_policy_default_provider(config, profile, &providers);
@@ -2082,26 +2263,31 @@ async fn resolve_with_cache_tracking(
     let mut misses = IndexMap::new();
     let mut miss_keys = HashMap::new();
     let mut cached_keys = HashSet::new();
+    let mut cache_misses = Vec::new();
 
     {
         let mut state = state.lock().await;
         for (key, secret) in &secrets {
             let cacheable = secret_is_cacheable(&providers, default_provider, secret, &req.purpose);
             if cacheable {
-                let cache_key = cache_key(
-                    &fingerprint,
-                    profile,
-                    key,
-                    secret,
-                    req.no_defaults,
-                    cache_purpose(config, &req.purpose),
-                );
-                if let Some(value) = state.get(&cache_key) {
+                let lookup = |fingerprint: &String| {
+                    cache_key(
+                        fingerprint,
+                        profile,
+                        key,
+                        secret,
+                        req.no_defaults,
+                        cache_purpose(config, &req.purpose),
+                    )
+                };
+                if let Some(value) = state.get_first(fingerprints.iter().map(lookup)) {
                     results.insert(key.clone(), Some(value));
                     cached_keys.insert(key.clone());
                     continue;
                 }
-                miss_keys.insert(key.clone(), cache_key);
+                cache_misses.extend(state.explain_miss(key, profile, &parts));
+                // The first is the request's own, where its value is stored
+                miss_keys.extend(fingerprints.first().map(|own| (key.clone(), lookup(own))));
             }
             misses.insert(key.clone(), secret.clone());
         }
@@ -2161,7 +2347,14 @@ async fn resolve_with_cache_tracking(
                 && let Some(secret) = secrets.get(&key)
             {
                 let ttls = cache_ttls(config, &providers, default_provider, secret)?;
-                state.insert(cache_key, value.clone(), profile, &req.purpose, ttls);
+                state.insert(
+                    cache_key,
+                    value.clone(),
+                    profile,
+                    &req.purpose,
+                    parts.clone(),
+                    ttls,
+                );
             }
             results.insert(key, value);
         }
@@ -2173,7 +2366,7 @@ async fn resolve_with_cache_tracking(
             ordered.insert(key.clone(), value);
         }
     }
-    Ok((ordered, cached_keys, warnings))
+    Ok((ordered, cached_keys, warnings, cache_misses))
 }
 
 /// Prints, on the client, the warnings the daemon hit while resolving.
@@ -2331,40 +2524,125 @@ fn cache_key(
     }
 }
 
+/// An `--if-missing` override as resolution reads it: any case, and anything
+/// unrecognized means `warn`.
+fn normalize_if_missing(if_missing: Option<&str>) -> Option<&'static str> {
+    if_missing.map(|value| match value.to_lowercase().as_str() {
+        "error" => "error",
+        "ignore" => "ignore",
+        _ => "warn",
+    })
+}
+
+/// The policies whose cached values may serve a read under `if_missing`, its
+/// own first. A value stored under a stricter override was resolved with every
+/// dependency present, so a laxer read gets nothing it could not have resolved
+/// itself. No override leaves each secret its own setting, which may be
+/// `error`, so only an `error` entry is at least as strict.
+fn accepted_if_missing(if_missing: Option<&'static str>) -> Vec<Option<&'static str>> {
+    match if_missing {
+        None => vec![None, Some("error")],
+        Some("ignore") => vec![Some("ignore"), Some("warn"), Some("error")],
+        Some("warn") => vec![Some("warn"), Some("error")],
+        Some(own) => vec![Some(own)],
+    }
+}
+
+/// The working directory and age key file path as the cache key holds them.
+fn key_paths(
+    config: &Config,
+    age_key_file: Option<&Path>,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let shared = shares_cache_across_commands(config) || uses_user_socket(config);
+    if !shared && age_key_file.is_none() {
+        return Ok((None, None));
+    }
+    // CwdGuard has already entered the caller's directory. Resolve its
+    // physical path so that a symlinked spelling shares the same cache.
+    let cwd = Path::new(".").canonicalize().map_err(|e| {
+        FnoxError::Config(format!("Failed to resolve request working directory: {e}"))
+    })?;
+    let age_key_file = age_key_file.map(|path| cwd.join(path));
+    Ok((shared.then_some(cwd), age_key_file))
+}
+
+fn key_parts(
+    config: &Config,
+    age_key_file: Option<&Path>,
+    if_missing: Option<&str>,
+    no_defaults: bool,
+    purpose: &str,
+) -> Result<KeyParts> {
+    let (cwd, age_key_file) = key_paths(config, age_key_file)?;
+    let display = |path: PathBuf| path.display().to_string();
+    Ok(KeyParts {
+        cwd: cwd.map(display),
+        if_missing: normalize_if_missing(if_missing),
+        age_key_file: age_key_file.map(display),
+        no_defaults,
+        purpose: cache_purpose(config, purpose).to_string(),
+    })
+}
+
+/// The fingerprints a read may be served from: its own, which is also where
+/// its value is stored, then those of stricter `--if-missing` overrides.
+fn lookup_fingerprints(
+    config: &Config,
+    env: &[(String, String)],
+    age_key_file: Option<&Path>,
+    if_missing: Option<&str>,
+) -> Result<Vec<String>> {
+    let base = config_fingerprint(config, env)?;
+    let (cwd, age_key_file) = key_paths(config, age_key_file)?;
+    Ok(accepted_if_missing(normalize_if_missing(if_missing))
+        .into_iter()
+        .map(|if_missing| {
+            fingerprint_with(&base, cwd.as_deref(), age_key_file.as_deref(), if_missing)
+        })
+        .collect())
+}
+
 fn request_fingerprint(
     config: &Config,
     env: &[(String, String)],
     age_key_file: Option<&Path>,
     if_missing: Option<&str>,
 ) -> Result<String> {
-    let fingerprint = config_fingerprint(config, env)?;
-    let shared = shares_cache_across_commands(config) || uses_user_socket(config);
-    if !shared && age_key_file.is_none() && if_missing.is_none() {
-        return Ok(fingerprint);
+    let base = config_fingerprint(config, env)?;
+    let (cwd, age_key_file) = key_paths(config, age_key_file)?;
+    Ok(fingerprint_with(
+        &base,
+        cwd.as_deref(),
+        age_key_file.as_deref(),
+        normalize_if_missing(if_missing),
+    ))
+}
+
+fn fingerprint_with(
+    base: &str,
+    cwd: Option<&Path>,
+    age_key_file: Option<&Path>,
+    if_missing: Option<&str>,
+) -> String {
+    if cwd.is_none() && age_key_file.is_none() && if_missing.is_none() {
+        return base.to_string();
     }
     let mut hasher = blake3::Hasher::new();
-    hasher.update(fingerprint.as_bytes());
-    if shared || age_key_file.is_some() {
-        // CwdGuard has already entered the caller's directory. Resolve its
-        // physical path so that a symlinked spelling shares the same cache.
-        let cwd = Path::new(".").canonicalize().map_err(|e| {
-            FnoxError::Config(format!("Failed to resolve request working directory: {e}"))
-        })?;
-        if shared {
-            hasher.update(b"\0cwd\0");
-            hasher.update(cwd.as_os_str().as_encoded_bytes());
-        }
-        if let Some(age_key_file) = age_key_file {
-            hasher.update(b"\0age-key-file\0");
-            hasher.update(cwd.join(age_key_file).as_os_str().as_encoded_bytes());
-        }
+    hasher.update(base.as_bytes());
+    if let Some(cwd) = cwd {
+        hasher.update(b"\0cwd\0");
+        hasher.update(cwd.as_os_str().as_encoded_bytes());
+    }
+    if let Some(age_key_file) = age_key_file {
+        hasher.update(b"\0age-key-file\0");
+        hasher.update(age_key_file.as_os_str().as_encoded_bytes());
     }
     if let Some(if_missing) = if_missing {
         // A permissive request may have cached a value with missing dependencies.
         hasher.update(b"\0if-missing\0");
         hasher.update(if_missing.as_bytes());
     }
-    Ok(hasher.finalize().to_hex().to_string())
+    hasher.finalize().to_hex().to_string()
 }
 
 fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<String> {
@@ -2446,6 +2724,11 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
     let mut env = env.to_vec();
     env.sort_by(|a, b| a.0.cmp(&b.0));
     for (key, value) in env {
+        // The client sends the effective override as `if_missing`, which is
+        // hashed separately so that stricter entries can be looked up.
+        if key == "FNOX_IF_MISSING" {
+            continue;
+        }
         if key.starts_with("FNOX_") || provider_env_key(&key) {
             hasher.update(key.as_bytes());
             hasher.update(value.as_bytes());
@@ -2801,10 +3084,11 @@ mod tests {
     }
 
     use super::{
-        CacheEntry, CacheEntryInfo, CacheKey, CacheTtls, DaemonState, Purpose, Request,
-        ResolveBatchRequest, ResolveContext, ResolveEnvRequest, Response, cache_key, cache_ttls,
-        config_fingerprint, foreground_resolution_if_needed, format_entries, parse_duration,
-        process_request, resolve_env_response, resolve_with_cache, store_resolved_values,
+        CacheEntry, CacheEntryInfo, CacheKey, CacheTtls, DaemonState, KeyParts, Purpose, Request,
+        ResolveBatchRequest, ResolveContext, ResolveEnvRequest, Response, accepted_if_missing,
+        cache_key, cache_ttls, config_fingerprint, foreground_resolution_if_needed, format_entries,
+        normalize_if_missing, parse_duration, process_request, resolve_env_response,
+        resolve_with_cache, store_resolved_values,
     };
     use fnox_client::document::EnvScope;
     use fnox_client::path::RuntimeEnv;
@@ -2826,6 +3110,7 @@ mod tests {
             value.to_string(),
             &["default".to_string()],
             "exec",
+            KeyParts::default(),
             CacheTtls::default(),
         )
     }
@@ -2897,8 +3182,22 @@ mod tests {
             ttl: Some(secs(3600)),
             max_ttl: None,
         };
-        state.insert(key_for("LIVE"), "a".into(), &req.profile, "exec", ttls);
-        state.insert(key_for("DEAD"), "b".into(), &req.profile, "exec", ttls);
+        state.insert(
+            key_for("LIVE"),
+            "a".into(),
+            &req.profile,
+            "exec",
+            KeyParts::default(),
+            ttls,
+        );
+        state.insert(
+            key_for("DEAD"),
+            "b".into(),
+            &req.profile,
+            "exec",
+            KeyParts::default(),
+            ttls,
+        );
         state.cache.get_mut(&key_for("DEAD")).unwrap().last_used =
             Instant::now().checked_sub(secs(7200)).unwrap();
 
@@ -2928,13 +3227,28 @@ mod tests {
             ttl: Some(secs(1800)),
             max_ttl: Some(secs(14400)),
         };
-        state.insert(key("B"), "secret-b".into(), &req.profile, "exec", ttls);
-        state.insert(key("A"), "secret-a".into(), &req.profile, "get", ttls);
+        state.insert(
+            key("B"),
+            "secret-b".into(),
+            &req.profile,
+            "exec",
+            KeyParts::default(),
+            ttls,
+        );
+        state.insert(
+            key("A"),
+            "secret-a".into(),
+            &req.profile,
+            "get",
+            KeyParts::default(),
+            ttls,
+        );
         state.insert(
             key("GONE"),
             "x".into(),
             &req.profile,
             "get",
+            KeyParts::default(),
             CacheTtls {
                 ttl: Some(secs(1)),
                 max_ttl: None,
@@ -3051,6 +3365,10 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
                 key: "PROD_DB".into(),
                 profile: vec!["default".into()],
                 purpose: "get".into(),
+                cwd: None,
+                if_missing: None,
+                age_key_file: None,
+                no_defaults: false,
                 age_secs: 720,
                 idle_left_secs: Some(120),
                 max_left_secs: Some(180),
@@ -3059,6 +3377,10 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
                 key: "FOO".into(),
                 profile: vec!["default".into()],
                 purpose: "exec".into(),
+                cwd: None,
+                if_missing: None,
+                age_key_file: None,
+                no_defaults: false,
                 age_secs: 7200,
                 idle_left_secs: None,
                 max_left_secs: None,
@@ -3066,9 +3388,9 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         ]);
         assert_eq!(
             table,
-            "KEY      PROFILE  PURPOSE  AGE  IDLE LEFT  MAX LEFT\n\
-             PROD_DB  default  get      12m  2m         3m\n\
-             FOO      default  exec     2h   -          -\n"
+            "KEY      PROFILE  PURPOSE  AGE  IDLE LEFT  MAX LEFT  IF MISSING\n\
+             PROD_DB  default  get      12m  2m         3m        -\n\
+             FOO      default  exec     2h   -          -         -\n"
         );
     }
 
@@ -3115,6 +3437,58 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             .map(|key| key.secret.as_str())
             .collect::<Vec<_>>();
         assert_eq!(remaining, vec!["OTHER_KEY"]);
+    }
+
+    #[test]
+    fn a_read_accepts_entries_from_its_own_or_a_stricter_override() {
+        let accepted = |value| accepted_if_missing(normalize_if_missing(value));
+        assert_eq!(accepted(None), [None, Some("error")]);
+        assert_eq!(accepted(Some("error")), [Some("error")]);
+        assert_eq!(accepted(Some("Warn")), [Some("warn"), Some("error")]);
+        assert_eq!(accepted(Some("bogus")), [Some("warn"), Some("error")]);
+        assert_eq!(
+            accepted(Some("ignore")),
+            [Some("ignore"), Some("warn"), Some("error")]
+        );
+    }
+
+    #[test]
+    fn a_miss_names_the_key_parts_that_differ() {
+        let profile = vec!["default".to_string()];
+        let parts = |if_missing, cwd: &str| KeyParts {
+            cwd: Some(cwd.to_string()),
+            if_missing,
+            purpose: String::new(),
+            ..Default::default()
+        };
+        let mut state = DaemonState::default();
+        let explain =
+            |state: &DaemonState, request: &KeyParts| state.explain_miss("FOO", &profile, request);
+        assert_eq!(explain(&state, &parts(None, "/a")), None);
+
+        state.insert(
+            CacheKey {
+                secret: "FOO".to_string(),
+                hash: "one".to_string(),
+            },
+            "value".to_string(),
+            &profile,
+            "export",
+            parts(None, "/a"),
+            CacheTtls::default(),
+        );
+        assert_eq!(
+            explain(&state, &parts(Some("error"), "/a")).unwrap(),
+            "cache miss for FOO: if_missing differs (entry=default, request=error)"
+        );
+        assert_eq!(
+            explain(&state, &parts(None, "/b")).unwrap(),
+            "cache miss for FOO: working directory differs (entry=/a, request=/b)"
+        );
+        assert_eq!(
+            explain(&state, &parts(None, "/a")).unwrap(),
+            "cache miss for FOO: the config, secret definition or environment differs"
+        );
     }
 
     #[test]
@@ -3313,16 +3687,37 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             max_ttl: Some(secs(100)),
         };
         let mut state = DaemonState::default();
-        state.insert(key.clone(), "v".into(), &req.profile, "get", ttls);
+        state.insert(
+            key.clone(),
+            "v".into(),
+            &req.profile,
+            "get",
+            KeyParts::default(),
+            ttls,
+        );
         let stored_at = Instant::now().checked_sub(secs(90)).unwrap();
         state.cache.get_mut(&key).unwrap().stored_at = stored_at;
 
         // A foreground batch echoing the cached value must not restart the window.
-        state.insert(key.clone(), "v".into(), &req.profile, "get", ttls);
+        state.insert(
+            key.clone(),
+            "v".into(),
+            &req.profile,
+            "get",
+            KeyParts::default(),
+            ttls,
+        );
         assert_eq!(state.cache[&key].stored_at, stored_at);
 
         // A different value is a fresh resolve and starts a new window.
-        state.insert(key.clone(), "w".into(), &req.profile, "get", ttls);
+        state.insert(
+            key.clone(),
+            "w".into(),
+            &req.profile,
+            "get",
+            KeyParts::default(),
+            ttls,
+        );
         assert!(state.cache[&key].stored_at > stored_at);
     }
 

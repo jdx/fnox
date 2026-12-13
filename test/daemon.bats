@@ -709,6 +709,51 @@ EOF
 	assert_equal "$(wc -l <"$PASS_CALLS_FILE" | tr -d ' ')" "2"
 }
 
+@test "a value warmed with --if-missing error serves laxer reads, and misses say why" {
+	counting_pass_provider
+	mkdir -p "$HOME/.config/fnox"
+	cat >"$HOME/.config/fnox/config.toml" <<'EOF'
+[daemon]
+share_across_commands = true
+socket_scope = "user"
+EOF
+	cat >fnox.toml <<'EOF'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+FOO = { provider = "pass", value = "foo" }
+EOF
+
+	"$FNOX_BIN" --if-missing error export --all >/dev/null
+	run "$FNOX_BIN" get FOO
+	assert_success
+	assert_output "foreground-value"
+	run "$FNOX_BIN" --if-missing warn get FOO
+	assert_success
+	run env FNOX_IF_MISSING=ignore "$FNOX_BIN" get FOO
+	assert_success
+	assert_equal "$(wc -l <"$PASS_CALLS_FILE" | tr -d ' ')" "1"
+
+	run "$FNOX_BIN" daemon status --verbose
+	assert_success
+	assert_line --regexp '^KEY +PROFILE +PURPOSE +AGE +IDLE LEFT +MAX LEFT +IF MISSING +CWD$'
+	assert_line --regexp "^FOO .* error +$(pwd -P)\$"
+
+	# A laxer entry does not serve a stricter read
+	"$FNOX_BIN" daemon clear
+	"$FNOX_BIN" get FOO >/dev/null
+	run "$FNOX_BIN" --verbose --if-missing error get FOO
+	assert_success
+	assert_output --partial "cache miss for FOO: if_missing differs (entry=default, request=error)"
+	assert_equal "$(wc -l <"$PASS_CALLS_FILE" | tr -d ' ')" "3"
+}
+
 @test "user-scoped daemon isolates profile, no-defaults, and relative age key contexts" {
 	counting_pass_provider
 	cat >fnox.toml <<'EOF'

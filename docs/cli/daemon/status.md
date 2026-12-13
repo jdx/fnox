@@ -14,7 +14,7 @@ Prints the daemon's process ID and the number of cached entries, or that it is n
 
 ## Flags
 
-- **`-v --verbose`** — List each cached entry (key, profile, purpose, age, and TTL time left) without its value
+- **`-v --verbose`** — List each cached entry (key, profile, purpose, age, TTL time left, and what limits which reads can use it) without its value
 - **`--json`** — Print the status and cached entries as JSON; values are never included
 - **`-h --help`** — Print help
 

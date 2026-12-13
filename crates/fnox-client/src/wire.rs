@@ -110,6 +110,19 @@ pub struct CacheEntryInfo {
     pub key: String,
     pub profile: Vec<String>,
     pub purpose: String,
+    /// The working directory the entry is limited to, when the cache key holds
+    /// one. Absent from older daemons, as are the three fields below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The `--if-missing` override the value was stored under, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_missing: Option<String>,
+    /// The age key file the value was stored under, if one was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_key_file: Option<String>,
+    /// Whether the value was stored under `--no-defaults`.
+    #[serde(default)]
+    pub no_defaults: bool,
     /// Seconds since the value was stored.
     pub age_secs: u64,
     /// Seconds until the sliding `cache_ttl` expires the entry, if one is set.
@@ -189,6 +202,10 @@ pub enum Response {
         /// to print. Absent from older daemons.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<ResolveWarning>,
+        /// Why secrets that have cache entries were not served from them, for
+        /// the client's debug log. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cache_misses: Vec<String>,
     },
     ResolveInForeground {
         fingerprint: String,
@@ -196,6 +213,9 @@ pub enum Response {
         keys: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
+        /// As in [`Response::Resolved`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cache_misses: Vec<String>,
     },
     Status {
         pid: u32,
@@ -335,22 +355,29 @@ impl fmt::Debug for Request {
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Resolved { values, warnings } => f
+            Self::Resolved {
+                values,
+                warnings,
+                cache_misses,
+            } => f
                 .debug_struct("Resolved")
                 .field("values", &KeysOf(values))
                 .field("warnings", warnings)
+                .field("cache_misses", cache_misses)
                 .finish(),
             Self::ResolveInForeground {
                 fingerprint,
                 cached_values,
                 keys,
                 epoch,
+                cache_misses,
             } => f
                 .debug_struct("ResolveInForeground")
                 .field("fingerprint", fingerprint)
                 .field("cached_values", &KeysOf(cached_values))
                 .field("keys", keys)
                 .field("epoch", epoch)
+                .field("cache_misses", cache_misses)
                 .finish(),
             Self::Status {
                 pid,
@@ -787,7 +814,8 @@ mod tests {
                 "{:?}",
                 Response::Resolved {
                     values: values(),
-                    warnings: Vec::new()
+                    warnings: Vec::new(),
+                    cache_misses: Vec::new(),
                 }
             ),
             format!(
@@ -797,6 +825,7 @@ mod tests {
                     cached_values: values(),
                     keys: Vec::new(),
                     epoch: None,
+                    cache_misses: Vec::new(),
                 }
             ),
         ];

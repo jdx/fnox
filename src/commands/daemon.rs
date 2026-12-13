@@ -78,8 +78,8 @@ enum DaemonSubcommand {
         after_long_help = "See also:\n- Daemon: https://fnox.jdx.dev/guide/daemon"
     )]
     Status {
-        /// List each cached entry (key, profile, purpose, age, and TTL time
-        /// left) without its value
+        /// List each cached entry (key, profile, purpose, age, TTL time left,
+        /// and what limits which reads can use it) without its value
         #[usage(short, long)]
         verbose: bool,
 
