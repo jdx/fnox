@@ -130,9 +130,6 @@ impl BitwardenProvider {
             cmd.arg(item_name);
         }
 
-        if let Some(ref coll) = self.collection {
-            cmd.args(["--collectionid", coll]);
-        }
         if let Some(ref org) = self.organization_id {
             cmd.args(["--organizationid", org]);
         }
@@ -361,6 +358,23 @@ impl BitwardenProvider {
         })
     }
 
+    /// Finds the ID of the item that `reference` (a name or an ID) points to inside
+    /// `collection`, because `bw get` cannot filter by collection itself.
+    ///
+    /// The organization is intersected locally, as for folders.
+    async fn resolve_bw_collection_item_id(
+        &self,
+        collection: &str,
+        reference: &str,
+    ) -> Result<String> {
+        let args = ["items", "--collectionid", collection, "--search", reference];
+        let mut cmd = self.build_bw_list_command(&args)?;
+        let output = self.execute_command(&mut cmd).await?;
+        let mut items = parse_list_entries("items", &output)?;
+        self.retain_in_scope(&mut items);
+        select_item_by_id_or_name(reference, items)
+    }
+
     /// Drops items outside the configured collection or organization.
     fn retain_in_scope(&self, items: &mut Vec<BitwardenListEntry>) {
         items.retain(|item| {
@@ -421,7 +435,7 @@ impl crate::providers::Provider for BitwardenProvider {
     /// Resolves an `item` or `item/field` reference; `field` defaults to `password`.
     ///
     /// With `folder` set, `rbw` filters by folder directly, while `bw` first resolves the
-    /// item's ID inside that folder and fetches by ID.
+    /// item's ID inside that folder and fetches by ID. `bw` does the same for `collection`.
     async fn get_secret(&self, value: &str) -> Result<String> {
         tracing::debug!("Getting secret '{}' from Bitwarden", value);
 
@@ -442,6 +456,13 @@ impl crate::providers::Provider for BitwardenProvider {
         let mut cmd = match (&self.backend, &self.folder) {
             (BitwardenBackend::Bw, Some(folder)) => {
                 let item_id = self.resolve_bw_item_id(folder, item_name).await?;
+                self.build_command(Some(field_name), &item_id)?
+            }
+            (BitwardenBackend::Bw, None) if self.collection.is_some() => {
+                let collection = self.collection.as_deref().unwrap_or_default();
+                let item_id = self
+                    .resolve_bw_collection_item_id(collection, item_name)
+                    .await?;
                 self.build_command(Some(field_name), &item_id)?
             }
             _ => self.build_command(Some(field_name), item_name)?,
@@ -561,6 +582,14 @@ fn select_entry(kind: &str, name: &str, entries: Vec<BitwardenListEntry>) -> Res
             url: URL.to_string(),
         }),
     }
+}
+
+/// Takes the entry whose ID is `reference`, or else selects one by name.
+fn select_item_by_id_or_name(reference: &str, entries: Vec<BitwardenListEntry>) -> Result<String> {
+    if entries.iter().any(|e| e.id.as_deref() == Some(reference)) {
+        return Ok(reference.to_string());
+    }
+    select_entry("item", reference, entries)
 }
 
 fn bw_session_token() -> Option<String> {
@@ -707,6 +736,18 @@ mod tests {
         let id = select_entry("item", "Database", items).unwrap();
 
         assert_eq!(id, "in-scope");
+    }
+
+    #[test]
+    fn collection_lookup_accepts_an_item_id_or_a_name() {
+        let json = r#"[{"id": "item-id", "name": "Database"}]"#;
+
+        for reference in ["item-id", "Database"] {
+            let entries = parse_list_entries("items", json).unwrap();
+            let id = select_item_by_id_or_name(reference, entries).unwrap();
+
+            assert_eq!(id, "item-id");
+        }
     }
 
     #[test]
