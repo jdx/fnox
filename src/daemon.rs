@@ -232,22 +232,49 @@ impl DaemonState {
         keys.into_iter().find_map(|key| self.get(&key))
     }
 
-    /// Why `secret` missed although it has entries: the parts in which the
-    /// closest one differs from the request. `None` when it has no entry.
-    fn explain_miss(&self, secret: &str, profile: &[String], parts: &KeyParts) -> Option<String> {
+    /// Why each of `secrets` missed although it has entries: the parts in which
+    /// its closest one differs from the request. Secrets without an entry get
+    /// no line. One pass over the cache, however many secrets missed.
+    fn explain_misses(
+        &self,
+        secrets: &[String],
+        profile: &[String],
+        parts: &KeyParts,
+    ) -> Vec<String> {
+        if secrets.is_empty() {
+            return Vec::new();
+        }
         let now = Instant::now();
-        let differences = self
-            .cache
+        let missed = secrets.iter().map(String::as_str).collect::<HashSet<_>>();
+        let mut closest = HashMap::<&str, Vec<String>>::new();
+        for (key, entry) in &self.cache {
+            let Some(secret) = missed.get(key.secret.as_str()) else {
+                continue;
+            };
+            if entry.expired(now) {
+                continue;
+            }
+            let differences = key_differences(&entry.profile, &entry.parts, profile, parts);
+            let rank = |d: &Vec<String>| (d.len(), d.join("; "));
+            match closest.get(secret) {
+                Some(best) if rank(best) <= rank(&differences) => {}
+                _ => {
+                    closest.insert(secret, differences);
+                }
+            }
+        }
+        secrets
             .iter()
-            .filter(|(key, entry)| key.secret == secret && !entry.expired(now))
-            .map(|(_, entry)| key_differences(&entry.profile, &entry.parts, profile, parts))
-            .min_by_key(|differences| (differences.len(), differences.join("; ")))?;
-        let reason = if differences.is_empty() {
-            "the config, secret definition or environment differs".to_string()
-        } else {
-            differences.join("; ")
-        };
-        Some(format!("cache miss for {secret}: {reason}"))
+            .filter_map(|secret| {
+                let differences = closest.get(secret.as_str())?;
+                let reason = if differences.is_empty() {
+                    "the config, secret definition or environment differs".to_string()
+                } else {
+                    differences.join("; ")
+                };
+                Some(format!("cache miss for {secret}: {reason}"))
+            })
+            .collect()
     }
 
     /// Drop expired entries and describe the rest, without their values.
@@ -2092,7 +2119,7 @@ async fn foreground_resolution_if_needed(
     let mut state = state.lock().await;
     let mut cached_values = IndexMap::new();
     let mut keys = Vec::new();
-    let mut cache_misses = Vec::new();
+    let mut missed = Vec::new();
     for (key, secret) in secrets {
         if secret_is_cacheable(&providers, default_provider, secret, &req.purpose) {
             // Reject a bad TTL now, not after the user has already been prompted.
@@ -2113,7 +2140,7 @@ async fn foreground_resolution_if_needed(
             cached_values.insert(key.clone(), Some(value));
         } else {
             if secret_is_cacheable(&providers, default_provider, secret, &req.purpose) {
-                cache_misses.extend(state.explain_miss(key, profile, &parts));
+                missed.push(key.clone());
             }
             keys.push(key.clone());
         }
@@ -2121,8 +2148,14 @@ async fn foreground_resolution_if_needed(
     if keys.is_empty() {
         Ok(None)
     } else {
-        // The first is the request's own, which the write-back must match
-        let fingerprint = fingerprints.into_iter().next().unwrap_or_default();
+        let cache_misses = state.explain_misses(&missed, profile, &parts);
+        // What the client checks its own view of the config against
+        let fingerprint = request_fingerprint(
+            config,
+            &req.env,
+            req.age_key_file.as_deref(),
+            req.if_missing.as_deref(),
+        )?;
         Ok(Some(ForegroundResolution {
             fingerprint,
             cached_values,
@@ -2154,6 +2187,16 @@ async fn store_resolved_values(
         tracing::debug!("config changed during foreground resolution; skipping daemon cache fill");
         return Ok(());
     }
+    let Some(own) = lookup_fingerprints(
+        config,
+        &req.env,
+        req.age_key_file.as_deref(),
+        req.if_missing.as_deref(),
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(());
+    };
 
     let parts = key_parts(
         config,
@@ -2174,7 +2217,7 @@ async fn store_resolved_values(
             && let Some(Some(value)) = values.swap_remove(key)
         {
             let cache_key = cache_key(
-                &fingerprint,
+                &own,
                 profile,
                 key,
                 secret,
@@ -2263,7 +2306,8 @@ async fn resolve_with_cache_tracking(
     let mut misses = IndexMap::new();
     let mut miss_keys = HashMap::new();
     let mut cached_keys = HashSet::new();
-    let mut cache_misses = Vec::new();
+    let mut missed = Vec::new();
+    let cache_misses;
 
     {
         let mut state = state.lock().await;
@@ -2285,12 +2329,13 @@ async fn resolve_with_cache_tracking(
                     cached_keys.insert(key.clone());
                     continue;
                 }
-                cache_misses.extend(state.explain_miss(key, profile, &parts));
+                missed.push(key.clone());
                 // The first is the request's own, where its value is stored
                 miss_keys.extend(fingerprints.first().map(|own| (key.clone(), lookup(own))));
             }
             misses.insert(key.clone(), secret.clone());
         }
+        cache_misses = state.explain_misses(&missed, profile, &parts);
     }
 
     let mut warnings = Vec::new();
@@ -2584,15 +2629,23 @@ fn key_parts(
     })
 }
 
-/// The fingerprints a read may be served from: its own, which is also where
-/// its value is stored, then those of stricter `--if-missing` overrides.
+/// The fingerprints in the cache keys a read may be served from: its own, which
+/// is also where its value is stored, then those of stricter `--if-missing`
+/// overrides. Only the daemon sees these.
 fn lookup_fingerprints(
     config: &Config,
     env: &[(String, String)],
     age_key_file: Option<&Path>,
     if_missing: Option<&str>,
 ) -> Result<Vec<String>> {
-    let base = config_fingerprint(config, env)?;
+    // `FNOX_IF_MISSING` reaches the key as `if_missing`, the override the
+    // client resolved from it and the flag.
+    let env = env
+        .iter()
+        .filter(|(key, _)| key != "FNOX_IF_MISSING")
+        .cloned()
+        .collect::<Vec<_>>();
+    let base = config_fingerprint(config, &env)?;
     let (cwd, age_key_file) = key_paths(config, age_key_file)?;
     Ok(accepted_if_missing(normalize_if_missing(if_missing))
         .into_iter()
@@ -2602,6 +2655,10 @@ fn lookup_fingerprints(
         .collect())
 }
 
+/// Tells a client and the daemon whether they resolve with the same config and
+/// environment. It crosses the socket, and a daemon from an earlier release may
+/// still be running after an upgrade, so its format must not change without a
+/// new protocol version.
 fn request_fingerprint(
     config: &Config,
     env: &[(String, String)],
@@ -2614,7 +2671,7 @@ fn request_fingerprint(
         &base,
         cwd.as_deref(),
         age_key_file.as_deref(),
-        normalize_if_missing(if_missing),
+        if_missing,
     ))
 }
 
@@ -2724,11 +2781,6 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
     let mut env = env.to_vec();
     env.sort_by(|a, b| a.0.cmp(&b.0));
     for (key, value) in env {
-        // The client sends the effective override as `if_missing`, which is
-        // hashed separately so that stricter entries can be looked up.
-        if key == "FNOX_IF_MISSING" {
-            continue;
-        }
         if key.starts_with("FNOX_") || provider_env_key(&key) {
             hasher.update(key.as_bytes());
             hasher.update(value.as_bytes());
@@ -3087,8 +3139,8 @@ mod tests {
         CacheEntry, CacheEntryInfo, CacheKey, CacheTtls, DaemonState, KeyParts, Purpose, Request,
         ResolveBatchRequest, ResolveContext, ResolveEnvRequest, Response, accepted_if_missing,
         cache_key, cache_ttls, config_fingerprint, foreground_resolution_if_needed, format_entries,
-        normalize_if_missing, parse_duration, process_request, resolve_env_response,
-        resolve_with_cache, store_resolved_values,
+        lookup_fingerprints, normalize_if_missing, parse_duration, process_request,
+        request_fingerprint, resolve_env_response, resolve_with_cache, store_resolved_values,
     };
     use fnox_client::document::EnvScope;
     use fnox_client::path::RuntimeEnv;
@@ -3453,6 +3505,23 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
     }
 
     #[test]
+    fn only_cache_keys_normalize_the_if_missing_override() {
+        let config = Config::new();
+        let env = |value: &str| vec![("FNOX_IF_MISSING".to_string(), value.to_string())];
+        let exchanged =
+            |value: &str| request_fingerprint(&config, &env(value), None, Some(value)).unwrap();
+        let cached =
+            |value: &str| lookup_fingerprints(&config, &env(value), None, Some(value)).unwrap();
+        // A running daemon from an earlier release hashes both as sent
+        assert_ne!(exchanged("error"), exchanged("Error"));
+        assert_eq!(cached("error"), cached("Error"));
+        assert_eq!(
+            cached("error"),
+            lookup_fingerprints(&config, &[], None, Some("error")).unwrap()
+        );
+    }
+
+    #[test]
     fn a_miss_names_the_key_parts_that_differ() {
         let profile = vec!["default".to_string()];
         let parts = |if_missing, cwd: &str| KeyParts {
@@ -3462,8 +3531,12 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             ..Default::default()
         };
         let mut state = DaemonState::default();
-        let explain =
-            |state: &DaemonState, request: &KeyParts| state.explain_miss("FOO", &profile, request);
+        let explain = |state: &DaemonState, request: &KeyParts| {
+            let missed = ["FOO".to_string(), "UNCACHED".to_string()];
+            let mut lines = state.explain_misses(&missed, &profile, request);
+            assert!(lines.len() <= 1, "{lines:?}");
+            lines.pop()
+        };
         assert_eq!(explain(&state, &parts(None, "/a")), None);
 
         state.insert(
