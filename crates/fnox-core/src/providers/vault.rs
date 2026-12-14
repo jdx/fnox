@@ -1,9 +1,13 @@
+use super::ProviderConfig;
+use super::secret_ref::StringOrSecretRef;
 use crate::env;
 use crate::error::{FnoxError, Result};
+use crate::stored_secret::StoredSecret;
 use async_trait::async_trait;
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
-use std::sync::Once;
+use std::sync::{LazyLock, Mutex, Once};
 use tokio::process::Command;
 
 const URL: &str = "https://fnox.jdx.dev/providers/vault";
@@ -119,12 +123,59 @@ fn deleted_secret_version(metadata: &str) -> Result<Option<u64>> {
     Ok(deleted.then_some(current_version))
 }
 
+/// The secret a Vault provider keeps its token in. When `token` names a secret
+/// and `credential_command` can log in again, the secret is a saved login
+/// rather than a fixed setting: the provider replaces a token that is missing
+/// or that Vault rejects.
+pub(crate) fn saved_token_secret(config: &ProviderConfig) -> Option<&str> {
+    let ProviderConfig::HashiCorpVault {
+        token,
+        credential_command,
+        ..
+    } = config
+    else {
+        return None;
+    };
+    match (token.as_ref(), credential_command.as_ref()) {
+        (Some(StringOrSecretRef::SecretRef { secret }), Some(_)) => Some(secret),
+        _ => None,
+    }
+}
+
+/// Say why a saved login is about to run `credential_command`, once per
+/// process: every secret of the provider meets the same missing token.
+pub(crate) fn note_missing_saved_token(provider: &str, secret: &str, details: &str) {
+    static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    let first = NOTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(format!("{provider}\0{secret}"));
+    if first {
+        tracing::info!(
+            "Provider '{provider}' has no Vault token in secret '{secret}' ({details}); logging in with credential_command"
+        );
+    }
+}
+
+/// Tokens that `credential_command` returned in this process for a saved
+/// login, keyed by [`HashiCorpVaultProvider::login_key`]. A config loaded
+/// before the login still holds the token it replaced.
+static LOGINS: LazyLock<Mutex<HashMap<[u8; 32], String>>> = LazyLock::new(Default::default);
+
 pub struct HashiCorpVaultProvider {
     address: Option<String>,
     path: Option<String>,
     token: Option<String>,
     namespace: Option<String>,
     credential_command: Option<String>,
+    /// The secret `token` names, when `credential_command` can replace it
+    token_secret: Option<StoredSecret>,
+}
+
+/// A token and whether `credential_command` produced it for this call.
+struct Token {
+    value: String,
+    from_command: bool,
 }
 
 impl HashiCorpVaultProvider {
@@ -141,7 +192,16 @@ impl HashiCorpVaultProvider {
             token,
             namespace,
             credential_command,
+            token_secret: None,
         })
+    }
+
+    /// Treat `token` as a login saved in `secret`: replace it with
+    /// `credential_command` when it is missing or rejected, and store the
+    /// replacement in `secret`.
+    pub(crate) fn with_token_secret(mut self, secret: StoredSecret) -> Self {
+        self.token_secret = Some(secret);
+        self
     }
 
     fn get_secret_path(&self, key: &str) -> String {
@@ -155,11 +215,55 @@ impl HashiCorpVaultProvider {
         self.address.clone().or_else(vault_address)
     }
 
-    async fn get_token(&self, address: &str) -> Result<Option<String>> {
-        if let Some(token) = self.token.clone().or_else(vault_token) {
-            return Ok(Some(token));
+    /// The token from the provider's `token` setting or the environment.
+    fn configured_token(&self) -> Option<String> {
+        self.token.clone().or_else(vault_token)
+    }
+
+    /// Identifies a saved login and the token the config holds for it, so a
+    /// token that replaced it in this process is found again.
+    fn login_key(&self, secret: &StoredSecret, address: &str) -> [u8; 32] {
+        let namespace = self.namespace.clone().or_else(vault_namespace);
+        let mut hasher = blake3::Hasher::new();
+        for part in [
+            secret.name(),
+            address,
+            namespace.as_deref().unwrap_or_default(),
+            self.configured_token().as_deref().unwrap_or_default(),
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update(b"\0");
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+    async fn get_token(&self, address: &str) -> Result<Option<Token>> {
+        let configured = |value| Token {
+            value,
+            from_command: false,
+        };
+        if let Some(secret) = &self.token_secret {
+            let logins = LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(token) = logins.get(&self.login_key(secret, address)) {
+                return Ok(Some(configured(token.clone())));
+            }
+        }
+        if let Some(token) = self.configured_token() {
+            return Ok(Some(configured(token)));
         }
 
+        Ok(self.log_in(address, None).await?.map(|value| Token {
+            value,
+            from_command: true,
+        }))
+    }
+
+    /// Get a token from `credential_command`, which is `None` when there is
+    /// no command. A saved login stores the token in its secret.
+    ///
+    /// `rejected` is a token Vault just refused, so an earlier run of the
+    /// command that returned it is not reused.
+    async fn log_in(&self, address: &str, rejected: Option<&str>) -> Result<Option<String>> {
         let Some(command) = &self.credential_command else {
             return Ok(None);
         };
@@ -169,21 +273,61 @@ impl HashiCorpVaultProvider {
         if let Some(namespace) = &namespace {
             envs.push(("VAULT_NAMESPACE", namespace.clone()));
         }
+        let context = json!({
+            "address": address,
+            "path": self.path,
+            "namespace": namespace,
+        });
+        let run = || {
+            crate::credential_command::run_with_status(
+                PROVIDER_NAME,
+                command,
+                context.clone(),
+                &envs,
+                crate::credential_command::DEFAULT_TIMEOUT,
+                URL,
+            )
+        };
 
-        crate::credential_command::run(
-            "HashiCorp Vault",
-            command,
-            json!({
-                "address": address,
-                "path": self.path,
-                "namespace": namespace,
-            }),
-            &envs,
-            crate::credential_command::DEFAULT_TIMEOUT,
-            URL,
-        )
-        .await
-        .map(Some)
+        let mut credential = run().await?;
+        if rejected == Some(credential.token.as_str()) {
+            crate::credential_command::invalidate(
+                PROVIDER_NAME,
+                command,
+                context.clone(),
+                &envs,
+                URL,
+            )?;
+            credential = run().await?;
+        }
+
+        if let Some(secret) = &self.token_secret {
+            LOGINS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(self.login_key(secret, address), credential.token.clone());
+            // Callers that shared this run of the command leave the storing to
+            // the one that ran it
+            if credential.fresh
+                && let Err(error) = secret.replace_value(&credential.token).await
+            {
+                tracing::warn!(
+                    "The Vault token from credential_command was not saved to secret '{}', so the next fnox command logs in again: {error}",
+                    secret.name()
+                );
+            }
+        }
+
+        Ok(Some(credential.token))
+    }
+
+    /// Whether Vault accepts `token` at all. A valid token gets the same
+    /// `permission denied` for a path its policy does not cover as an expired
+    /// one gets everywhere, and logging in again only helps the latter.
+    async fn token_is_valid(&self, address: &str, token: &str) -> bool {
+        self.run_vault(address, token, &["token", "lookup"], None)
+            .await
+            .is_ok()
     }
 
     /// Execute vault CLI command with proper authentication
@@ -197,25 +341,12 @@ impl HashiCorpVaultProvider {
         args: &[&str],
         stdin: Option<&str>,
     ) -> Result<String> {
-        tracing::debug!("Executing vault command with args: {:?}", args);
-
-        let mut cmd = Command::new("vault");
-
         // Set VAULT_ADDR from provider config or environment
         let address = self.get_address().ok_or_else(|| {
             FnoxError::Config(
                 "HashiCorp Vault provider address is not configured. Please set it in your provider configuration or via the VAULT_ADDR environment variable.".to_string(),
             )
         })?;
-
-        tracing::debug!("Setting VAULT_ADDR to '{}'", address);
-        cmd.env("VAULT_ADDR", &address);
-
-        // Set VAULT_NAMESPACE if provided
-        if let Some(namespace) = self.namespace.clone().or_else(vault_namespace) {
-            tracing::debug!("Setting VAULT_NAMESPACE to '{}'", namespace);
-            cmd.env("VAULT_NAMESPACE", namespace);
-        }
 
         // Set VAULT_TOKEN from provider config or environment
         let token = self
@@ -227,6 +358,48 @@ impl HashiCorpVaultProvider {
                 hint: "Set VAULT_TOKEN in provider config or environment, or configure credential_command".to_string(),
                 url: URL.to_string(),
             })?;
+
+        let result = self.run_vault(&address, &token.value, args, stdin).await;
+        let Err(error) = result else {
+            return result;
+        };
+
+        // A saved login whose token Vault no longer accepts logs in again. A
+        // token the command returned for this very call is not second-guessed.
+        if !error.is_auth_error()
+            || self.token_secret.is_none()
+            || token.from_command
+            || self.token_is_valid(&address, &token.value).await
+        {
+            return Err(error);
+        }
+        tracing::debug!("Vault rejected the saved token; running credential_command");
+        let Some(fresh) = self.log_in(&address, Some(&token.value)).await? else {
+            return Err(error);
+        };
+        self.run_vault(&address, &fresh, args, stdin).await
+    }
+
+    /// Run the vault CLI with `token`, optionally supplying its standard input.
+    async fn run_vault(
+        &self,
+        address: &str,
+        token: &str,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<String> {
+        tracing::debug!("Executing vault command with args: {:?}", args);
+
+        let mut cmd = Command::new("vault");
+
+        tracing::debug!("Setting VAULT_ADDR to '{}'", address);
+        cmd.env("VAULT_ADDR", address);
+
+        // Set VAULT_NAMESPACE if provided
+        if let Some(namespace) = self.namespace.clone().or_else(vault_namespace) {
+            tracing::debug!("Setting VAULT_NAMESPACE to '{}'", namespace);
+            cmd.env("VAULT_NAMESPACE", namespace);
+        }
 
         tracing::debug!(
             "Setting VAULT_TOKEN environment variable (token length: {})",

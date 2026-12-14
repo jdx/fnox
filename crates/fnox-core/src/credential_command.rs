@@ -20,6 +20,14 @@ struct CachedToken {
     expires_at: Instant,
 }
 
+/// A token printed by `credential_command`.
+pub struct Credential {
+    pub token: String,
+    /// Whether the command ran for this call, rather than an earlier call's
+    /// output being reused
+    pub fresh: bool,
+}
+
 pub async fn run(
     provider: &str,
     command: &str,
@@ -28,6 +36,20 @@ pub async fn run(
     timeout: Duration,
     url: &str,
 ) -> Result<String> {
+    run_with_status(provider, command, context, envs, timeout, url)
+        .await
+        .map(|credential| credential.token)
+}
+
+/// [`run`], also reporting whether the command ran.
+pub async fn run_with_status(
+    provider: &str,
+    command: &str,
+    context: Value,
+    envs: &[(&str, String)],
+    timeout: Duration,
+    url: &str,
+) -> Result<Credential> {
     let rendered = render_command(provider, command, context, url)?;
 
     let cache_key = cache_key(provider, &rendered, envs);
@@ -44,7 +66,10 @@ pub async fn run(
         && cached_token.expires_at > Instant::now()
     {
         tracing::debug!("Using cached credential_command output for {provider}");
-        return Ok(cached_token.token.clone());
+        return Ok(Credential {
+            token: cached_token.token.clone(),
+            fresh: false,
+        });
     }
 
     tracing::debug!("Running credential_command for {provider}");
@@ -102,7 +127,7 @@ pub async fn run(
         expires_at: Instant::now() + DEFAULT_CACHE_TTL,
     });
 
-    Ok(token)
+    Ok(Credential { token, fresh: true })
 }
 
 pub fn invalidate(

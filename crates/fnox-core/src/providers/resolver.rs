@@ -113,7 +113,7 @@ pub fn resolve_provider_config_with_context<'a>(
         ctx.push(provider_name);
 
         // Resolve using generated match (capturing result to ensure cleanup on error)
-        let result = super::generated::providers_resolver::resolve_provider_config_match(
+        let mut result = super::generated::providers_resolver::resolve_provider_config_match(
             config,
             profile,
             provider_name,
@@ -121,6 +121,31 @@ pub fn resolve_provider_config_with_context<'a>(
             ctx,
         )
         .await;
+
+        // A saved Vault login without a value is not a broken setting: the
+        // provider logs in with `credential_command` and stores the token.
+        if let Err(FnoxError::ProviderConfigResolutionFailed {
+            provider,
+            secret,
+            details,
+        }) = &result
+            && provider == provider_name
+            && super::vault::saved_token_secret(provider_config) == Some(secret.as_str())
+        {
+            super::vault::note_missing_saved_token(provider_name, secret, details);
+            let mut without_token = provider_config.clone();
+            if let ProviderConfig::HashiCorpVault { token, .. } = &mut without_token {
+                *token = OptionStringOrSecretRef::none();
+            }
+            result = super::generated::providers_resolver::resolve_provider_config_match(
+                config,
+                profile,
+                provider_name,
+                &without_token,
+                ctx,
+            )
+            .await;
+        }
 
         // Pop from resolution stack (always runs, even on error)
         ctx.pop();
@@ -642,5 +667,53 @@ inherits = ["a"]
         .await
         .unwrap();
         assert_eq!(raw.as_deref(), Some("login --addr {{ address }}"));
+    }
+
+    async fn resolve_vault(provider: &str) -> Result<ResolvedProviderConfig> {
+        let config: Config =
+            toml_edit::de::from_str(&format!("[providers.vault]\ntype = \"vault\"\n{provider}"))
+                .unwrap();
+        let profile = vec!["default".to_string()];
+        let providers = config.get_providers(&profile).unwrap();
+        resolve_provider_config(&config, &profile, "vault", &providers["vault"]).await
+    }
+
+    #[tokio::test]
+    async fn saved_vault_login_without_a_value_leaves_the_token_to_credential_command() {
+        let resolved = resolve_vault(
+            "token = { secret = \"FNOX_TEST_NO_SUCH_VAULT_TOKEN\" }\ncredential_command = \"vault login -token-only\"",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            resolved,
+            ResolvedProviderConfig::HashiCorpVault {
+                token: None,
+                credential_command: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn vault_token_secret_must_resolve_without_credential_command() {
+        let error = resolve_vault("token = { secret = \"FNOX_TEST_NO_SUCH_VAULT_TOKEN\" }")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            FnoxError::ProviderConfigResolutionFailed { .. }
+        ));
+
+        // Only the token is a saved login; other settings still have to resolve
+        let error = resolve_vault(
+            "address = { secret = \"FNOX_TEST_NO_SUCH_VAULT_ADDR\" }\ntoken = { secret = \"FNOX_TEST_NO_SUCH_VAULT_TOKEN\" }\ncredential_command = \"vault login -token-only\"",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            FnoxError::ProviderConfigResolutionFailed { secret, .. } if secret == "FNOX_TEST_NO_SUCH_VAULT_ADDR"
+        ));
     }
 }
