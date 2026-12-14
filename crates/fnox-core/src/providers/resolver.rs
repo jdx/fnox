@@ -22,6 +22,9 @@ pub struct ResolutionContext {
     provider_stack: HashSet<String>,
     /// Stack path for error messages
     resolution_path: Vec<String>,
+    /// Secret references that failed because the secret has no value, by
+    /// provider and secret, as opposed to a value that could not be read
+    without_value: HashSet<(String, String)>,
 }
 
 impl ResolutionContext {
@@ -30,7 +33,20 @@ impl ResolutionContext {
         Self {
             provider_stack: HashSet::new(),
             resolution_path: Vec::new(),
+            without_value: HashSet::new(),
         }
+    }
+
+    fn note_without_value(&mut self, provider_name: &str, secret_name: &str) {
+        self.without_value
+            .insert((provider_name.to_string(), secret_name.to_string()));
+    }
+
+    /// Whether `secret_name`, referenced by `provider_name`, failed to resolve
+    /// because nothing holds a value for it.
+    fn is_without_value(&self, provider_name: &str, secret_name: &str) -> bool {
+        self.without_value
+            .contains(&(provider_name.to_string(), secret_name.to_string()))
     }
 
     /// Check if we're already resolving this provider (cycle detection)
@@ -123,7 +139,9 @@ pub fn resolve_provider_config_with_context<'a>(
         .await;
 
         // A saved Vault login without a value is not a broken setting: the
-        // provider logs in with `credential_command` and stores the token.
+        // provider logs in with `credential_command` and stores the token. A
+        // value that exists but cannot be read stays an error, so a working
+        // token is not replaced because of, say, a missing decryption key.
         if let Err(FnoxError::ProviderConfigResolutionFailed {
             provider,
             secret,
@@ -131,6 +149,7 @@ pub fn resolve_provider_config_with_context<'a>(
         }) = &result
             && provider == provider_name
             && super::vault::saved_token_secret(provider_config) == Some(secret.as_str())
+            && ctx.is_without_value(provider_name, secret)
         {
             super::vault::note_missing_saved_token(provider_name, secret, details);
             let mut without_token = provider_config.clone();
@@ -409,10 +428,15 @@ fn resolve_secret_ref<'a>(
                         &resolved_provider,
                     )
                     .map_err(settings_failure)?;
-                    return provider
-                        .get_secret(provider_value)
-                        .await
-                        .map_err(settings_failure);
+                    return match provider.get_secret(provider_value).await {
+                        Ok(value) => Ok(value),
+                        Err(error) => {
+                            if matches!(error, FnoxError::ProviderSecretNotFound { .. }) {
+                                ctx.note_without_value(provider_name, secret_name);
+                            }
+                            Err(settings_failure(error))
+                        }
+                    };
                 } else {
                     // Find similar provider names for suggestion
                     let available_providers: Vec<_> =
@@ -444,13 +468,16 @@ fn resolve_secret_ref<'a>(
         }
 
         // Fall back to environment variable
-        env::var(secret_name).map_err(|_| FnoxError::ProviderConfigResolutionFailed {
-            provider: provider_name.to_string(),
-            secret: secret_name.to_string(),
-            details: format!(
-                "Secret '{}' not found in config or environment",
-                secret_name
-            ),
+        env::var(secret_name).map_err(|_| {
+            ctx.note_without_value(provider_name, secret_name);
+            FnoxError::ProviderConfigResolutionFailed {
+                provider: provider_name.to_string(),
+                secret: secret_name.to_string(),
+                details: format!(
+                    "Secret '{}' not found in config or environment",
+                    secret_name
+                ),
+            }
         })
     })
 }

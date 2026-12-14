@@ -8,6 +8,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex, Once};
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 const URL: &str = "https://fnox.jdx.dev/providers/vault";
@@ -162,6 +163,31 @@ pub(crate) fn note_missing_saved_token(provider: &str, secret: &str, details: &s
 /// before the login still holds the token it replaced.
 static LOGINS: LazyLock<Mutex<HashMap<[u8; 32], String>>> = LazyLock::new(Default::default);
 
+/// How long a token counts as newly issued. It matches how long the output of
+/// `credential_command` is reused.
+const NEW_TOKEN_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Hashes of tokens that Vault refused as soon as `credential_command` issued
+/// them, and when. Such a token is not expired, so logging in again would not
+/// help. An entry lapses with [`NEW_TOKEN_TTL`], so the token is still
+/// replaced once it does expire.
+static REFUSED_WHEN_NEW: LazyLock<Mutex<HashMap<[u8; 32], Instant>>> =
+    LazyLock::new(Default::default);
+
+fn refused_when_new(token: &str) -> bool {
+    REFUSED_WHEN_NEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(blake3::hash(token.as_bytes()).as_bytes())
+        .is_some_and(|refused_at| refused_at.elapsed() < NEW_TOKEN_TTL)
+}
+
+fn note_refused_when_new(token: &str) {
+    let mut refused = REFUSED_WHEN_NEW.lock().unwrap_or_else(|e| e.into_inner());
+    refused.retain(|_, refused_at| refused_at.elapsed() < NEW_TOKEN_TTL);
+    refused.insert(*blake3::hash(token.as_bytes()).as_bytes(), Instant::now());
+}
+
 pub struct HashiCorpVaultProvider {
     address: Option<String>,
     path: Option<String>,
@@ -221,12 +247,16 @@ impl HashiCorpVaultProvider {
     }
 
     /// Identifies a saved login and the token the config holds for it, so a
-    /// token that replaced it in this process is found again.
+    /// token that replaced it in this process is found again. Everything that
+    /// decides which account logs in, and where its token is stored, is part
+    /// of the key, so two logins never share a token.
     fn login_key(&self, secret: &StoredSecret, address: &str) -> [u8; 32] {
         let namespace = self.namespace.clone().or_else(vault_namespace);
         let mut hasher = blake3::Hasher::new();
         for part in [
-            secret.name(),
+            secret.identity().as_str(),
+            self.credential_command.as_deref().unwrap_or_default(),
+            self.path.as_deref().unwrap_or_default(),
             address,
             namespace.as_deref().unwrap_or_default(),
             self.configured_token().as_deref().unwrap_or_default(),
@@ -252,7 +282,7 @@ impl HashiCorpVaultProvider {
             return Ok(Some(configured(token)));
         }
 
-        Ok(self.log_in(address).await?.map(|value| Token {
+        Ok(self.log_in(address, None).await?.map(|value| Token {
             value,
             from_command: true,
         }))
@@ -260,7 +290,10 @@ impl HashiCorpVaultProvider {
 
     /// Get a token from `credential_command`, which is `None` when there is
     /// no command. A saved login stores the token in its secret.
-    async fn log_in(&self, address: &str) -> Result<Option<String>> {
+    ///
+    /// `rejected` is a token Vault just refused, so an earlier run of the
+    /// command that returned it is not reused.
+    async fn log_in(&self, address: &str, rejected: Option<&str>) -> Result<Option<String>> {
         let Some(command) = &self.credential_command else {
             return Ok(None);
         };
@@ -270,7 +303,7 @@ impl HashiCorpVaultProvider {
         if let Some(namespace) = &namespace {
             envs.push(("VAULT_NAMESPACE", namespace.clone()));
         }
-        let credential = crate::credential_command::run_with_status(
+        let token = crate::credential_command::run_replacing(
             PROVIDER_NAME,
             command,
             json!({
@@ -281,18 +314,20 @@ impl HashiCorpVaultProvider {
             &envs,
             crate::credential_command::DEFAULT_TIMEOUT,
             URL,
+            rejected,
         )
         .await?;
 
         if let Some(secret) = &self.token_secret {
-            LOGINS
+            let previous = LOGINS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(self.login_key(secret, address), credential.token.clone());
-            // Callers that shared this run of the command leave the storing to
-            // the one that ran it
-            if credential.fresh
-                && let Err(error) = secret.replace_value(&credential.token).await
+                .insert(self.login_key(secret, address), token.clone());
+            // Callers that share one run of the command get the same token;
+            // the first of them to record it for this login stores it.
+            if previous.as_deref() != Some(token.as_str())
+                && self.configured_token().as_deref() != Some(token.as_str())
+                && let Err(error) = secret.replace_value(&token).await
             {
                 tracing::warn!(
                     "The Vault token from credential_command was not saved to secret '{}', so the next fnox command logs in again: {error}",
@@ -301,7 +336,7 @@ impl HashiCorpVaultProvider {
             }
         }
 
-        Ok(Some(credential.token))
+        Ok(Some(token))
     }
 
     /// Whether Vault accepts `token` at all. A valid token gets the same
@@ -348,20 +383,26 @@ impl HashiCorpVaultProvider {
         };
 
         // A saved login whose token Vault no longer accepts logs in again. A
-        // token the command returned for this very call is not second-guessed.
-        if !error.is_auth_error()
-            || self.token_secret.is_none()
-            || token.from_command
-            || self.token_is_valid(&address, &token.value).await
-        {
+        // token that was refused as soon as it was issued is not expired, so
+        // it is kept: the request is outside its policy.
+        if !error.is_auth_error() || self.token_secret.is_none() {
+            return Err(error);
+        }
+        if token.from_command {
+            note_refused_when_new(&token.value);
+            return Err(error);
+        }
+        if refused_when_new(&token.value) || self.token_is_valid(&address, &token.value).await {
             return Err(error);
         }
         tracing::debug!("Vault rejected the saved token; running credential_command");
-        match self.log_in(&address).await? {
-            // The command's output is reused for a few minutes. A token that
-            // new was not rejected for being expired, so it is not replaced.
+        match self.log_in(&address, Some(&token.value)).await? {
             Some(fresh) if fresh != token.value => {
-                self.run_vault(&address, &fresh, args, stdin).await
+                let result = self.run_vault(&address, &fresh, args, stdin).await;
+                if result.as_ref().is_err_and(FnoxError::is_auth_error) {
+                    note_refused_when_new(&fresh);
+                }
+                result
             }
             _ => Err(error),
         }
@@ -643,6 +684,30 @@ fn vault_namespace() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_logins_only_share_a_token_when_they_are_the_same_login() {
+        let provider = |command: &str, secret: &str| {
+            HashiCorpVaultProvider::new(None, None, None, None, Some(command.to_string()))
+                .unwrap()
+                .with_token_secret(StoredSecret::new(
+                    std::sync::Arc::new(crate::config::Config::new()),
+                    vec!["default".to_string()],
+                    secret.to_string(),
+                ))
+        };
+        let key = |provider: &HashiCorpVaultProvider| {
+            provider.login_key(
+                provider.token_secret.as_ref().unwrap(),
+                "https://vault.example.com",
+            )
+        };
+
+        let login = key(&provider("login --role a", "VAULT_TOKEN"));
+        assert_eq!(login, key(&provider("login --role a", "VAULT_TOKEN")));
+        assert_ne!(login, key(&provider("login --role b", "VAULT_TOKEN")));
+        assert_ne!(login, key(&provider("login --role a", "OTHER_TOKEN")));
+    }
 
     #[test]
     fn parses_secret_references() {

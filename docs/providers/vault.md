@@ -85,6 +85,8 @@ VAULT_TOKEN = { provider = "age", env = false }
 
 fnox reads the token from `VAULT_TOKEN` and runs `credential_command` in two cases: the secret has no value yet, or Vault no longer accepts the token. It then stores the new token in the secret and carries on with the command, so later commands start with a working token.
 
+A secret whose value exists but cannot be read, for example because the decryption key is missing, is an error and not a reason to log in. While the secret has no value, a token in `FNOX_VAULT_TOKEN` or `VAULT_TOKEN` is used as usual, and fnox does not log in.
+
 The secret must be declared, with a provider that encrypts values or stores them remotely. It needs no value; fnox fills it in at the first login:
 
 - With an encryption provider such as [age](/providers/age), the ciphertext is written to the config file that declares the secret. A personal token belongs in `fnox.local.toml` or the global config, not in a shared `fnox.toml`.

@@ -20,14 +20,6 @@ struct CachedToken {
     expires_at: Instant,
 }
 
-/// A token printed by `credential_command`.
-pub struct Credential {
-    pub token: String,
-    /// Whether the command ran for this call, rather than an earlier call's
-    /// output being reused
-    pub fresh: bool,
-}
-
 pub async fn run(
     provider: &str,
     command: &str,
@@ -36,20 +28,21 @@ pub async fn run(
     timeout: Duration,
     url: &str,
 ) -> Result<String> {
-    run_with_status(provider, command, context, envs, timeout, url)
-        .await
-        .map(|credential| credential.token)
+    run_replacing(provider, command, context, envs, timeout, url, None).await
 }
 
-/// [`run`], also reporting whether the command ran.
-pub async fn run_with_status(
+/// [`run`], except that cached output equal to `rejected` is not reused: the
+/// service refused that token, so the command runs again. Callers that pass
+/// the same rejected token at once share that one run.
+pub async fn run_replacing(
     provider: &str,
     command: &str,
     context: Value,
     envs: &[(&str, String)],
     timeout: Duration,
     url: &str,
-) -> Result<Credential> {
+    rejected: Option<&str>,
+) -> Result<String> {
     let rendered = render_command(provider, command, context, url)?;
 
     let cache_key = cache_key(provider, &rendered, envs);
@@ -64,12 +57,10 @@ pub async fn run_with_status(
     let mut cached = cache_slot.lock().await;
     if let Some(cached_token) = cached.as_ref()
         && cached_token.expires_at > Instant::now()
+        && rejected != Some(cached_token.token.as_str())
     {
         tracing::debug!("Using cached credential_command output for {provider}");
-        return Ok(Credential {
-            token: cached_token.token.clone(),
-            fresh: false,
-        });
+        return Ok(cached_token.token.clone());
     }
 
     tracing::debug!("Running credential_command for {provider}");
@@ -127,7 +118,7 @@ pub async fn run_with_status(
         expires_at: Instant::now() + DEFAULT_CACHE_TTL,
     });
 
-    Ok(Credential { token, fresh: true })
+    Ok(token)
 }
 
 pub fn invalidate(
@@ -226,6 +217,35 @@ mod tests {
         assert_eq!(first, "token");
         assert_eq!(second, "token");
         assert_eq!(std::fs::read_to_string(count_file).unwrap(), "1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rejected_token_is_not_reused() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let token_file = tempdir.path().join("token");
+        std::fs::write(&token_file, "first").unwrap();
+        let command = format!("cat '{}'", token_file.display());
+        let run = |rejected| {
+            run_replacing(
+                "TestRejected",
+                &command,
+                json!({}),
+                &[],
+                DEFAULT_TIMEOUT,
+                "https://example.com",
+                rejected,
+            )
+        };
+
+        assert_eq!(run(None).await.unwrap(), "first");
+        std::fs::write(&token_file, "second").unwrap();
+        // Another token being rejected says nothing about the cached one
+        assert_eq!(run(Some("other")).await.unwrap(), "first");
+        assert_eq!(run(Some("first")).await.unwrap(), "second");
+        // A caller that met the same rejected token shares the new one
+        std::fs::write(&token_file, "third").unwrap();
+        assert_eq!(run(Some("first")).await.unwrap(), "second");
     }
 
     #[cfg(unix)]

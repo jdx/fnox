@@ -86,6 +86,15 @@ logins() {
 	wc -l <"$LOGIN_LOG" | tr -d ' '
 }
 
+# Write the config with VAULT_TOKEN in a KeePass database that exists but has
+# no entry for it yet.
+create_keepass_config() {
+	export KEEPASS_PASSWORD="fnox-test-password"
+	create_config 'VAULT_TOKEN = { provider = "keepass", value = "vault-token" }'
+	run "$FNOX_BIN" set UNRELATED "value" --provider keepass
+	assert_success
+}
+
 @test "a token secret without a value is filled in by credential_command" {
 	create_config 'VAULT_TOKEN = { provider = "age" } # filled in by fnox'
 
@@ -178,8 +187,7 @@ EOF
 }
 
 @test "a remote provider holds the token without a config change" {
-	export KEEPASS_PASSWORD="fnox-test-password"
-	create_config 'VAULT_TOKEN = { provider = "keepass", value = "vault-token" }'
+	create_keepass_config
 	local before
 	before=$(cat fnox.toml)
 
@@ -201,6 +209,66 @@ EOF
 	assert_equal "$(logins)" 2
 	run "$FNOX_BIN" get VAULT_TOKEN
 	assert_output "token-2"
+}
+
+@test "a renewed token replaces a fnox sync copy of the old one" {
+	create_keepass_config
+	run "$FNOX_BIN" get DATABASE_URL
+	assert_success
+	run "$FNOX_BIN" sync VAULT_TOKEN --provider age --force
+	assert_success
+	run grep -c "sync" fnox.toml
+	assert_output "1"
+
+	echo "token-2" >"$VALID_TOKEN_FILE"
+	run "$FNOX_BIN" get DATABASE_URL
+	assert_success
+	assert_output "value-of-secret/database"
+
+	run "$FNOX_BIN" get VAULT_TOKEN
+	assert_success
+	assert_output "token-2"
+	run grep -c "sync" fnox.toml
+	assert_output "0"
+}
+
+@test "a stored token that cannot be read is an error, not a login" {
+	create_config
+	run "$FNOX_BIN" set VAULT_TOKEN "token-1" --provider age
+	assert_success
+	local before
+	before=$(cat fnox.toml)
+
+	age-keygen -o other-key.txt 2>/dev/null
+	FNOX_AGE_KEY=$(grep "^AGE-SECRET-KEY" other-key.txt) run "$FNOX_BIN" get DATABASE_URL
+	assert_failure
+	assert_output --partial "VAULT_TOKEN"
+	assert_equal "$(logins)" 0
+	assert_equal "$(cat fnox.toml)" "$before"
+}
+
+@test "providers that share a login command each save the token" {
+	create_config 'VAULT_TOKEN = { provider = "age", env = false }
+OTHER_TOKEN = { provider = "age", env = false }
+OTHER_URL = { provider = "other", value = "other" }'
+	cat >>fnox.toml <<EOF
+
+[providers.other]
+type = "vault"
+address = "http://vault.invalid:8200"
+token = { secret = "OTHER_TOKEN" }
+credential_command = "echo login >>\"\$LOGIN_LOG\"; cat \"\$VALID_TOKEN_FILE\""
+EOF
+
+	run "$FNOX_BIN" exec -- sh -c 'echo "$DATABASE_URL $OTHER_URL"'
+	assert_success
+	assert_line "value-of-secret/database value-of-secret/other"
+	assert_equal "$(logins)" 1
+
+	run "$FNOX_BIN" get VAULT_TOKEN
+	assert_output "token-1"
+	run "$FNOX_BIN" get OTHER_TOKEN
+	assert_output "token-1"
 }
 
 @test "a token secret that is not declared still logs in, with a warning" {

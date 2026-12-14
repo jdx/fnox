@@ -27,6 +27,24 @@ impl StoredSecret {
         &self.name
     }
 
+    /// Tells this secret apart from one of the same name in another config or
+    /// set of profiles.
+    pub(crate) fn identity(&self) -> String {
+        let declared_in = self
+            .config
+            .get_secret(&self.profile, &self.name)
+            .ok()
+            .flatten()
+            .and_then(|secret| secret.source_path.clone())
+            .unwrap_or_default();
+        format!(
+            "{}\0{}\0{}",
+            self.name,
+            self.profile.join(","),
+            declared_in.display()
+        )
+    }
+
     /// Store `value` where the secret is declared: with its provider, in the
     /// config file and profile that declare it.
     ///
@@ -93,8 +111,9 @@ impl StoredSecret {
             let key = provider
                 .put_secret_with_options(secret.value().unwrap_or(name), value, options)
                 .await?;
-            // The provider holds the value; the config only changes with its key
-            if secret.value() == Some(key.as_str()) {
+            // The provider holds the value. The config only changes with its
+            // key, or to drop a `fnox sync` copy of the old value.
+            if secret.value() == Some(key.as_str()) && secret.sync.is_none() {
                 return Ok(());
             }
             updated.set_value(Some(key));
@@ -119,8 +138,8 @@ mod tests {
         dir: &std::path::Path,
         secrets: &str,
         name: &str,
-    ) -> (StoredSecret, age::x25519::Identity) {
-        let identity = age::x25519::Identity::generate();
+    ) -> (StoredSecret, age::pq::Identity) {
+        let identity = age::pq::Identity::generate();
         let path = dir.join("fnox.toml");
         let content = format!(
             "[providers.age]\ntype = \"age\"\nrecipients = [\"{}\"]\n\n[providers.plain]\ntype = \"plain\"\n\n[secrets]\n{secrets}",
@@ -168,7 +187,7 @@ mod tests {
     #[tokio::test]
     async fn a_secret_stored_with_the_default_provider_names_it() {
         let dir = tempfile::tempdir().unwrap();
-        let identity = age::x25519::Identity::generate();
+        let identity = age::pq::Identity::generate();
         let path = dir.path().join("fnox.toml");
         std::fs::write(
             &path,
