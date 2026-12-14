@@ -44,7 +44,10 @@ esac
 STUB
 	chmod +x "$TEST_TEMP_DIR/bin/bw"
 	export PATH="$TEST_TEMP_DIR/bin:$PATH"
-	export BW_SESSION=test-session
+	# fnox prefers FNOX_BW_SESSION and hands it to bw as BW_SESSION, so set only
+	# that one: the stub then checks the session fnox chose, whatever the shell has.
+	unset BW_SESSION
+	export FNOX_BW_SESSION=test-session
 
 	cat >fnox.toml <<'TOML'
 [providers.bw]
