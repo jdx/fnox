@@ -417,6 +417,9 @@ fn read_command(args: &[&str], token: &str, api_url: Option<&str>) -> Command {
     // A read abandoned at the `--timeout` deadline must not leave it running
     cmd.kill_on_drop(true);
     cmd.args(args);
+    // The CLI prefers this variable to INFISICAL_TOKEN, so an inherited one would
+    // replace the token fnox chose.
+    cmd.env_remove("INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN");
     cmd.env("INFISICAL_TOKEN", token);
     apply_domain(&mut cmd, api_url);
     // Add silent flag to reduce noise
@@ -581,6 +584,11 @@ mod tests {
             env_value(&cmd, "INFISICAL_TOKEN").as_deref(),
             Some("access-token")
         );
+        let removed = cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, v)| k == "INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN" && v.is_none());
+        assert!(removed, "an inherited access token must not reach the CLI");
     }
 
     #[test]

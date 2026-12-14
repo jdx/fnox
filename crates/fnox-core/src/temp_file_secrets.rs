@@ -80,6 +80,18 @@ pub fn create_persistent_secret_file(
         ))
     })?;
 
+    // The umask can strip bits from the mode the file was created with, so set
+    // 0600 again through the open handle, before anything is written.
+    #[cfg(unix)]
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|e| {
+            FnoxError::Config(format!(
+                "Failed to set permissions for persistent file of secret '{}': {}",
+                key, e
+            ))
+        })?;
+
     file.write_all(value.as_ref()).map_err(|e| {
         FnoxError::Config(format!(
             "Failed to write secret '{}' to persistent file: {}",
