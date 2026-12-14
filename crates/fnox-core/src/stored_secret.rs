@@ -4,7 +4,6 @@
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 use crate::providers::{ProviderCapability, ProviderConfig, WriteOptions, get_provider_resolved};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// Held while a config file is read, changed and written back, so that two
@@ -100,39 +99,36 @@ impl StoredSecret {
         let provider =
             get_provider_resolved(config, profile, &provider_name, provider_config).await?;
         let capabilities = provider.capabilities();
-        let remote = !capabilities.contains(&ProviderCapability::Encryption);
-
-        // The config was loaded before a login that can take minutes. Do not
-        // hand the value to a provider that the entry no longer uses.
-        let current = |target: &Path| -> Result<crate::config::SecretConfig> {
-            let entry = Config::target_secret(target, write_profile, name)?.ok_or_else(|| {
+        // The entry as the file has it now. The config was loaded before a
+        // login that can take minutes, and the entry may have been edited
+        // since, also by an earlier save of this process.
+        let current = || -> Result<crate::config::SecretConfig> {
+            let entry = Config::target_secret(&target, write_profile, name)?.ok_or_else(|| {
                 FnoxError::Config(format!(
                     "Secret '{name}' is no longer declared in {}",
                     target.display()
                 ))
             })?;
-            let same_provider = entry.provider().unwrap_or(&provider_name) == provider_name;
-            // A remote provider's value names the entry that holds the secret
-            let same_entry = !remote || entry.value() == secret.value();
-            if same_provider && same_entry {
+            // Do not hand the value to a provider the entry no longer uses
+            if entry.provider().unwrap_or(&provider_name) == provider_name {
                 Ok(entry)
             } else {
                 Err(FnoxError::Config(format!(
-                    "Secret '{name}' was changed in {} to be stored somewhere else since fnox read it",
+                    "Secret '{name}' was moved to another provider in {} since fnox read it",
                     target.display()
                 )))
             }
         };
-        current(&target)?;
+        let before = current()?;
 
         let stored = if capabilities.contains(&ProviderCapability::Encryption) {
             provider.encrypt(value).await?
         } else if capabilities.contains(&ProviderCapability::RemoteStorage) {
             let options = WriteOptions {
-                sensitive: secret.is_sensitive(),
+                sensitive: before.is_sensitive(),
             };
             provider
-                .put_secret_with_options(secret.value().unwrap_or(name), value, options)
+                .put_secret_with_options(before.value().unwrap_or(name), value, options)
                 .await?
         } else {
             return Err(FnoxError::Config(format!(
@@ -140,12 +136,21 @@ impl StoredSecret {
             )));
         };
 
-        // Start from the entry as the file has it now, so that edits made
-        // during the login survive.
+        // Start from the entry once more, so that edits made meanwhile survive
         let _saving = SAVES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut updated = current(&target)?;
+        let mut updated = current()?;
+        // A remote provider's value names the entry that holds the secret. If
+        // it changed while the value was stored, the value is not where the
+        // entry points.
+        let remote = !capabilities.contains(&ProviderCapability::Encryption);
+        if remote && updated.value() != before.value() && updated.value() != Some(stored.as_str()) {
+            return Err(FnoxError::Config(format!(
+                "Secret '{name}' was pointed at another entry in {} while fnox stored it",
+                target.display()
+            )));
+        }
         // A remote provider holds the value, so its entry often needs no change
         if updated.value() == Some(stored.as_str())
             && updated.provider().is_some()
@@ -240,6 +245,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_remote_provider_keeps_taking_renewals_from_one_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnox.toml");
+        std::fs::write(
+            &path,
+            "[providers.kp]\ntype = \"keepass\"\ndatabase = \"tokens.kdbx\"\npassword = \"test-password\"\n\n[secrets]\nTOKEN = { provider = \"kp\" }\n",
+        )
+        .unwrap();
+        let profile = vec!["default".to_string()];
+        // One process keeps the config it started with across renewals
+        let secret = StoredSecret::new(
+            Arc::new(Config::load(&path).unwrap()),
+            profile.clone(),
+            "TOKEN".to_string(),
+        );
+
+        secret.replace_value("first-token").await.unwrap();
+        secret.replace_value("second-token").await.unwrap();
+
+        let config = Config::load(&path).unwrap();
+        let entry = config.get_secret(&profile, "TOKEN").unwrap().unwrap();
+        let providers = config.get_providers(&profile).unwrap();
+        let provider = get_provider_resolved(&config, &profile, "kp", &providers["kp"])
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.get_secret(entry.value().unwrap()).await.unwrap(),
+            "second-token"
+        );
+    }
+
+    #[tokio::test]
     async fn leaves_an_entry_that_moved_to_another_provider() {
         let dir = tempfile::tempdir().unwrap();
         let (secret, _) = stored(dir.path(), "TOKEN = { provider = \"age\" }\n", "TOKEN");
@@ -253,7 +290,7 @@ mod tests {
         let error = secret.replace_value("new-token").await.unwrap_err();
 
         assert!(
-            error.to_string().contains("stored somewhere else"),
+            error.to_string().contains("moved to another provider"),
             "{error}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
