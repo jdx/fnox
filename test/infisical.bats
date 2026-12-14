@@ -341,6 +341,18 @@ EOF
 	delete_test_infisical_secret "$secret_name"
 }
 
+@test "Infisical provider logs in with client credentials" {
+	create_infisical_config
+
+	# Without a token, fnox has to log in with the client ID and secret
+	unset INFISICAL_TOKEN
+	unset FNOX_INFISICAL_TOKEN
+	unset INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN
+
+	run "$FNOX_BIN" provider test infisical
+	assert_success
+}
+
 @test "Infisical provider fails gracefully with missing credentials" {
 	# Create config with explicit project_id to bypass that check
 	create_infisical_config "test-project-id"

@@ -1,10 +1,8 @@
 use crate::error::{FnoxError, Result};
-use std::env;
 use std::fs;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
 /// Create an ephemeral temporary file with the secret value and restricted permissions.
@@ -62,52 +60,37 @@ pub fn create_ephemeral_secret_file(key: &str, value: &str) -> Result<NamedTempF
 /// The `prefix` is used to distinguish caller contexts (e.g., `\"fnox-\"`, `\"fnox-export-\"`,
 /// `\"fnox-hook-\"`). Returns the file path as a `String`. The value is written as bytes,
 /// so a secret decoded from base64 keeps binary content intact.
+///
+/// The file gets a random name in the system temp directory and is created new,
+/// readable and writable by the current user only, before anything is written to it.
 pub fn create_persistent_secret_file(
     prefix: &str,
     key: &str,
     value: impl AsRef<[u8]>,
 ) -> Result<String> {
-    // Create a unique filename in the system temp directory
-    let temp_dir = env::temp_dir();
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| {
-            FnoxError::Config(format!(
-                "Failed to get system time for secret '{}': {}",
-                key, e
-            ))
-        })?
-        .as_nanos();
-    let pid = std::process::id();
-    let filename = format!("{}{}-{}-{}", prefix, key, pid, timestamp);
-    let file_path = temp_dir.join(filename);
-
-    // Create and write to the file
-    let mut file = fs::File::create(&file_path).map_err(|e| {
+    let name_prefix = format!("{}{}-", prefix, file_name_safe(key));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&name_prefix);
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o600));
+    let mut file = builder.tempfile().map_err(|e| {
         FnoxError::Config(format!(
             "Failed to create persistent file for secret '{}': {}",
             key, e
         ))
     })?;
 
-    // Set restrictive permissions (0600 - read/write for owner only) on Unix.
+    // The umask can strip bits from the mode the file was created with, so set
+    // 0600 again through the open handle, before anything is written.
     #[cfg(unix)]
-    {
-        let metadata = file.metadata().map_err(|e| {
-            FnoxError::Config(format!(
-                "Failed to get metadata for persistent file of secret '{}': {}",
-                key, e
-            ))
-        })?;
-        let mut permissions = metadata.permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(&file_path, permissions).map_err(|e| {
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|e| {
             FnoxError::Config(format!(
                 "Failed to set permissions for persistent file of secret '{}': {}",
                 key, e
             ))
         })?;
-    }
 
     file.write_all(value.as_ref()).map_err(|e| {
         FnoxError::Config(format!(
@@ -123,5 +106,84 @@ pub fn create_persistent_secret_file(
         ))
     })?;
 
+    // Keep the file after the handle is dropped; the caller owns its cleanup.
+    let (_, file_path) = file.keep().map_err(|e| {
+        FnoxError::Config(format!(
+            "Failed to keep persistent file for secret '{}': {}",
+            key, e.error
+        ))
+    })?;
+
     Ok(file_path.to_string_lossy().to_string())
+}
+
+/// Replaces anything but ASCII letters, digits, `_`, `-` and `.` so a key can
+/// only ever name a file directly inside the temp directory.
+fn file_name_safe(key: &str) -> String {
+    key.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::path::Path;
+
+    #[test]
+    fn persistent_file_holds_the_value() {
+        let path =
+            create_persistent_secret_file("fnox-test-", "VALUE_KEY", b"s3cret\0bin").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"s3cret\0bin");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn persistent_files_get_distinct_names() {
+        let a = create_persistent_secret_file("fnox-test-", "SAME_KEY", "a").unwrap();
+        let b = create_persistent_secret_file("fnox-test-", "SAME_KEY", "b").unwrap();
+        assert_ne!(a, b);
+        let name = Path::new(&a).file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("fnox-test-SAME_KEY-"), "{name}");
+        fs::remove_file(&a).unwrap();
+        fs::remove_file(&b).unwrap();
+    }
+
+    #[test]
+    fn persistent_file_stays_in_the_temp_dir() {
+        let path = create_persistent_secret_file("fnox-test-", "../nested/KEY", "v").unwrap();
+        let path = Path::new(&path);
+        assert_eq!(
+            path.parent().unwrap().canonicalize().unwrap(),
+            env::temp_dir().canonicalize().unwrap()
+        );
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("fnox-test-.._nested_KEY-")
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_files_are_private_to_the_owner() {
+        let path = create_persistent_secret_file("fnox-test-", "MODE_KEY", "v").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_file(&path).unwrap();
+
+        let file = create_ephemeral_secret_file("MODE_KEY", "v").unwrap();
+        let mode = file.as_file().metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 }

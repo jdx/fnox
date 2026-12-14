@@ -65,36 +65,8 @@ impl InfisicalProvider {
 
         tracing::debug!("Logging in with Universal Auth credentials");
 
-        // Login with client credentials to get a token. Awaited, so `--timeout`
-        // can stop a login that hangs.
-        let mut cmd = Command::new("infisical");
-        cmd.kill_on_drop(true);
-        cmd.args([
-            "login",
-            "--method",
-            "universal-auth",
-            "--client-id",
-            &client_id,
-            "--client-secret",
-            &client_secret,
-            "--plain",
-            "--silent",
-        ]);
-
-        // Add custom domain if specified, stripping /api suffix if present
-        // The CLI's --domain flag expects base URL (some commands append /api automatically)
-        if let Some(api_url) = infisical_api_url() {
-            let base_url = api_url.trim_end_matches("/api").trim_end_matches('/');
-            cmd.arg("--domain");
-            cmd.arg(base_url);
-            tracing::debug!(
-                "Using custom Infisical domain: {} (from: {})",
-                base_url,
-                api_url
-            );
-        }
-
-        cmd.stdin(std::process::Stdio::null());
+        // Login with client credentials to get a token.
+        let mut cmd = login_command(&client_id, &client_secret, infisical_api_url().as_deref());
 
         let output = cmd.output().await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -153,27 +125,7 @@ impl InfisicalProvider {
 
         let token = self.get_auth_token().await?;
 
-        let mut cmd = Command::new("infisical");
-        // A read abandoned at the `--timeout` deadline must not leave it running
-        cmd.kill_on_drop(true);
-        cmd.args(args);
-
-        // Add authentication token
-        cmd.arg("--token");
-        cmd.arg(&token);
-
-        // Add custom domain if specified, stripping /api suffix if present
-        // The CLI's --domain flag expects base URL (some commands append /api automatically)
-        if let Some(api_url) = infisical_api_url() {
-            let base_url = api_url.trim_end_matches("/api").trim_end_matches('/');
-            cmd.arg("--domain");
-            cmd.arg(base_url);
-        }
-
-        // Add silent flag to reduce noise
-        cmd.arg("--silent");
-
-        cmd.stdin(std::process::Stdio::null());
+        let mut cmd = read_command(args, &token, infisical_api_url().as_deref());
 
         let output = cmd.output().await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -444,6 +396,53 @@ pub fn env_dependencies() -> &'static [&'static str] {
     ]
 }
 
+/// Builds `infisical login --method universal-auth`. The client ID and secret go
+/// in the child's environment, where the CLI reads them, not on its command line.
+fn login_command(client_id: &str, client_secret: &str, api_url: Option<&str>) -> Command {
+    let mut cmd = Command::new("infisical");
+    // Awaited, so `--timeout` can stop a login that hangs.
+    cmd.kill_on_drop(true);
+    cmd.args(["login", "--method", "universal-auth", "--plain", "--silent"]);
+    cmd.env("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", client_id);
+    cmd.env("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", client_secret);
+    apply_domain(&mut cmd, api_url);
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// Builds an `infisical` read command. The token goes in the child's environment
+/// as `INFISICAL_TOKEN`, where the CLI reads it, not on its command line.
+fn read_command(args: &[&str], token: &str, api_url: Option<&str>) -> Command {
+    let mut cmd = Command::new("infisical");
+    // A read abandoned at the `--timeout` deadline must not leave it running
+    cmd.kill_on_drop(true);
+    cmd.args(args);
+    // The CLI prefers this variable to INFISICAL_TOKEN, so an inherited one would
+    // replace the token fnox chose.
+    cmd.env_remove("INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN");
+    cmd.env("INFISICAL_TOKEN", token);
+    apply_domain(&mut cmd, api_url);
+    // Add silent flag to reduce noise
+    cmd.arg("--silent");
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// Adds `--domain` for a custom instance, stripping a trailing `/api`: the CLI's
+/// `--domain` flag expects the base URL (some commands append /api themselves).
+fn apply_domain(cmd: &mut Command, api_url: Option<&str>) {
+    if let Some(api_url) = api_url {
+        let base_url = api_url.trim_end_matches("/api").trim_end_matches('/');
+        cmd.arg("--domain");
+        cmd.arg(base_url);
+        tracing::debug!(
+            "Using custom Infisical domain: {} (from: {})",
+            base_url,
+            api_url
+        );
+    }
+}
+
 fn infisical_token() -> Option<String> {
     env::var("FNOX_INFISICAL_TOKEN")
         .or_else(|_| env::var("INFISICAL_TOKEN"))
@@ -546,6 +545,68 @@ fn classify_cli_error(stderr: &str, secret_ref: Option<&str>) -> FnoxError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn env_value(cmd: &Command, key: &str) -> Option<String> {
+        cmd.as_std()
+            .get_envs()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn read_command_passes_the_token_in_the_environment() {
+        let cmd = read_command(
+            &["secrets", "get", "DB", "--output", "json"],
+            "access-token",
+            Some("https://infisical.example.com/api"),
+        );
+        assert_eq!(
+            args(&cmd),
+            [
+                "secrets",
+                "get",
+                "DB",
+                "--output",
+                "json",
+                "--domain",
+                "https://infisical.example.com",
+                "--silent"
+            ]
+        );
+        assert_eq!(
+            env_value(&cmd, "INFISICAL_TOKEN").as_deref(),
+            Some("access-token")
+        );
+        let removed = cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, v)| k == "INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN" && v.is_none());
+        assert!(removed, "an inherited access token must not reach the CLI");
+    }
+
+    #[test]
+    fn login_command_passes_client_credentials_in_the_environment() {
+        let cmd = login_command("client-id", "client-secret", None);
+        assert_eq!(
+            args(&cmd),
+            ["login", "--method", "universal-auth", "--plain", "--silent"]
+        );
+        assert_eq!(
+            env_value(&cmd, "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID").as_deref(),
+            Some("client-id")
+        );
+        assert_eq!(
+            env_value(&cmd, "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET").as_deref(),
+            Some("client-secret")
+        );
+    }
 
     #[test]
     fn classify_cli_error_unauthorized() {

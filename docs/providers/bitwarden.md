@@ -45,7 +45,7 @@ For Vaultwarden, point `bw` at your server with `bw config server https://vault.
 
 ### `bw` backend (default)
 
-fnox passes the session token to every `bw` call with `--session`. It reads, in order:
+fnox passes the session token to every `bw` call as `BW_SESSION` in its environment. It reads, in order:
 
 1. `FNOX_BW_SESSION`
 2. `BW_SESSION`
