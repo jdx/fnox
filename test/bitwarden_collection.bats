@@ -3,7 +3,9 @@
 # Bitwarden `collection`
 #
 # Uses a stub `bw` on PATH. Like the real CLI, the stub rejects
-# `bw get --collectionid`; only `bw list items` accepts it.
+# `bw get --collectionid`; only `bw list items` accepts it. It also checks
+# that the session reaches bw through BW_SESSION rather than the argument
+# list.
 
 setup() {
 	load 'test_helper/common_setup'
@@ -13,19 +15,27 @@ setup() {
 	cat >"$TEST_TEMP_DIR/bin/bw" <<'STUB'
 #!/usr/bin/env bash
 args="$*"
+if [ "${BW_SESSION:-}" != "test-session" ]; then
+	echo "BW_SESSION not set" >&2
+	exit 1
+fi
 case "$args" in
-"list items --collectionid coll-1 --search Database "*)
+*--session*)
+	echo "session passed as an argument: $args" >&2
+	exit 1
+	;;
+"list items --collectionid coll-1 --search Database")
 	echo '[{"id": "item-1", "name": "Database", "collectionIds": ["coll-1"]}]'
 	;;
 "get "*--collectionid*)
 	echo "error: unknown option '--collectionid'" >&2
 	exit 1
 	;;
-"list items --collectionid coll-1 --session "*)
+"list items --collectionid coll-1")
 	echo '[{"id": "99ee88d2-6046-4ea7-92c2-acac464b1412", "name": "By ID", "collectionIds": ["coll-1"]}]'
 	;;
-"get password item-1 "*) echo "from-collection" ;;
-"get password 99ee88d2-6046-4ea7-92c2-acac464b1412 "*) echo "by-id" ;;
+"get password item-1") echo "from-collection" ;;
+"get password 99ee88d2-6046-4ea7-92c2-acac464b1412") echo "by-id" ;;
 *)
 	echo "unexpected: $args" >&2
 	exit 1
