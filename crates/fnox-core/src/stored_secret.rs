@@ -4,7 +4,12 @@
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 use crate::providers::{ProviderCapability, ProviderConfig, WriteOptions, get_provider_resolved};
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+/// Held while a config file is read, changed and written back, so that two
+/// secrets saved to one file by this process do not undo each other.
+static SAVES: Mutex<()> = Mutex::new(());
 
 /// A secret of the config and the profiles it is read with.
 #[derive(Clone)]
@@ -95,6 +100,30 @@ impl StoredSecret {
         let provider =
             get_provider_resolved(config, profile, &provider_name, provider_config).await?;
         let capabilities = provider.capabilities();
+        let remote = !capabilities.contains(&ProviderCapability::Encryption);
+
+        // The config was loaded before a login that can take minutes. Do not
+        // hand the value to a provider that the entry no longer uses.
+        let current = |target: &Path| -> Result<crate::config::SecretConfig> {
+            let entry = Config::target_secret(target, write_profile, name)?.ok_or_else(|| {
+                FnoxError::Config(format!(
+                    "Secret '{name}' is no longer declared in {}",
+                    target.display()
+                ))
+            })?;
+            let same_provider = entry.provider().unwrap_or(&provider_name) == provider_name;
+            // A remote provider's value names the entry that holds the secret
+            let same_entry = !remote || entry.value() == secret.value();
+            if same_provider && same_entry {
+                Ok(entry)
+            } else {
+                Err(FnoxError::Config(format!(
+                    "Secret '{name}' was changed in {} to be stored somewhere else since fnox read it",
+                    target.display()
+                )))
+            }
+        };
+        current(&target)?;
 
         let stored = if capabilities.contains(&ProviderCapability::Encryption) {
             provider.encrypt(value).await?
@@ -111,15 +140,12 @@ impl StoredSecret {
             )));
         };
 
-        // Start from the entry as the file has it now. Getting the value can
-        // take as long as a login, and edits made meanwhile must survive.
-        let mut updated =
-            Config::target_secret(&target, write_profile, name)?.ok_or_else(|| {
-                FnoxError::Config(format!(
-                    "Secret '{name}' is no longer declared in {}",
-                    target.display()
-                ))
-            })?;
+        // Start from the entry as the file has it now, so that edits made
+        // during the login survive.
+        let _saving = SAVES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut updated = current(&target)?;
         // A remote provider holds the value, so its entry often needs no change
         if updated.value() == Some(stored.as_str())
             && updated.provider().is_some()
@@ -211,6 +237,52 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains("env = false"), "{written}");
         assert!(written.contains("value = "), "{written}");
+    }
+
+    #[tokio::test]
+    async fn leaves_an_entry_that_moved_to_another_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let (secret, _) = stored(dir.path(), "TOKEN = { provider = \"age\" }\n", "TOKEN");
+        let path = dir.path().join("fnox.toml");
+        let edited = std::fs::read_to_string(&path).unwrap().replace(
+            "TOKEN = { provider = \"age\" }",
+            "TOKEN = { provider = \"plain\", value = \"theirs\" }",
+        );
+        std::fs::write(&path, &edited).unwrap();
+
+        let error = secret.replace_value("new-token").await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("stored somewhere else"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn secrets_saved_to_one_file_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..16).map(|i| format!("TOKEN_{i}")).collect();
+        let secrets: String = names
+            .iter()
+            .map(|name| format!("{name} = {{ provider = \"age\" }}\n"))
+            .collect();
+        let (first, _) = stored(dir.path(), &secrets, &names[0]);
+
+        let saves = names.iter().map(|name| {
+            let secret =
+                StoredSecret::new(first.config.clone(), first.profile.clone(), name.clone());
+            tokio::spawn(async move { secret.replace_value("new-token").await })
+        });
+        for save in futures::future::join_all(saves).await {
+            save.unwrap().unwrap();
+        }
+
+        let config = Config::load(dir.path().join("fnox.toml")).unwrap();
+        for name in &names {
+            let secret = config.get_secret(&first.profile, name).unwrap().unwrap();
+            assert!(secret.value().is_some(), "{name} was not saved");
+        }
     }
 
     #[tokio::test]
