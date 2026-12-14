@@ -268,6 +268,100 @@ EOF
 	assert_output "updated-value"
 }
 
+@test "fnox set writes the value a name/value reference names" {
+	create_bsm_config
+
+	local test_secret_name
+	test_secret_name="fnox-value-ref-test-$(date +%s)-$$"
+	_bsm_secrets_to_cleanup+=("$test_secret_name" "$test_secret_name/value")
+
+	bws secret create "$test_secret_name" "initial-value" "$BWS_PROJECT_ID" >/dev/null 2>&1
+
+	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+
+[secrets.TEST_VALUE_REF]
+provider = "bws"
+value = "$test_secret_name/value"
+EOF
+
+	run "$FNOX_BIN" set TEST_VALUE_REF "updated-value"
+	assert_success
+
+	# The read goes through the same reference, so it must see the write
+	run "$FNOX_BIN" get TEST_VALUE_REF
+	assert_success
+	assert_output "updated-value"
+
+	# The config still names the same secret and field
+	run grep -F "value = \"$test_secret_name/value\"" "${FNOX_CONFIG_FILE}"
+	assert_success
+
+	# No secret literally keyed "<name>/value" was created
+	run bws secret list "$BWS_PROJECT_ID" --output json
+	assert_success
+	assert_output --partial "\"$test_secret_name\""
+	refute_output --partial "$test_secret_name/value"
+}
+
+@test "fnox set writes the note a name/note reference names" {
+	create_bsm_config
+
+	local test_secret_name
+	test_secret_name="fnox-note-ref-test-$(date +%s)-$$"
+	_bsm_secrets_to_cleanup+=("$test_secret_name" "$test_secret_name/note")
+
+	bws secret create "$test_secret_name" "kept-value" "$BWS_PROJECT_ID" --note "initial-note" >/dev/null 2>&1
+
+	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+
+[secrets.TEST_NOTE_REF]
+provider = "bws"
+value = "$test_secret_name/note"
+
+[secrets.TEST_NOTE_REF_VALUE]
+provider = "bws"
+value = "$test_secret_name"
+EOF
+
+	run "$FNOX_BIN" set TEST_NOTE_REF "updated-note"
+	assert_success
+
+	run "$FNOX_BIN" get TEST_NOTE_REF
+	assert_success
+	assert_output "updated-note"
+
+	# Only the note changed
+	run "$FNOX_BIN" get TEST_NOTE_REF_VALUE
+	assert_success
+	assert_output "kept-value"
+}
+
+@test "fnox set refuses to write a name/key reference" {
+	create_bsm_config
+
+	local test_secret_name
+	test_secret_name="fnox-key-ref-test-$(date +%s)-$$"
+	_bsm_secrets_to_cleanup+=("$test_secret_name" "$test_secret_name/key" "renamed-$test_secret_name")
+
+	bws secret create "$test_secret_name" "kept-value" "$BWS_PROJECT_ID" >/dev/null 2>&1
+
+	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+
+[secrets.TEST_KEY_REF]
+provider = "bws"
+value = "$test_secret_name/key"
+EOF
+
+	run "$FNOX_BIN" set TEST_KEY_REF "renamed-$test_secret_name"
+	assert_failure
+	assert_output --partial "Cannot write the 'key' field"
+
+	# The secret keeps its name
+	run "$FNOX_BIN" get TEST_KEY_REF
+	assert_success
+	assert_output "$test_secret_name"
+}
+
 @test "fnox exec loads BSM secrets into environment" {
 	create_bsm_config
 
