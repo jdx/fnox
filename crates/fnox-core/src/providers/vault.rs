@@ -252,7 +252,7 @@ impl HashiCorpVaultProvider {
             return Ok(Some(configured(token)));
         }
 
-        Ok(self.log_in(address, None).await?.map(|value| Token {
+        Ok(self.log_in(address).await?.map(|value| Token {
             value,
             from_command: true,
         }))
@@ -260,10 +260,7 @@ impl HashiCorpVaultProvider {
 
     /// Get a token from `credential_command`, which is `None` when there is
     /// no command. A saved login stores the token in its secret.
-    ///
-    /// `rejected` is a token Vault just refused, so an earlier run of the
-    /// command that returned it is not reused.
-    async fn log_in(&self, address: &str, rejected: Option<&str>) -> Result<Option<String>> {
+    async fn log_in(&self, address: &str) -> Result<Option<String>> {
         let Some(command) = &self.credential_command else {
             return Ok(None);
         };
@@ -273,33 +270,19 @@ impl HashiCorpVaultProvider {
         if let Some(namespace) = &namespace {
             envs.push(("VAULT_NAMESPACE", namespace.clone()));
         }
-        let context = json!({
-            "address": address,
-            "path": self.path,
-            "namespace": namespace,
-        });
-        let run = || {
-            crate::credential_command::run_with_status(
-                PROVIDER_NAME,
-                command,
-                context.clone(),
-                &envs,
-                crate::credential_command::DEFAULT_TIMEOUT,
-                URL,
-            )
-        };
-
-        let mut credential = run().await?;
-        if rejected == Some(credential.token.as_str()) {
-            crate::credential_command::invalidate(
-                PROVIDER_NAME,
-                command,
-                context.clone(),
-                &envs,
-                URL,
-            )?;
-            credential = run().await?;
-        }
+        let credential = crate::credential_command::run_with_status(
+            PROVIDER_NAME,
+            command,
+            json!({
+                "address": address,
+                "path": self.path,
+                "namespace": namespace,
+            }),
+            &envs,
+            crate::credential_command::DEFAULT_TIMEOUT,
+            URL,
+        )
+        .await?;
 
         if let Some(secret) = &self.token_secret {
             LOGINS
@@ -374,10 +357,14 @@ impl HashiCorpVaultProvider {
             return Err(error);
         }
         tracing::debug!("Vault rejected the saved token; running credential_command");
-        let Some(fresh) = self.log_in(&address, Some(&token.value)).await? else {
-            return Err(error);
-        };
-        self.run_vault(&address, &fresh, args, stdin).await
+        match self.log_in(&address).await? {
+            // The command's output is reused for a few minutes. A token that
+            // new was not rejected for being expired, so it is not replaced.
+            Some(fresh) if fresh != token.value => {
+                self.run_vault(&address, &fresh, args, stdin).await
+            }
+            _ => Err(error),
+        }
     }
 
     /// Run the vault CLI with `token`, optionally supplying its standard input.
