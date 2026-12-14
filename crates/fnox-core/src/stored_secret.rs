@@ -4,11 +4,19 @@
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 use crate::providers::{ProviderCapability, ProviderConfig, WriteOptions, get_provider_resolved};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
-/// Held while a config file is read, changed and written back, so that two
-/// secrets saved to one file by this process do not undo each other.
-static SAVES: Mutex<()> = Mutex::new(());
+/// Held while a value is stored and its config file is written. The config
+/// file, and a store that is one file such as a KeePass database, are read,
+/// changed and written back as a whole, so two saves by this process take
+/// turns and neither undoes the other.
+static SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The entry of a remote provider that each secret was last saved to by this
+/// process, by [`StoredSecret::identity`].
+static DESTINATIONS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A secret of the config and the profiles it is read with.
 #[derive(Clone)]
@@ -47,6 +55,12 @@ impl StoredSecret {
             self.profile.join(","),
             declared_in.display()
         )
+    }
+
+    fn destinations(&self) -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+        DESTINATIONS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Store `value` where the secret is declared: with its provider, in the
@@ -119,11 +133,27 @@ impl StoredSecret {
                 )))
             }
         };
-        let before = current()?;
+        let remote = !capabilities.contains(&ProviderCapability::Encryption);
+        let moved = |when: &str| {
+            FnoxError::Config(format!(
+                "Secret '{name}' was pointed at another entry in {} {when}",
+                target.display()
+            ))
+        };
 
+        let _saving = SAVES.lock().await;
+        let before = current()?;
         let stored = if capabilities.contains(&ProviderCapability::Encryption) {
             provider.encrypt(value).await?
         } else if capabilities.contains(&ProviderCapability::RemoteStorage) {
+            // A remote provider's value names the entry that holds the secret.
+            // Only write to the entry the config named when fnox read it, or
+            // the one an earlier save of this process put there: an entry the
+            // user points it at meanwhile may hold something else.
+            let saved_before = self.destinations().get(&self.identity()).cloned();
+            if before.value() != secret.value() && before.value() != saved_before.as_deref() {
+                return Err(moved("since fnox read it"));
+            }
             let options = WriteOptions {
                 sensitive: before.is_sensitive(),
             };
@@ -137,19 +167,12 @@ impl StoredSecret {
         };
 
         // Start from the entry once more, so that edits made meanwhile survive
-        let _saving = SAVES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut updated = current()?;
-        // A remote provider's value names the entry that holds the secret. If
-        // it changed while the value was stored, the value is not where the
-        // entry points.
-        let remote = !capabilities.contains(&ProviderCapability::Encryption);
-        if remote && updated.value() != before.value() && updated.value() != Some(stored.as_str()) {
-            return Err(FnoxError::Config(format!(
-                "Secret '{name}' was pointed at another entry in {} while fnox stored it",
-                target.display()
-            )));
+        if remote {
+            if updated.value() != before.value() && updated.value() != Some(stored.as_str()) {
+                return Err(moved("while fnox stored it"));
+            }
+            self.destinations().insert(self.identity(), stored.clone());
         }
         // A remote provider holds the value, so its entry often needs no change
         if updated.value() == Some(stored.as_str())
@@ -244,36 +267,110 @@ mod tests {
         assert!(written.contains("value = "), "{written}");
     }
 
+    /// A config file whose `secrets` are held by a KeePass database next to it.
+    fn keepass(dir: &std::path::Path, secrets: &str) -> Arc<Config> {
+        let path = dir.join("fnox.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[providers.kp]\ntype = \"keepass\"\ndatabase = \"tokens.kdbx\"\npassword = \"test-password\"\n\n[secrets]\n{secrets}"
+            ),
+        )
+        .unwrap();
+        Arc::new(Config::load(&path).unwrap())
+    }
+
+    /// The value the KeePass database holds for `entry`.
+    async fn in_keepass(dir: &std::path::Path, entry: &str) -> String {
+        let config = Config::load(dir.join("fnox.toml")).unwrap();
+        let profile = vec!["default".to_string()];
+        let providers = config.get_providers(&profile).unwrap();
+        get_provider_resolved(&config, &profile, "kp", &providers["kp"])
+            .await
+            .unwrap()
+            .get_secret(entry)
+            .await
+            .unwrap()
+    }
+
+    fn entry_of(dir: &std::path::Path, name: &str) -> String {
+        let config = Config::load(dir.join("fnox.toml")).unwrap();
+        let profile = vec!["default".to_string()];
+        let secret = config.get_secret(&profile, name).unwrap().unwrap();
+        secret.value().unwrap().to_string()
+    }
+
     #[tokio::test]
     async fn a_remote_provider_keeps_taking_renewals_from_one_process() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fnox.toml");
-        std::fs::write(
-            &path,
-            "[providers.kp]\ntype = \"keepass\"\ndatabase = \"tokens.kdbx\"\npassword = \"test-password\"\n\n[secrets]\nTOKEN = { provider = \"kp\" }\n",
-        )
-        .unwrap();
-        let profile = vec!["default".to_string()];
         // One process keeps the config it started with across renewals
-        let secret = StoredSecret::new(
-            Arc::new(Config::load(&path).unwrap()),
-            profile.clone(),
-            "TOKEN".to_string(),
-        );
+        let config = keepass(dir.path(), "TOKEN = { provider = \"kp\" }\n");
+        let secret = StoredSecret::new(config, vec!["default".to_string()], "TOKEN".to_string());
 
         secret.replace_value("first-token").await.unwrap();
         secret.replace_value("second-token").await.unwrap();
 
-        let config = Config::load(&path).unwrap();
-        let entry = config.get_secret(&profile, "TOKEN").unwrap().unwrap();
-        let providers = config.get_providers(&profile).unwrap();
-        let provider = get_provider_resolved(&config, &profile, "kp", &providers["kp"])
+        let entry = entry_of(dir.path(), "TOKEN");
+        assert_eq!(in_keepass(dir.path(), &entry).await, "second-token");
+    }
+
+    #[tokio::test]
+    async fn leaves_a_remote_entry_the_secret_was_pointed_at_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = keepass(
+            dir.path(),
+            "TOKEN = { provider = \"kp\", value = \"vault-token\" }\nTHEIRS = { provider = \"kp\", value = \"unrelated\" }\n",
+        );
+        let profile = vec!["default".to_string()];
+        StoredSecret::new(config.clone(), profile.clone(), "THEIRS".to_string())
+            .replace_value("theirs")
             .await
             .unwrap();
-        assert_eq!(
-            provider.get_secret(entry.value().unwrap()).await.unwrap(),
-            "second-token"
+        let secret = StoredSecret::new(config, profile, "TOKEN".to_string());
+
+        let path = dir.path().join("fnox.toml");
+        let edited = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("value = \"vault-token\"", "value = \"unrelated\"");
+        std::fs::write(&path, &edited).unwrap();
+
+        let error = secret.replace_value("new-token").await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("pointed at another entry"),
+            "{error}"
         );
+        assert_eq!(in_keepass(dir.path(), "unrelated").await, "theirs");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn secrets_saved_to_one_remote_store_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..6).map(|i| format!("TOKEN_{i}")).collect();
+        let secrets: String = names
+            .iter()
+            .map(|name| format!("{name} = {{ provider = \"kp\" }}\n"))
+            .collect();
+        let config = keepass(dir.path(), &secrets);
+
+        let saves = names.iter().map(|name| {
+            let secret =
+                StoredSecret::new(config.clone(), vec!["default".to_string()], name.clone());
+            let value = format!("token-of-{name}");
+            tokio::spawn(async move { secret.replace_value(&value).await })
+        });
+        for save in futures::future::join_all(saves).await {
+            save.unwrap().unwrap();
+        }
+
+        for name in &names {
+            let entry = entry_of(dir.path(), name);
+            assert_eq!(
+                in_keepass(dir.path(), &entry).await,
+                format!("token-of-{name}")
+            );
+        }
     }
 
     #[tokio::test]

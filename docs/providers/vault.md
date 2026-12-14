@@ -166,7 +166,7 @@ fnox found no token in the provider, `FNOX_VAULT_TOKEN` or `VAULT_TOKEN`, and no
 
 ### The Vault token from credential_command was not saved
 
-fnox logged in and used the token, but could not store it in the secret that `token` names, so the next command logs in again. The message ends with the reason. Usually the secret is not declared, has no provider that encrypts or stores remotely, or is `read_only`. See [Keep the login in a secret](#keep-the-login-in-a-secret).
+fnox logged in and used the token, but could not store it in the secret that `token` names, so the next command logs in again. The message ends with the reason. Usually the secret is not declared, has no provider that encrypts or stores remotely, or is `read_only`. It also happens when the secret's entry in the config file was moved to another provider, or pointed at another entry of its provider, while fnox was logging in. See [Keep the login in a secret](#keep-the-login-in-a-secret).
 
 ### Permission denied
 

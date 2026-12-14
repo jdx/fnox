@@ -431,7 +431,10 @@ fn resolve_secret_ref<'a>(
                     return match provider.get_secret(provider_value).await {
                         Ok(value) => Ok(value),
                         Err(error) => {
-                            if matches!(error, FnoxError::ProviderSecretNotFound { .. }) {
+                            let stores_remotely = !provider
+                                .capabilities()
+                                .contains(&super::ProviderCapability::Encryption);
+                            if stores_remotely && entry_is_missing(&error, provider_value) {
                                 ctx.note_without_value(provider_name, secret_name);
                             }
                             Err(settings_failure(error))
@@ -482,9 +485,57 @@ fn resolve_secret_ref<'a>(
     })
 }
 
+/// Whether `error` says that the entry `reference` names does not exist, in a
+/// provider that stores values remotely.
+///
+/// "Not found" can also be about something the entry depends on, such as the
+/// target of a KeePass field reference. Then the entry exists and its value
+/// must not be taken for missing. An encryption provider is never asked: its
+/// value is ciphertext in the config, so its "not found" is about a key.
+fn entry_is_missing(error: &FnoxError, reference: &str) -> bool {
+    match error {
+        // Providers name what they looked up with or without a prefix or field
+        FnoxError::ProviderSecretNotFound { secret, .. } => {
+            secret.contains(reference) || reference.contains(secret.as_str())
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_requested_entry_counts_as_missing() {
+        let not_found = |secret: &str| FnoxError::ProviderSecretNotFound {
+            provider: "KeePass".to_string(),
+            secret: secret.to_string(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(entry_is_missing(&not_found("vault-token"), "vault-token"));
+        assert!(entry_is_missing(
+            &not_found("vault-token"),
+            "vault-token/Password"
+        ));
+        assert!(entry_is_missing(
+            &not_found("/app/vault-token"),
+            "vault-token"
+        ));
+        // Something the entry depends on is missing, not the entry
+        assert!(!entry_is_missing(
+            &not_found("{REF:P@T:other}"),
+            "vault-token"
+        ));
+        let unreadable = FnoxError::ProviderApiError {
+            provider: "KeePass".to_string(),
+            details: "Failed to open database".to_string(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(!entry_is_missing(&unreadable, "vault-token"));
+    }
 
     #[cfg(feature = "aws")]
     #[tokio::test]

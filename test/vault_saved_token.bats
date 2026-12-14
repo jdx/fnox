@@ -247,6 +247,18 @@ EOF
 	assert_equal "$(cat fnox.toml)" "$before"
 }
 
+@test "a stored token that depends on a missing entry is an error, not a login" {
+	create_keepass_config
+	# The entry exists; what it refers to does not
+	run "$FNOX_BIN" set VAULT_TOKEN '{REF:P@T:no-such-entry}' --provider keepass
+	assert_success
+
+	run "$FNOX_BIN" get DATABASE_URL
+	assert_failure
+	assert_output --partial "VAULT_TOKEN"
+	assert_equal "$(logins)" 0
+}
+
 @test "providers that share a login command each save the token" {
 	create_config 'VAULT_TOKEN = { provider = "age", env = false }
 OTHER_TOKEN = { provider = "age", env = false }
