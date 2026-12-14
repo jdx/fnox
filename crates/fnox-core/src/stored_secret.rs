@@ -7,11 +7,11 @@ use crate::providers::{ProviderCapability, ProviderConfig, WriteOptions, get_pro
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// Held while a value is stored and its config file is written. The config
-/// file, and a store that is one file such as a KeePass database, are read,
-/// changed and written back as a whole, so two saves by this process take
-/// turns and neither undoes the other.
-static SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Held while a config file is read, changed and written back, so that two
+/// secrets saved to one file by this process do not undo each other. It is not
+/// held while a provider stores the value: that can log in to the provider and
+/// save its token in turn.
+static SAVES: Mutex<()> = Mutex::new(());
 
 /// The entry of a remote provider that each secret was last saved to by this
 /// process, by [`StoredSecret::identity`].
@@ -141,7 +141,6 @@ impl StoredSecret {
             ))
         };
 
-        let _saving = SAVES.lock().await;
         let before = current()?;
         let stored = if capabilities.contains(&ProviderCapability::Encryption) {
             provider.encrypt(value).await?
@@ -167,6 +166,9 @@ impl StoredSecret {
         };
 
         // Start from the entry once more, so that edits made meanwhile survive
+        let _saving = SAVES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut updated = current()?;
         if remote {
             if updated.value() != before.value() && updated.value() != Some(stored.as_str()) {

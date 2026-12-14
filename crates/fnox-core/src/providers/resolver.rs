@@ -494,9 +494,15 @@ fn resolve_secret_ref<'a>(
 /// value is ciphertext in the config, so its "not found" is about a key.
 fn entry_is_missing(error: &FnoxError, reference: &str) -> bool {
     match error {
-        // Providers name what they looked up with or without a prefix or field
-        FnoxError::ProviderSecretNotFound { secret, .. } => {
-            secret.contains(reference) || reference.contains(secret.as_str())
+        // The error has to name the entry itself. Providers name what they
+        // looked up as the reference, the reference after their prefix, or
+        // the reference without its trailing field.
+        FnoxError::ProviderSecretNotFound { secret, .. } if !secret.is_empty() => {
+            secret == reference
+                || secret.ends_with(reference)
+                || reference
+                    .strip_prefix(secret.as_str())
+                    .is_some_and(|field| field.starts_with('/'))
         }
         _ => false,
     }
@@ -523,11 +529,21 @@ mod tests {
             &not_found("/app/vault-token"),
             "vault-token"
         ));
-        // Something the entry depends on is missing, not the entry
-        assert!(!entry_is_missing(
-            &not_found("{REF:P@T:other}"),
+        assert!(entry_is_missing(
+            &not_found("app-vault-token"),
             "vault-token"
         ));
+        // Something the entry depends on is missing, not the entry, also when
+        // its name has the entry's name in it
+        for reference in ["vault-token", "T", "P", "REF", "other"] {
+            assert!(!entry_is_missing(&not_found("{REF:P@T:other}"), reference));
+            assert!(!entry_is_missing(
+                &not_found("{REF:P@T:vault-token-2}"),
+                reference
+            ));
+        }
+        assert!(!entry_is_missing(&not_found("vault"), "vault-token"));
+        assert!(!entry_is_missing(&not_found(""), "vault-token"));
         let unreadable = FnoxError::ProviderApiError {
             provider: "KeePass".to_string(),
             details: "Failed to open database".to_string(),

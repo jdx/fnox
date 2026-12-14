@@ -16,6 +16,10 @@ type PasswordCacheKey = (PathBuf, Option<PathBuf>);
 // Provider instances are recreated for separate resolution levels. Cache only
 // prompted passwords for the lifetime of this process, keyed by the database
 // and keyfile, so one command asks once even across those levels.
+/// Held while a database file is read, changed and written back, so that two
+/// writes by this process do not undo each other.
+static DATABASE_WRITES: Mutex<()> = Mutex::new(());
+
 static PROMPTED_PASSWORDS: LazyLock<Mutex<HashMap<PasswordCacheKey, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -584,6 +588,10 @@ impl crate::providers::Provider for KeePassProvider {
             field,
             self.database_path.display()
         );
+
+        let _writing = DATABASE_WRITES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         // Check if database exists; if not, create a new one
         let mut db = if self.database_path.exists() {
