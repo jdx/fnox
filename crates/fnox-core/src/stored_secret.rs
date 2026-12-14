@@ -81,9 +81,14 @@ impl StoredSecret {
             FnoxError::Config(format!("Secret '{name}' does not come from a config file"))
         })?;
         let write_profile = secret.source_profile.as_deref().unwrap_or("default");
-        if config.is_secret_write_protected(profile, write_profile, name)?
-            || config.target_protects_secret(&target, write_profile, name)?
-        {
+        let write_protected = {
+            let _reading = SAVES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            config.is_secret_write_protected(profile, write_profile, name)?
+                || config.target_protects_secret(&target, write_profile, name)?
+        };
+        if write_protected {
             return Err(FnoxError::SecretReadOnly {
                 key: name.to_string(),
             });
@@ -141,7 +146,14 @@ impl StoredSecret {
             ))
         };
 
-        let before = current()?;
+        let before = {
+            // Another save can be rewriting this TOML file. Do not parse it
+            // until that write finishes, or hold the lock during provider I/O.
+            let _reading = SAVES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            current()?
+        };
         let stored = if capabilities.contains(&ProviderCapability::Encryption) {
             provider.encrypt(value).await?
         } else if capabilities.contains(&ProviderCapability::RemoteStorage) {
