@@ -144,21 +144,10 @@ impl BitwardenSecretsManagerProvider {
     }
 
     fn resolve_reference(secrets: &[serde_json::Value], value: &str) -> Result<String> {
-        let (key_name, field_name) = match value.split_once('/') {
-            None => (value, "value"),
-            Some((name, field)) => (name, field),
-        };
+        let reference = SecretReference::parse(value)?;
+        let field_name = reference.field.name();
 
-        if !matches!(field_name, "value" | "key" | "note") {
-            return Err(FnoxError::ProviderInvalidResponse {
-                provider: "Bitwarden Secrets Manager".to_string(),
-                details: format!("Unknown field '{}' in secret reference", field_name),
-                hint: "Supported fields: value, key, note".to_string(),
-                url: URL.to_string(),
-            });
-        }
-
-        let secret = Self::find_secret_by_key(secrets, key_name)?;
+        let secret = Self::find_secret_by_key(secrets, reference.key)?;
 
         secret[field_name]
             .as_str()
@@ -170,6 +159,126 @@ impl BitwardenSecretsManagerProvider {
                 url: URL.to_string(),
             })
     }
+
+    /// Decides what a write to `reference` does, given the project's secrets.
+    ///
+    /// A write goes to the field a read of the same reference returns, so the
+    /// reference kept in the config keeps naming what was just written.
+    fn plan_write<'a>(
+        secrets: &'a [serde_json::Value],
+        reference: &'a str,
+    ) -> Result<WritePlan<'a>> {
+        let reference = SecretReference::parse(reference)?;
+
+        let flag = match reference.field {
+            SecretField::Value => "--value",
+            SecretField::Note => "--note",
+            // Setting the key renames the secret. The reference would then
+            // name a secret that no longer exists, and every other reference
+            // to the old name would break with it.
+            SecretField::Key => {
+                return Err(FnoxError::ProviderInvalidResponse {
+                    provider: "Bitwarden Secrets Manager".to_string(),
+                    details: format!("Cannot write the 'key' field of secret '{}'", reference.key),
+                    hint: format!(
+                        "Writing it would rename the secret and leave this reference pointing at a name that is gone. Reference '{key}' or '{key}/note' to write the value or note, or rename the secret with 'bws secret edit --key'",
+                        key = reference.key
+                    ),
+                    url: URL.to_string(),
+                });
+            }
+        };
+
+        let Some(existing) = secrets
+            .iter()
+            .find(|s| s["key"].as_str() == Some(reference.key))
+        else {
+            return match reference.field {
+                SecretField::Value => Ok(WritePlan::Create { key: reference.key }),
+                // bws needs a value to create a secret, and a note is not one.
+                _ => Err(FnoxError::ProviderSecretNotFound {
+                    provider: "Bitwarden Secrets Manager".to_string(),
+                    secret: reference.key.to_string(),
+                    hint: "A note can only be written to a secret that already exists. Create the secret first, for example by setting its value".to_string(),
+                    url: URL.to_string(),
+                }),
+            };
+        };
+
+        let id = existing["id"]
+            .as_str()
+            .ok_or_else(|| FnoxError::ProviderInvalidResponse {
+                provider: "Bitwarden Secrets Manager".to_string(),
+                details: "Secret missing 'id' field".to_string(),
+                hint: "Unexpected response from bws CLI".to_string(),
+                url: URL.to_string(),
+            })?;
+
+        Ok(WritePlan::Edit { id, flag })
+    }
+}
+
+/// A field of a Bitwarden secret that a reference can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretField {
+    Value,
+    Key,
+    Note,
+}
+
+impl SecretField {
+    /// The field's name, both in a reference and in `bws` JSON output.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::Key => "key",
+            Self::Note => "note",
+        }
+    }
+}
+
+/// A secret reference as written in a secret's `value`: `name` or
+/// `name/field`. Reads and writes both parse it here.
+#[derive(Debug, PartialEq, Eq)]
+struct SecretReference<'a> {
+    /// Key name of the secret in the project.
+    key: &'a str,
+    /// Field of that secret. A bare `name` means its value.
+    field: SecretField,
+}
+
+impl<'a> SecretReference<'a> {
+    fn parse(reference: &'a str) -> Result<Self> {
+        let (key, field_name) = match reference.split_once('/') {
+            None => (reference, "value"),
+            Some((name, field)) => (name, field),
+        };
+
+        let field = match field_name {
+            "value" => SecretField::Value,
+            "key" => SecretField::Key,
+            "note" => SecretField::Note,
+            _ => {
+                return Err(FnoxError::ProviderInvalidResponse {
+                    provider: "Bitwarden Secrets Manager".to_string(),
+                    details: format!("Unknown field '{}' in secret reference", field_name),
+                    hint: "Supported fields: value, key, note".to_string(),
+                    url: URL.to_string(),
+                });
+            }
+        };
+
+        Ok(Self { key, field })
+    }
+}
+
+/// The `bws` call a write turns into.
+#[derive(Debug, PartialEq, Eq)]
+enum WritePlan<'a> {
+    /// `bws secret edit <id> <flag> <value>` on an existing secret.
+    Edit { id: &'a str, flag: &'static str },
+    /// `bws secret create <key> <value> <project_id>`.
+    Create { key: &'a str },
 }
 
 #[async_trait]
@@ -233,31 +342,27 @@ impl crate::providers::Provider for BitwardenSecretsManagerProvider {
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
         let secrets = self.list_secrets().await?;
 
-        if let Some(existing) = secrets.iter().find(|s| s["key"].as_str() == Some(key)) {
-            // Update existing secret by its UUID
-            let id = existing["id"]
-                .as_str()
-                .ok_or_else(|| FnoxError::ProviderInvalidResponse {
-                    provider: "Bitwarden Secrets Manager".to_string(),
-                    details: "Secret missing 'id' field".to_string(),
-                    hint: "Unexpected response from bws CLI".to_string(),
-                    url: URL.to_string(),
-                })?;
-            tracing::debug!("Editing existing BSM secret '{}' ({})", key, id);
-            self.execute_bws_command(&["secret", "edit", id, "--value", value])
-                .await?;
-        } else {
-            let project_id = self.resolve_project_id()?;
-            tracing::debug!(
-                "Creating new BSM secret '{}' in project '{}'",
-                key,
-                project_id
-            );
-            self.execute_bws_command(&["secret", "create", key, value, &project_id])
-                .await?;
+        match Self::plan_write(&secrets, key)? {
+            WritePlan::Edit { id, flag } => {
+                // Update existing secret by its UUID
+                tracing::debug!("Editing existing BSM secret '{}' ({}) {}", key, id, flag);
+                self.execute_bws_command(&["secret", "edit", id, flag, value])
+                    .await?;
+            }
+            WritePlan::Create { key: secret_key } => {
+                let project_id = self.resolve_project_id()?;
+                tracing::debug!(
+                    "Creating new BSM secret '{}' in project '{}'",
+                    secret_key,
+                    project_id
+                );
+                self.execute_bws_command(&["secret", "create", secret_key, value, &project_id])
+                    .await?;
+            }
         }
 
-        // Return the key name to store in config
+        // Return the reference as given, so the config keeps naming the
+        // secret and field that were just written
         Ok(key.to_string())
     }
 
@@ -272,4 +377,183 @@ fn bws_access_token() -> Option<String> {
     env::var("FNOX_BWS_ACCESS_TOKEN")
         .or_else(|_| env::var("BWS_ACCESS_TOKEN"))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type Provider = BitwardenSecretsManagerProvider;
+
+    fn project() -> Vec<serde_json::Value> {
+        vec![
+            json!({"id": "id-token", "key": "vault-token", "value": "old", "note": "a note"}),
+            json!({"id": "id-db", "key": "database-url", "value": "postgres://", "note": ""}),
+        ]
+    }
+
+    fn details(err: FnoxError) -> String {
+        match err {
+            FnoxError::ProviderInvalidResponse { details, .. } => details,
+            other => panic!("expected ProviderInvalidResponse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_bare_name_means_the_value_field() {
+        assert_eq!(
+            SecretReference::parse("vault-token").unwrap(),
+            SecretReference {
+                key: "vault-token",
+                field: SecretField::Value,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_reads_each_supported_field() {
+        for (reference, field) in [
+            ("vault-token/value", SecretField::Value),
+            ("vault-token/key", SecretField::Key),
+            ("vault-token/note", SecretField::Note),
+        ] {
+            assert_eq!(
+                SecretReference::parse(reference).unwrap(),
+                SecretReference {
+                    key: "vault-token",
+                    field,
+                },
+                "{reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_splits_at_the_first_slash() {
+        // Everything after the first slash is the field, so a second slash
+        // makes an unknown field rather than a longer key name.
+        assert_eq!(
+            details(SecretReference::parse("app/db/value").unwrap_err()),
+            "Unknown field 'db/value' in secret reference"
+        );
+    }
+
+    #[test]
+    fn parse_rejects_an_unknown_field() {
+        assert_eq!(
+            details(SecretReference::parse("vault-token/password").unwrap_err()),
+            "Unknown field 'password' in secret reference"
+        );
+    }
+
+    #[test]
+    fn read_returns_the_referenced_field() {
+        let secrets = project();
+        for (reference, expected) in [
+            ("vault-token", "old"),
+            ("vault-token/value", "old"),
+            ("vault-token/key", "vault-token"),
+            ("vault-token/note", "a note"),
+        ] {
+            assert_eq!(
+                Provider::resolve_reference(&secrets, reference).unwrap(),
+                expected,
+                "{reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_to_a_bare_name_edits_the_value_of_an_existing_secret() {
+        let secrets = project();
+        assert_eq!(
+            Provider::plan_write(&secrets, "vault-token").unwrap(),
+            WritePlan::Edit {
+                id: "id-token",
+                flag: "--value",
+            }
+        );
+    }
+
+    #[test]
+    fn write_to_a_value_reference_edits_the_secret_it_names() {
+        // Not a new secret keyed "vault-token/value": a read of this reference
+        // returns the value of "vault-token", so that is what a write changes.
+        let secrets = project();
+        assert_eq!(
+            Provider::plan_write(&secrets, "vault-token/value").unwrap(),
+            WritePlan::Edit {
+                id: "id-token",
+                flag: "--value",
+            }
+        );
+    }
+
+    #[test]
+    fn write_to_a_note_reference_edits_the_note() {
+        let secrets = project();
+        assert_eq!(
+            Provider::plan_write(&secrets, "database-url/note").unwrap(),
+            WritePlan::Edit {
+                id: "id-db",
+                flag: "--note",
+            }
+        );
+    }
+
+    #[test]
+    fn write_creates_a_missing_secret_under_its_name_without_the_field() {
+        let secrets = project();
+        for reference in ["api-key", "api-key/value"] {
+            assert_eq!(
+                Provider::plan_write(&secrets, reference).unwrap(),
+                WritePlan::Create { key: "api-key" },
+                "{reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_to_the_note_of_a_missing_secret_fails() {
+        let secrets = project();
+        match Provider::plan_write(&secrets, "api-key/note").unwrap_err() {
+            FnoxError::ProviderSecretNotFound { secret, .. } => assert_eq!(secret, "api-key"),
+            other => panic!("expected ProviderSecretNotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn write_to_a_key_reference_fails_whether_or_not_the_secret_exists() {
+        let secrets = project();
+        for (reference, name) in [
+            ("vault-token/key", "vault-token"),
+            ("api-key/key", "api-key"),
+        ] {
+            assert_eq!(
+                details(Provider::plan_write(&secrets, reference).unwrap_err()),
+                format!("Cannot write the 'key' field of secret '{name}'"),
+                "{reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_to_an_unknown_field_fails_like_a_read() {
+        let secrets = project();
+        let write = details(Provider::plan_write(&secrets, "vault-token/password").unwrap_err());
+        let read =
+            details(Provider::resolve_reference(&secrets, "vault-token/password").unwrap_err());
+        assert_eq!(write, read);
+        assert_eq!(write, "Unknown field 'password' in secret reference");
+    }
+
+    #[test]
+    fn write_fails_when_the_existing_secret_has_no_id() {
+        let secrets = vec![json!({"key": "vault-token", "value": "old"})];
+        assert_eq!(
+            details(Provider::plan_write(&secrets, "vault-token").unwrap_err()),
+            "Secret missing 'id' field"
+        );
+    }
 }

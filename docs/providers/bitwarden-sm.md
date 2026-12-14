@@ -79,11 +79,12 @@ Every field accepts `{ secret = "NAME" }` to take its value from another fnox se
 
 A secret's `value` is the key name of a secret in the project, optionally followed by a field.
 
-| `value`             | What fnox reads       |
-| ------------------- | --------------------- |
-| `database-url`      | The secret's value    |
-| `database-url/note` | The secret's note     |
-| `database-url/key`  | The secret's key name |
+| `value`              | What fnox reads       | What `fnox set` writes                         |
+| -------------------- | --------------------- | ---------------------------------------------- |
+| `database-url`       | The secret's value    | The secret's value, creating it if missing     |
+| `database-url/value` | The secret's value    | The secret's value, creating it if missing     |
+| `database-url/note`  | The secret's note     | The note of a secret that already exists       |
+| `database-url/key`   | The secret's key name | Nothing: the key name cannot be set (an error) |
 
 Only the `value`, `note` and `key` fields are supported. If several secrets in the project share a key name, fnox uses the first one `bws` returns.
 
@@ -96,6 +97,21 @@ Every lookup runs `bws secret list <project_id>` once and matches key names loca
 ```sh
 fnox set DATABASE_URL --provider bws --key-name database-url
 ```
+
+A write follows the same [reference format](#reference-formats) as a read, so `fnox set` on a secret that is already in the config changes the field its `value` names:
+
+```toml
+[secrets]
+DATABASE_URL = { provider = "bws", value = "database-url/value" }
+DATABASE_URL_OWNER = { provider = "bws", value = "database-url/note" }
+```
+
+```sh
+fnox set DATABASE_URL "postgres://..."   # edits the value of database-url
+fnox set DATABASE_URL_OWNER "team-data"  # edits the note of database-url
+```
+
+Writing a note needs the secret to exist, because creating a secret takes a value and a note is not one. A `/key` reference cannot be written: it would rename the secret, and the reference in `fnox.toml` would then name a secret that is gone. Rename it with `bws secret edit --key` and update `fnox.toml` instead.
 
 fnox passes the value to `bws` as a command-line argument, so other users on the same machine may see it in the process list while the command runs.
 
