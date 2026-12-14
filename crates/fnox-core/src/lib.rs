@@ -35,6 +35,7 @@ pub mod secret_resolver;
 pub mod settings;
 pub mod source_registry;
 pub mod spanned;
+pub(crate) mod stored_secret;
 pub mod suggest;
 pub mod temp_file_secrets;
 pub mod template;

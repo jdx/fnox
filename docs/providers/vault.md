@@ -68,6 +68,36 @@ credential_command = "vault login -method=oidc -token-only"
 
 The command runs only when no token is configured in the provider or environment. It must print the token to stdout and finish within 30 seconds. fnox sets `VAULT_ADDR` and `VAULT_NAMESPACE` for the command from the provider settings. The command runs through the platform shell, so pipes and redirects work, and it is rendered as a Tera template with `address`, `path` and `namespace` available. Its output is cached for up to five minutes within one fnox process, so resolving several secrets does not repeat the login.
 
+### Keep the login in a secret
+
+On its own, `credential_command` logs in again for every fnox command. To log in only when the token stops working, also point `token` at a secret:
+
+```toml
+[providers.vault]
+type = "vault"
+address = "https://vault.example.com"
+token = { secret = "VAULT_TOKEN" }
+credential_command = "vault login -method=oidc -token-only"
+
+[secrets]
+VAULT_TOKEN = { provider = "age", env = false }
+```
+
+fnox reads the token from `VAULT_TOKEN` and runs `credential_command` in two cases: the secret has no value yet, or Vault no longer accepts the token. It then stores the new token in the secret and carries on with the command, so later commands start with a working token.
+
+A secret whose value exists but cannot be read, for example because the decryption key is missing, is an error and not a reason to log in. While the secret has no value, a token in `FNOX_VAULT_TOKEN` or `VAULT_TOKEN` is used as usual, and fnox does not log in.
+
+The secret must be declared, with a provider that encrypts values or stores them remotely. It needs no value; fnox fills it in at the first login:
+
+- With an encryption provider such as [age](/providers/age), the ciphertext is written to the config file that declares the secret. A personal token belongs in `fnox.local.toml` or the global config, not in a shared `fnox.toml`.
+- With a remote provider such as [keychain](/providers/keychain), the token is written there, and the config file does not change.
+
+`env = false` keeps the token out of the commands fnox runs. Without it, the command that triggers a login still receives the secret's previous value. Until the first login, commands that load every secret, such as `fnox exec`, warn that `VAULT_TOKEN` has no value.
+
+Vault answers `permission denied` both for an expired token and for a path the token's policy does not cover. Before logging in again, fnox checks the token with `vault token lookup`. A token that is still valid is kept, and fnox reports the error.
+
+A `token` set to a literal value or taken from the environment is never replaced, and the [Vault lease backend](/leases/vault) does not save its token.
+
 ### CI
 
 Supply a token from the CI secret store, or use `credential_command` with a CI-friendly auth method such as JWT/OIDC:
@@ -81,13 +111,13 @@ Supply a token from the CI secret store, or use `credential_command` with a CI-f
 
 ## Configuration
 
-| Field                | Required | Default                                        | Description                                                |
-| -------------------- | -------- | ---------------------------------------------- | ---------------------------------------------------------- |
-| `address`            | No       | `FNOX_VAULT_ADDR`, then `VAULT_ADDR`           | Vault server URL. Must be set here or in the environment.  |
-| `path`               | No       | `secret`                                       | Mount and base path that secret names are appended to.     |
-| `token`              | No       | `FNOX_VAULT_TOKEN`, then `VAULT_TOKEN`         | Vault token.                                               |
-| `namespace`          | No       | `FNOX_VAULT_NAMESPACE`, then `VAULT_NAMESPACE` | Vault Enterprise or HCP Vault namespace.                   |
-| `credential_command` | No       |                                                | Shell command that prints a token when none is configured. |
+| Field                | Required | Default                                        | Description                                               |
+| -------------------- | -------- | ---------------------------------------------- | --------------------------------------------------------- |
+| `address`            | No       | `FNOX_VAULT_ADDR`, then `VAULT_ADDR`           | Vault server URL. Must be set here or in the environment. |
+| `path`               | No       | `secret`                                       | Mount and base path that secret names are appended to.    |
+| `token`              | No       | `FNOX_VAULT_TOKEN`, then `VAULT_TOKEN`         | Vault token.                                              |
+| `namespace`          | No       | `FNOX_VAULT_NAMESPACE`, then `VAULT_NAMESPACE` | Vault Enterprise or HCP Vault namespace.                  |
+| `credential_command` | No       |                                                | Shell command that logs in and prints a token.            |
 
 Every field accepts `{ secret = "NAME" }` to take its value from another fnox secret. The options shared by all providers, `auth_command` and `daemon_cache`, are in the [configuration reference](/reference/configuration#provider-configuration).
 
@@ -133,6 +163,10 @@ For `fnox set`, also grant `create`, `update` and `patch` on the data path, and 
 ### VAULT_TOKEN not set
 
 fnox found no token in the provider, `FNOX_VAULT_TOKEN` or `VAULT_TOKEN`, and no `credential_command`. Export the token from `vault login`, or configure `credential_command`.
+
+### The Vault token from credential_command was not saved
+
+fnox logged in and used the token, but could not store it in the secret that `token` names, so the next command logs in again. The message ends with the reason. Usually the secret is not declared, has no provider that encrypts or stores remotely, or is `read_only`. It also happens when the secret's entry in the config file was moved to another provider, or pointed at another entry of its provider, while fnox was logging in. See [Keep the login in a secret](#keep-the-login-in-a-secret).
 
 ### Permission denied
 

@@ -16,6 +16,10 @@ type PasswordCacheKey = (PathBuf, Option<PathBuf>);
 // Provider instances are recreated for separate resolution levels. Cache only
 // prompted passwords for the lifetime of this process, keyed by the database
 // and keyfile, so one command asks once even across those levels.
+/// Held while a database file is read, changed and written back, so that two
+/// writes by this process do not undo each other.
+static DATABASE_WRITES: Mutex<()> = Mutex::new(());
+
 static PROMPTED_PASSWORDS: LazyLock<Mutex<HashMap<PasswordCacheKey, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -390,10 +394,13 @@ impl KeePassProvider {
                 .replace('-', "")
                 .eq_ignore_ascii_case(text),
         });
-        let target = target.ok_or_else(|| FnoxError::ProviderSecretNotFound {
+        // Not `ProviderSecretNotFound`: the entry that was asked for exists and
+        // has a value, which only cannot be read. Callers that fill in a missing
+        // entry must not take this for one.
+        let target = target.ok_or_else(|| FnoxError::ProviderInvalidResponse {
             provider: "KeePass".to_string(),
-            secret: format!("{{REF:{body}}}"),
-            hint: "The entry referenced by this KeePass field reference was not found".to_string(),
+            details: format!("The entry referenced by '{{REF:{body}}}' was not found"),
+            hint: "Check that the entry this KeePass field reference points to exists".to_string(),
             url: "https://fnox.jdx.dev/providers/keepass".to_string(),
         })?;
         let raw = target
@@ -585,6 +592,10 @@ impl crate::providers::Provider for KeePassProvider {
             self.database_path.display()
         );
 
+        let _writing = DATABASE_WRITES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         // Check if database exists; if not, create a new one
         let mut db = if self.database_path.exists() {
             self.open_database()?
@@ -742,6 +753,27 @@ mod tests {
             .set_unprotected("Password", "{REF:P@T:b}");
         assert!(KeePassProvider::resolve_refs(&db, "{REF:P@T:b}").is_err());
         assert!(KeePassProvider::resolve_refs(&db, "{REF:P@T:missing}").is_err());
+    }
+
+    #[test]
+    fn a_missing_reference_target_is_not_a_missing_entry() {
+        let mut db = Database::new();
+        let holder = db.root_mut().add_entry().id();
+        let mut entry = db.entry_mut(holder).unwrap();
+        entry.set_unprotected("Title", "holder");
+        entry.set_unprotected("Password", "{REF:P@T:gone}");
+
+        // The entry that was asked for is missing
+        assert!(matches!(
+            KeePassProvider::read_field(&db, "absent"),
+            Err(FnoxError::ProviderSecretNotFound { .. })
+        ));
+        // The entry exists, and what its value refers to is missing
+        let raw = KeePassProvider::read_field(&db, "holder").unwrap();
+        assert!(matches!(
+            KeePassProvider::resolve_refs(&db, &raw),
+            Err(FnoxError::ProviderInvalidResponse { .. })
+        ));
     }
 
     #[test]

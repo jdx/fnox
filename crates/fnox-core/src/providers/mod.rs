@@ -633,6 +633,34 @@ pub(crate) fn get_provider_from_resolved_with_context_and_identity_cycle_guard(
                 .with_declared_source(declared),
         ));
     }
+    if let ResolvedProviderConfig::HashiCorpVault {
+        address,
+        path,
+        token,
+        namespace,
+        credential_command,
+    } = resolved
+        && let Some(secret) = config
+            .get_providers(profile)?
+            .get(provider_name)
+            .and_then(vault::saved_token_secret)
+    {
+        let secret = crate::stored_secret::StoredSecret::new(
+            std::sync::Arc::new(config.clone()),
+            profile.to_vec(),
+            secret.to_string(),
+        );
+        return Ok(Box::new(
+            vault::HashiCorpVaultProvider::new(
+                address.clone(),
+                path.clone(),
+                token.clone(),
+                namespace.clone(),
+                credential_command.clone(),
+            )?
+            .with_token_secret(secret),
+        ));
+    }
     get_provider_from_resolved(provider_name, resolved)
 }
 

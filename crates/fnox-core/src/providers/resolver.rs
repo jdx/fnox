@@ -22,6 +22,9 @@ pub struct ResolutionContext {
     provider_stack: HashSet<String>,
     /// Stack path for error messages
     resolution_path: Vec<String>,
+    /// Secret references that failed because the secret has no value, by
+    /// provider and secret, as opposed to a value that could not be read
+    without_value: HashSet<(String, String)>,
 }
 
 impl ResolutionContext {
@@ -30,7 +33,20 @@ impl ResolutionContext {
         Self {
             provider_stack: HashSet::new(),
             resolution_path: Vec::new(),
+            without_value: HashSet::new(),
         }
+    }
+
+    fn note_without_value(&mut self, provider_name: &str, secret_name: &str) {
+        self.without_value
+            .insert((provider_name.to_string(), secret_name.to_string()));
+    }
+
+    /// Whether `secret_name`, referenced by `provider_name`, failed to resolve
+    /// because nothing holds a value for it.
+    fn is_without_value(&self, provider_name: &str, secret_name: &str) -> bool {
+        self.without_value
+            .contains(&(provider_name.to_string(), secret_name.to_string()))
     }
 
     /// Check if we're already resolving this provider (cycle detection)
@@ -113,7 +129,7 @@ pub fn resolve_provider_config_with_context<'a>(
         ctx.push(provider_name);
 
         // Resolve using generated match (capturing result to ensure cleanup on error)
-        let result = super::generated::providers_resolver::resolve_provider_config_match(
+        let mut result = super::generated::providers_resolver::resolve_provider_config_match(
             config,
             profile,
             provider_name,
@@ -121,6 +137,34 @@ pub fn resolve_provider_config_with_context<'a>(
             ctx,
         )
         .await;
+
+        // A saved Vault login without a value is not a broken setting: the
+        // provider logs in with `credential_command` and stores the token. A
+        // value that exists but cannot be read stays an error, so a working
+        // token is not replaced because of, say, a missing decryption key.
+        if let Err(FnoxError::ProviderConfigResolutionFailed {
+            provider,
+            secret,
+            details,
+        }) = &result
+            && provider == provider_name
+            && super::vault::saved_token_secret(provider_config) == Some(secret.as_str())
+            && ctx.is_without_value(provider_name, secret)
+        {
+            super::vault::note_missing_saved_token(provider_name, secret, details);
+            let mut without_token = provider_config.clone();
+            if let ProviderConfig::HashiCorpVault { token, .. } = &mut without_token {
+                *token = OptionStringOrSecretRef::none();
+            }
+            result = super::generated::providers_resolver::resolve_provider_config_match(
+                config,
+                profile,
+                provider_name,
+                &without_token,
+                ctx,
+            )
+            .await;
+        }
 
         // Pop from resolution stack (always runs, even on error)
         ctx.pop();
@@ -384,10 +428,18 @@ fn resolve_secret_ref<'a>(
                         &resolved_provider,
                     )
                     .map_err(settings_failure)?;
-                    return provider
-                        .get_secret(provider_value)
-                        .await
-                        .map_err(settings_failure);
+                    return match provider.get_secret(provider_value).await {
+                        Ok(value) => Ok(value),
+                        Err(error) => {
+                            let stores_remotely = !provider
+                                .capabilities()
+                                .contains(&super::ProviderCapability::Encryption);
+                            if stores_remotely && entry_is_missing(&error, provider_value) {
+                                ctx.note_without_value(provider_name, secret_name);
+                            }
+                            Err(settings_failure(error))
+                        }
+                    };
                 } else {
                     // Find similar provider names for suggestion
                     let available_providers: Vec<_> =
@@ -419,20 +471,97 @@ fn resolve_secret_ref<'a>(
         }
 
         // Fall back to environment variable
-        env::var(secret_name).map_err(|_| FnoxError::ProviderConfigResolutionFailed {
-            provider: provider_name.to_string(),
-            secret: secret_name.to_string(),
-            details: format!(
-                "Secret '{}' not found in config or environment",
-                secret_name
-            ),
+        env::var(secret_name).map_err(|_| {
+            ctx.note_without_value(provider_name, secret_name);
+            FnoxError::ProviderConfigResolutionFailed {
+                provider: provider_name.to_string(),
+                secret: secret_name.to_string(),
+                details: format!(
+                    "Secret '{}' not found in config or environment",
+                    secret_name
+                ),
+            }
         })
     })
+}
+
+/// Whether `error` says that the entry `reference` names does not exist, in a
+/// provider that stores values remotely.
+///
+/// "Not found" can also be about something else than the entry, and then its
+/// value must not be taken for missing. An encryption provider is never asked:
+/// its value is ciphertext in the config, so its "not found" is about a key.
+/// A provider whose entry exists but depends on something that is missing,
+/// such as the target of a KeePass field reference, reports another error.
+/// The name check below is for the rest: an error that names something else.
+fn entry_is_missing(error: &FnoxError, reference: &str) -> bool {
+    match error {
+        // The error has to name the entry itself. Providers name what they
+        // looked up as the reference, the reference after their prefix, or
+        // the reference without its trailing field.
+        FnoxError::ProviderSecretNotFound { secret, .. } if !secret.is_empty() => {
+            secret == reference
+                || secret.ends_with(reference)
+                || reference
+                    .strip_prefix(secret.as_str())
+                    .is_some_and(|field| field.starts_with('/'))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_requested_entry_counts_as_missing() {
+        let not_found = |secret: &str| FnoxError::ProviderSecretNotFound {
+            provider: "KeePass".to_string(),
+            secret: secret.to_string(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(entry_is_missing(&not_found("vault-token"), "vault-token"));
+        assert!(entry_is_missing(
+            &not_found("vault-token"),
+            "vault-token/Password"
+        ));
+        assert!(entry_is_missing(
+            &not_found("/app/vault-token"),
+            "vault-token"
+        ));
+        assert!(entry_is_missing(
+            &not_found("app-vault-token"),
+            "vault-token"
+        ));
+        // Something else is missing, also when its name has the entry's name
+        // in it
+        for reference in ["vault-token", "T", "P", "REF", "other"] {
+            assert!(!entry_is_missing(&not_found("{REF:P@T:other}"), reference));
+            assert!(!entry_is_missing(
+                &not_found("{REF:P@T:vault-token-2}"),
+                reference
+            ));
+        }
+        // An existing entry that cannot be read is not reported as not found
+        let broken_reference = FnoxError::ProviderInvalidResponse {
+            provider: "KeePass".to_string(),
+            details: "The entry referenced by '{REF:P@T:entry}' was not found".to_string(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(!entry_is_missing(&broken_reference, "entry}"));
+        assert!(!entry_is_missing(&not_found("vault"), "vault-token"));
+        assert!(!entry_is_missing(&not_found(""), "vault-token"));
+        let unreadable = FnoxError::ProviderApiError {
+            provider: "KeePass".to_string(),
+            details: "Failed to open database".to_string(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(!entry_is_missing(&unreadable, "vault-token"));
+    }
 
     #[cfg(feature = "aws")]
     #[tokio::test]
@@ -642,5 +771,53 @@ inherits = ["a"]
         .await
         .unwrap();
         assert_eq!(raw.as_deref(), Some("login --addr {{ address }}"));
+    }
+
+    async fn resolve_vault(provider: &str) -> Result<ResolvedProviderConfig> {
+        let config: Config =
+            toml_edit::de::from_str(&format!("[providers.vault]\ntype = \"vault\"\n{provider}"))
+                .unwrap();
+        let profile = vec!["default".to_string()];
+        let providers = config.get_providers(&profile).unwrap();
+        resolve_provider_config(&config, &profile, "vault", &providers["vault"]).await
+    }
+
+    #[tokio::test]
+    async fn saved_vault_login_without_a_value_leaves_the_token_to_credential_command() {
+        let resolved = resolve_vault(
+            "token = { secret = \"FNOX_TEST_NO_SUCH_VAULT_TOKEN\" }\ncredential_command = \"vault login -token-only\"",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            resolved,
+            ResolvedProviderConfig::HashiCorpVault {
+                token: None,
+                credential_command: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn vault_token_secret_must_resolve_without_credential_command() {
+        let error = resolve_vault("token = { secret = \"FNOX_TEST_NO_SUCH_VAULT_TOKEN\" }")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            FnoxError::ProviderConfigResolutionFailed { .. }
+        ));
+
+        // Only the token is a saved login; other settings still have to resolve
+        let error = resolve_vault(
+            "address = { secret = \"FNOX_TEST_NO_SUCH_VAULT_ADDR\" }\ntoken = { secret = \"FNOX_TEST_NO_SUCH_VAULT_TOKEN\" }\ncredential_command = \"vault login -token-only\"",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            FnoxError::ProviderConfigResolutionFailed { secret, .. } if secret == "FNOX_TEST_NO_SUCH_VAULT_ADDR"
+        ));
     }
 }
