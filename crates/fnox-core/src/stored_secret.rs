@@ -96,32 +96,43 @@ impl StoredSecret {
             get_provider_resolved(config, profile, &provider_name, provider_config).await?;
         let capabilities = provider.capabilities();
 
-        let mut updated = secret.clone();
+        let stored = if capabilities.contains(&ProviderCapability::Encryption) {
+            provider.encrypt(value).await?
+        } else if capabilities.contains(&ProviderCapability::RemoteStorage) {
+            let options = WriteOptions {
+                sensitive: secret.is_sensitive(),
+            };
+            provider
+                .put_secret_with_options(secret.value().unwrap_or(name), value, options)
+                .await?
+        } else {
+            return Err(FnoxError::Config(format!(
+                "Provider '{provider_name}' of secret '{name}' cannot store values"
+            )));
+        };
+
+        // Start from the entry as the file has it now. Getting the value can
+        // take as long as a login, and edits made meanwhile must survive.
+        let mut updated =
+            Config::target_secret(&target, write_profile, name)?.ok_or_else(|| {
+                FnoxError::Config(format!(
+                    "Secret '{name}' is no longer declared in {}",
+                    target.display()
+                ))
+            })?;
+        // A remote provider holds the value, so its entry often needs no change
+        if updated.value() == Some(stored.as_str())
+            && updated.provider().is_some()
+            && updated.sync.is_none()
+        {
+            return Ok(());
+        }
         // A provider's own settings only read a secret through the provider it
         // names, so a secret stored with the default provider names it
         if updated.provider().is_none() {
             updated.set_provider(Some(provider_name.clone()));
         }
-        if capabilities.contains(&ProviderCapability::Encryption) {
-            updated.set_value(Some(provider.encrypt(value).await?));
-        } else if capabilities.contains(&ProviderCapability::RemoteStorage) {
-            let options = WriteOptions {
-                sensitive: secret.is_sensitive(),
-            };
-            let key = provider
-                .put_secret_with_options(secret.value().unwrap_or(name), value, options)
-                .await?;
-            // The provider holds the value. The config only changes with its
-            // key, or to drop a `fnox sync` copy of the old value.
-            if secret.value() == Some(key.as_str()) && secret.sync.is_none() {
-                return Ok(());
-            }
-            updated.set_value(Some(key));
-        } else {
-            return Err(FnoxError::Config(format!(
-                "Provider '{provider_name}' of secret '{name}' cannot store values"
-            )));
-        }
+        updated.set_value(Some(stored));
         // A `fnox sync` copy of the old value must not outlive it
         updated.sync = None;
 
@@ -182,6 +193,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(age::decrypt(&identity, &ciphertext).unwrap(), b"new-token");
+    }
+
+    #[tokio::test]
+    async fn keeps_edits_made_to_the_entry_since_the_config_was_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (secret, _) = stored(dir.path(), "TOKEN = { provider = \"age\" }\n", "TOKEN");
+        let path = dir.path().join("fnox.toml");
+        let edited = std::fs::read_to_string(&path).unwrap().replace(
+            "TOKEN = { provider = \"age\" }",
+            "TOKEN = { provider = \"age\", env = false }",
+        );
+        std::fs::write(&path, edited).unwrap();
+
+        secret.replace_value("new-token").await.unwrap();
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("env = false"), "{written}");
+        assert!(written.contains("value = "), "{written}");
     }
 
     #[tokio::test]
