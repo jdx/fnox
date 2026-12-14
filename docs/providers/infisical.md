@@ -41,7 +41,7 @@ fnox exec -- npm start
 
 ## Authentication
 
-fnox does not use the CLI's `infisical login` session. It passes a token to every `infisical` call with `--token`, from the first source that is set:
+fnox does not use the CLI's `infisical login` session. It passes a token to every `infisical` call as `INFISICAL_TOKEN` in its environment, from the first source that is set:
 
 1. **Token**: `FNOX_INFISICAL_TOKEN`, then `INFISICAL_TOKEN`.
 2. **Universal Auth** (machine identity): `FNOX_INFISICAL_CLIENT_ID` or `INFISICAL_CLIENT_ID`, plus `FNOX_INFISICAL_CLIENT_SECRET` or `INFISICAL_CLIENT_SECRET`. fnox runs `infisical login --method universal-auth` once and reuses the resulting token for the rest of the process.

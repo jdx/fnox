@@ -148,7 +148,7 @@ impl BitwardenProvider {
         Ok(cmd)
     }
 
-    /// Adds `--session` from `FNOX_BW_SESSION`/`BW_SESSION` and points `bw` at the configured
+    /// Passes the session from `FNOX_BW_SESSION`/`BW_SESSION` and points `bw` at the configured
     /// profile's data directory, unless `BITWARDENCLI_APPDATA_DIR` is already set.
     ///
     /// Fails with an auth error when no session token is available.
@@ -174,10 +174,7 @@ impl BitwardenProvider {
             });
         };
 
-        // Pass session token as --session flag
-        // This is more reliable than environment variable in some contexts
-        cmd.arg("--session");
-        cmd.arg(token);
+        set_bw_session(cmd, token);
 
         if let Some(profile) = &self.profile {
             match std::env::var("BITWARDENCLI_APPDATA_DIR") {
@@ -488,11 +485,6 @@ impl crate::providers::Provider for BitwardenProvider {
                 let mut cmd = Command::new("bw");
                 cmd.arg("status");
                 self.apply_bw_session_and_profile(&mut cmd)?;
-                // `bw status` ignores `--session` and reads `BW_SESSION`, so pass the
-                // same token (`FNOX_BW_SESSION` first) that `get_secret` uses.
-                if let Some(token) = bw_session_token() {
-                    cmd.env("BW_SESSION", token);
-                }
                 let output = self.execute_command(&mut cmd).await?;
                 check_bw_status(&output)
             }
@@ -610,6 +602,12 @@ fn is_item_id(reference: &str) -> bool {
         })
 }
 
+/// Hands `bw` the session through its environment rather than `--session`, so
+/// the token is not part of the command line.
+fn set_bw_session(cmd: &mut Command, token: &str) {
+    cmd.env("BW_SESSION", token);
+}
+
 fn bw_session_token() -> Option<String> {
     env::var("FNOX_BW_SESSION")
         .or_else(|_| env::var("BW_SESSION"))
@@ -676,6 +674,24 @@ mod tests {
                 "--folder",
                 "MyApp/Production"
             ]
+        );
+    }
+
+    #[test]
+    fn bw_session_goes_in_the_environment() {
+        let mut command = Command::new("bw");
+        command.args(["get", "password", "Database"]);
+        set_bw_session(&mut command, "session-token");
+        let std = command.as_std();
+        assert!(
+            std.get_args()
+                .all(|a| a != "session-token" && a != "--session"),
+            "{:?}",
+            std.get_args().collect::<Vec<_>>()
+        );
+        assert!(
+            std.get_envs()
+                .any(|(k, v)| k == "BW_SESSION" && v.is_some_and(|v| v == "session-token"))
         );
     }
 
