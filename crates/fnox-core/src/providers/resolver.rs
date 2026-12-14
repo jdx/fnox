@@ -488,10 +488,12 @@ fn resolve_secret_ref<'a>(
 /// Whether `error` says that the entry `reference` names does not exist, in a
 /// provider that stores values remotely.
 ///
-/// "Not found" can also be about something the entry depends on, such as the
-/// target of a KeePass field reference. Then the entry exists and its value
-/// must not be taken for missing. An encryption provider is never asked: its
-/// value is ciphertext in the config, so its "not found" is about a key.
+/// "Not found" can also be about something else than the entry, and then its
+/// value must not be taken for missing. An encryption provider is never asked:
+/// its value is ciphertext in the config, so its "not found" is about a key.
+/// A provider whose entry exists but depends on something that is missing,
+/// such as the target of a KeePass field reference, reports another error.
+/// The name check below is for the rest: an error that names something else.
 fn entry_is_missing(error: &FnoxError, reference: &str) -> bool {
     match error {
         // The error has to name the entry itself. Providers name what they
@@ -533,8 +535,8 @@ mod tests {
             &not_found("app-vault-token"),
             "vault-token"
         ));
-        // Something the entry depends on is missing, not the entry, also when
-        // its name has the entry's name in it
+        // Something else is missing, also when its name has the entry's name
+        // in it
         for reference in ["vault-token", "T", "P", "REF", "other"] {
             assert!(!entry_is_missing(&not_found("{REF:P@T:other}"), reference));
             assert!(!entry_is_missing(
@@ -542,6 +544,14 @@ mod tests {
                 reference
             ));
         }
+        // An existing entry that cannot be read is not reported as not found
+        let broken_reference = FnoxError::ProviderInvalidResponse {
+            provider: "KeePass".to_string(),
+            details: "The entry referenced by '{REF:P@T:entry}' was not found".to_string(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(!entry_is_missing(&broken_reference, "entry}"));
         assert!(!entry_is_missing(&not_found("vault"), "vault-token"));
         assert!(!entry_is_missing(&not_found(""), "vault-token"));
         let unreadable = FnoxError::ProviderApiError {

@@ -87,10 +87,10 @@ logins() {
 }
 
 # Write the config with VAULT_TOKEN in a KeePass database that exists but has
-# no entry for it yet.
+# no entry for it yet. The entry is named $1, "vault-token" if not given.
 create_keepass_config() {
 	export KEEPASS_PASSWORD="fnox-test-password"
-	create_config 'VAULT_TOKEN = { provider = "keepass", value = "vault-token" }'
+	create_config "VAULT_TOKEN = { provider = \"keepass\", value = \"${1:-vault-token}\" }"
 	run "$FNOX_BIN" set UNRELATED "value" --provider keepass
 	assert_success
 }
@@ -248,15 +248,19 @@ EOF
 }
 
 @test "a stored token that depends on a missing entry is an error, not a login" {
-	create_keepass_config
-	# The entry exists; what it refers to does not
-	run "$FNOX_BIN" set VAULT_TOKEN '{REF:P@T:no-such-entry}' --provider keepass
-	assert_success
+	# The second entry is named like the end of the reference it holds
+	local entry
+	for entry in "vault-token" "entry}"; do
+		create_keepass_config "$entry"
+		# The entry exists; what it refers to does not
+		run "$FNOX_BIN" set VAULT_TOKEN '{REF:P@T:no-such-entry}' --provider keepass
+		assert_success
 
-	run "$FNOX_BIN" get DATABASE_URL
-	assert_failure
-	assert_output --partial "VAULT_TOKEN"
-	assert_equal "$(logins)" 0
+		run "$FNOX_BIN" get DATABASE_URL
+		assert_failure
+		assert_output --partial "VAULT_TOKEN"
+		assert_equal "$(logins)" 0
+	done
 }
 
 @test "providers that share a login command each save the token" {
