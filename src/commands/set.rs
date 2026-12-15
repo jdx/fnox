@@ -581,7 +581,8 @@ impl SetCommand {
         } else if has_metadata
             && !self.open
             && self.key_name.is_none()
-            && (fnox_core::env::is_non_interactive()
+            && (read_only
+                || fnox_core::env::is_non_interactive()
                 || config
                     .get_secret(&write_profile_stack, self.key())?
                     .is_some()
