@@ -271,6 +271,15 @@ impl SandboxPolicy {
                 links.extend(symlinks_along(&path));
                 roots.push(real);
             }
+            // These were resolved above; the names they were given by may
+            // run through links that the command uses too.
+            for entry in config
+                .sandbox_allow_read
+                .iter()
+                .chain(&config.sandbox_allow_write)
+            {
+                links.extend(symlinks_along(&expand_literal(entry, &home, &cwd)));
+            }
             // A hidden path wins over a readable one inside it.
             roots.retain(|root| !hide.iter().any(|hidden| root.starts_with(&hidden.path)));
             roots.sort();
@@ -433,7 +442,9 @@ fn imported_files(path: &Path) -> Vec<PathBuf> {
 /// with its target, such as `/bin` -> `usr/bin`, or `/home` -> `var/home`
 /// on a system whose home directories live in `/var/home`. A sandbox that
 /// mounts only resolved paths recreates them, so the unresolved names, such as
-/// `$HOME` or a `PATH` entry, still lead there.
+/// `$HOME` or a `PATH` entry, still lead there. Links inside a link's target
+/// are included. A path that cannot be resolved, such as one in a symlink
+/// loop, stops the search.
 fn symlinks_along(path: &Path) -> Vec<(PathBuf, PathBuf)> {
     use std::path::Component;
     let mut links = Vec::new();
@@ -457,7 +468,15 @@ fn symlinks_along(path: &Path) -> Vec<(PathBuf, PathBuf)> {
                 else {
                     break;
                 };
+                // The target may itself pass through links, such as
+                // `tools` -> `current` -> `/opt/tools`; they are needed too.
+                let through = if target.is_absolute() {
+                    target.clone()
+                } else {
+                    current.join(&target)
+                };
                 links.push((next, target));
+                links.extend(symlinks_along(&through));
                 current = real;
             }
         }
@@ -537,6 +556,13 @@ fn expand_literal(entry: &str, home: &Path, cwd: &Path) -> PathBuf {
     }
 }
 
+/// Whether `path` is in the fresh `/dev` or `/proc` that `bwrap` mounts
+/// whatever the command may read, so a mask there is still needed and a
+/// readable path or link there must not be mounted.
+fn provided_by_backend(path: &Path) -> bool {
+    path.starts_with("/dev") || path.starts_with("/proc")
+}
+
 /// Whether the sandbox's own `/tmp` or `/run` already hides `path`, so that it
 /// is not worth (or possible) mounting over.
 fn hidden_by_tmpfs(path: &Path, policy: &SandboxPolicy) -> bool {
@@ -596,14 +622,19 @@ pub fn bwrap_args(
         // Mounting over the fresh /dev, /proc, /tmp or /run, or over a path
         // the empty /tmp hides, would expose the host's.
         Some(roots) => {
-            for root in roots.iter().filter(|root| {
-                !root.starts_with("/dev")
-                    && !root.starts_with("/proc")
-                    && !hidden_by_tmpfs(root, policy)
-            }) {
+            for root in roots
+                .iter()
+                .filter(|root| !provided_by_backend(root) && !hidden_by_tmpfs(root, policy))
+            {
                 push(&[s("--ro-bind"), root.as_os_str(), root.as_os_str()]);
             }
-            for (path, target) in &policy.links {
+            // The fresh /dev and /proc have their own entries, which a link
+            // would collide with.
+            for (path, target) in policy
+                .links
+                .iter()
+                .filter(|(path, _)| !provided_by_backend(path))
+            {
                 push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
             }
         }
@@ -630,7 +661,9 @@ pub fn bwrap_args(
     push(&[s("--ro-bind"), ca.as_os_str(), bridge_ca.as_os_str()]);
     for hidden in &policy.hide {
         // Nothing to hide where nothing is mounted.
-        if hidden_by_tmpfs(&hidden.path, policy) || !policy.exposes(&hidden.path) {
+        if hidden_by_tmpfs(&hidden.path, policy)
+            || !(policy.exposes(&hidden.path) || provided_by_backend(&hidden.path))
+        {
             continue;
         }
         if !hidden.path.exists() {
@@ -1125,6 +1158,56 @@ mod tests {
     }
 
     #[test]
+    fn symlinks_inside_a_link_target_are_found() {
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        // `home/tools` -> `current` -> `../opt/tools`.
+        std::fs::create_dir_all(base.join("opt/tools")).unwrap();
+        std::fs::create_dir_all(base.join("home")).unwrap();
+        std::os::unix::fs::symlink("current", base.join("home/tools")).unwrap();
+        std::os::unix::fs::symlink("../opt/tools", base.join("home/current")).unwrap();
+        assert_eq!(
+            symlinks_along(&base.join("home/tools")),
+            [
+                (base.join("home/tools"), PathBuf::from("current")),
+                (base.join("home/current"), PathBuf::from("../opt/tools")),
+            ]
+        );
+        // A loop stops the search instead of recursing forever.
+        std::os::unix::fs::symlink("loop-b", base.join("loop-a")).unwrap();
+        std::os::unix::fs::symlink("loop-a", base.join("loop-b")).unwrap();
+        assert_eq!(symlinks_along(&base.join("loop-a/x")), []);
+    }
+
+    #[test]
+    fn links_in_allow_write_and_allow_read_names_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        std::fs::create_dir_all(base.join("srv/cache")).unwrap();
+        std::fs::create_dir_all(base.join("srv/data")).unwrap();
+        std::fs::create_dir_all(base.join("home")).unwrap();
+        std::os::unix::fs::symlink(base.join("srv/cache"), base.join("home/cache-link")).unwrap();
+        std::os::unix::fs::symlink(base.join("srv/data"), base.join("home/data-link")).unwrap();
+        let config = ProxyConfig {
+            sandbox_readable: Some(Vec::new()),
+            sandbox_allow_write: vec!["~/cache-link".to_string()],
+            sandbox_allow_read: vec!["~/data-link".to_string()],
+            ..ProxyConfig::default()
+        };
+        let policy = policy_in(root.path(), &config);
+        assert!(
+            policy
+                .links
+                .contains(&(base.join("home/cache-link"), base.join("srv/cache")))
+        );
+        assert!(
+            policy
+                .links
+                .contains(&(base.join("home/data-link"), base.join("srv/data")))
+        );
+    }
+
+    #[test]
     fn deny_read_and_allow_write_resolve_relative_to_the_project() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("project/secrets")).unwrap();
@@ -1416,10 +1499,17 @@ key_file = { secret = "AGE_KEY_PATH" }
     fn bwrap_mounts_only_readable_paths_when_they_are_listed() {
         let policy = SandboxPolicy {
             cwd: PathBuf::from("/work"),
-            hide: vec![HiddenPath {
-                path: PathBuf::from("/home/me/.ssh"),
-                is_dir: true,
-            }],
+            hide: vec![
+                HiddenPath {
+                    path: PathBuf::from("/home/me/.ssh"),
+                    is_dir: true,
+                },
+                // In the fresh /proc, which is there whatever is readable.
+                HiddenPath {
+                    path: PathBuf::from("/proc/cpuinfo"),
+                    is_dir: false,
+                },
+            ],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
             readable: Some(vec![
@@ -1428,7 +1518,10 @@ key_file = { secret = "AGE_KEY_PATH" }
                 PathBuf::from("/usr"),
                 PathBuf::from("/work"),
             ]),
-            links: vec![(PathBuf::from("/bin"), PathBuf::from("usr/bin"))],
+            links: vec![
+                (PathBuf::from("/bin"), PathBuf::from("usr/bin")),
+                (PathBuf::from("/dev/fd"), PathBuf::from("self/fd")),
+            ],
         };
         let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/", "/"]).is_none());
@@ -1436,6 +1529,8 @@ key_file = { secret = "AGE_KEY_PATH" }
         // The system mounts come first, and are never mounted over.
         assert!(position(&args, &["--tmpfs", "/run"]).unwrap() < bind);
         assert!(!args.contains(&"/tmp/elsewhere".to_string()));
+        assert!(position(&args, &["--symlink", "self/fd", "/dev/fd"]).is_none());
+        assert!(position(&args, &["--ro-bind", "/dev/null", "/proc/cpuinfo"]).is_some());
         assert!(position(&args, &["--ro-bind", "/proc", "/proc"]).is_none());
         assert!(position(&args, &["--symlink", "usr/bin", "/bin"]).is_some());
         assert!(position(&args, &["--bind", "/work", "/work"]).unwrap() > bind);
