@@ -3594,6 +3594,20 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
     }
 
     #[test]
+    fn config_fingerprint_tracks_age_identity() {
+        let config = Config::default();
+        let with = |name: &str| {
+            config_fingerprint(
+                &config,
+                &[("FNOX_AGE_IDENTITY".to_string(), name.to_string())],
+            )
+            .unwrap()
+        };
+        assert_ne!(with("yk1"), with("recovery"));
+        assert_ne!(with("yk1"), config_fingerprint(&config, &[]).unwrap());
+    }
+
+    #[test]
     fn config_fingerprint_tracks_daemon_cache_ttls() {
         let mut config = Config::default();
         let none = config_fingerprint(&config, &[]).unwrap();
