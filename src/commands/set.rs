@@ -581,13 +581,15 @@ impl SetCommand {
         } else if has_metadata
             && !self.open
             && self.key_name.is_none()
-            && (config
-                .get_secret(&write_profile_stack, self.key())?
-                .is_some()
+            && (fnox_core::env::is_non_interactive()
+                || config
+                    .get_secret(&write_profile_stack, self.key())?
+                    .is_some()
                 || Config::target_has_secret(self.key(), &write_profile, target_path)?)
         {
-            // Only metadata is being set on a secret that already exists, so no
-            // value is needed (`--open` always asks for a value, even alongside
+            // Only metadata is being set on a secret that already exists (or the
+            // run is non-interactive, so there is nobody to ask), so no value is
+            // needed (`--open` always asks for a value, even alongside
             // `--url` or `--description`). A new secret still gets the prompt.
             None
         } else {
@@ -882,7 +884,9 @@ impl SetCommand {
             } else {
                 // No provider specified or available, store as default value
                 secret_config.set_value(Some(value.clone()));
-                secret_config.default = Some(value.clone());
+                if self.default.is_none() {
+                    secret_config.default = Some(value.clone());
+                }
             }
         }
 

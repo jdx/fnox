@@ -117,3 +117,33 @@ EOF
 	run grep 'description = "changed"' fnox.toml
 	assert_success
 }
+
+@test "fnox set --default on a new secret keeps the explicit default after the prompt" {
+	[[ "$(uname)" == "Linux" ]] || skip "needs util-linux script to provide a pty"
+	command -v script >/dev/null || skip "script not available"
+	cat >fnox.toml <<EOF
+root = true
+[secrets]
+EOF
+
+	run bash -c "(sleep 1; printf 'typed-value\r') | script -qec \"'$FNOX_BIN' set A --default fallback\" /dev/null"
+	assert_success
+	run grep 'default = "fallback"' fnox.toml
+	assert_success
+}
+
+@test "fnox --non-interactive set -d on a new secret sets only metadata" {
+	[[ "$(uname)" == "Linux" ]] || skip "needs util-linux script to provide a pty"
+	command -v script >/dev/null || skip "script not available"
+	cat >fnox.toml <<EOF
+root = true
+[providers.plain]
+type = "plain"
+[secrets]
+EOF
+
+	run bash -c "script -qec \"'$FNOX_BIN' --non-interactive set A -d desc\" /dev/null </dev/null"
+	assert_success
+	run grep 'description = "desc"' fnox.toml
+	assert_success
+}
