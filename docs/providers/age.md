@@ -235,10 +235,10 @@ Secrets are encrypted to every recipient, and each machine decrypts with the ide
 `FNOX_AGE_IDENTITY` applies to every age provider in the config, so each age provider that has secrets to read must define that name. To check that a spare key (such as `recovery`) decrypts a secret, set it for one command:
 
 ```sh
-env -u FNOX_AGE_KEY FNOX_AGE_IDENTITY=recovery fnox --no-daemon get MY_SECRET
+env -u FNOX_AGE_KEY -u FNOX_FORWARD_SOCK FNOX_AGE_IDENTITY=recovery fnox --no-daemon get MY_SECRET
 ```
 
-`env -u FNOX_AGE_KEY` matters because an exported `FNOX_AGE_KEY` outranks a named identity, so the check would never use `recovery`. Use a secret without a `sync` cache: a secret with one resolves through its sync provider and never reads the age source.
+`env -u FNOX_AGE_KEY` matters because an exported `FNOX_AGE_KEY` outranks a named identity, so the check would never use `recovery`. `-u FNOX_FORWARD_SOCK` stops a forwarded secret from being answered by the forwarding host. Use an age-encrypted secret without a `sync` cache and without a `default`: a secret with a sync cache resolves through its sync provider and never reads the age source, and a `default` lets `get` succeed even when decryption fails.
 
 The daemon includes `FNOX_AGE_IDENTITY` in its cache key, so a value cached under another identity is not returned. A repeat read with the same identity can return a cached value without decrypting it, which is why the check above uses `--no-daemon`.
 
