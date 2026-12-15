@@ -264,9 +264,9 @@ With `sandbox_readable` set, the command can read:
 
 - the paths it lists,
 - the working directory, `sandbox_allow_write` and `sandbox_allow_read` paths, and temporary files,
-- system directories that programs need to run: `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, and `/sys` on Linux, and `/System`, `/usr`, `/bin`, `/sbin`, `/Library`, `/Applications`, `/opt`, `/etc`, `/dev`, and a few files under `/private/var` on macOS.
+- system directories that programs need to run: `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, and `/sys` on Linux, and `/System`, `/usr`, `/bin`, `/sbin`, `/Library`, `/Applications`, `/opt`, `/etc`, `/dev`, `/private/tmp`, your own temporary directory (`$TMPDIR`), and a few files under `/private/var` on macOS. The rest of `/private/var/folders`, which holds your caches, is unreadable.
 
-Everything else, including the rest of your home directory and other mounted drives, is unreadable. `sandbox_readable = []` leaves only the defaults above. The paths the sandbox hides are still hidden inside listed ones: listing `~` doesn't expose `~/.ssh` or the fnox config. Use `sandbox_allow_read` to unhide one of those.
+Everything else, including the rest of your home directory and other mounted drives, is unreadable. On Linux, `/tmp` and `/run` stay hidden as usual, so fnox refuses a listed path inside them unless it is in the working directory or `sandbox_allow_write`. `sandbox_readable = []` leaves only the defaults above. The paths the sandbox hides are still hidden inside listed ones: listing `~` doesn't expose `~/.ssh` or the fnox config. Use `sandbox_allow_read` to unhide one of those.
 
 Tools installed in your home directory, such as by mise, rustup, or a language's package manager, need their directories listed, or the command can't run them. Listed paths are resolved through symlinks: if a listed path leads into an unlisted directory, list that directory too. Symlinks on the way to a listed path, such as `/home` linking to `/var/home`, keep working. Listing `/` is the same as leaving `sandbox_readable` unset.
 

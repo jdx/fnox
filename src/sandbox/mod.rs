@@ -73,7 +73,9 @@ const CREDENTIAL_PATHS: &[&str] = &[
 
 /// Directories that programs need to run, which stay readable when
 /// `sandbox_readable` limits what the command may read. Temporary files,
-/// `/dev` and `/proc` are provided by each backend on Linux.
+/// `/dev` and `/proc` are provided by each backend on Linux. On macOS the
+/// user's own temporary directory is added, but not the rest of
+/// `/private/var/folders`, which holds the user's caches.
 #[cfg(not(target_os = "macos"))]
 const SYSTEM_PATHS: &[&str] = &[
     "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix", "/sys",
@@ -94,7 +96,6 @@ const SYSTEM_PATHS: &[&str] = &[
     "/private/var/db/dyld",
     "/private/var/db/xcode_select_link",
     "/private/tmp",
-    "/private/var/folders",
 ];
 
 /// Variables that point a child at a credential store outside the sandbox.
@@ -363,8 +364,14 @@ impl SandboxPolicy {
             .map(PathBuf::from)
             .collect();
 
-        Ok(Self::build(PolicyInputs {
-            cwd,
+        let mut system_paths: Vec<PathBuf> = SYSTEM_PATHS.iter().map(PathBuf::from).collect();
+        if cfg!(target_os = "macos") {
+            // Where the proxy's CA file and the command's temporary files go.
+            system_paths.push(std::env::temp_dir());
+        }
+
+        let policy = Self::build(PolicyInputs {
+            cwd: cwd.clone(),
             cwd_writable: !(cfg!(target_os = "linux") && backend == SandboxBackend::Landlock),
             home: env::HOME_DIR.clone(),
             fnox_dirs: vec![
@@ -374,10 +381,41 @@ impl SandboxPolicy {
             ],
             fnox_files,
             environment,
-            system_paths: SYSTEM_PATHS.iter().map(PathBuf::from).collect(),
+            system_paths,
             config: proxy,
-        }))
+        });
+        if cfg!(target_os = "linux") {
+            check_readable_outside_tmp(&policy, proxy, &env::HOME_DIR, &cwd)?;
+        }
+        Ok(policy)
     }
+}
+
+/// On Linux the sandbox hides `/tmp` and `/run`, apart from the working
+/// directory and writable paths, whatever may be read: they hold other
+/// processes' temporary files and sockets, such as D-Bus and Docker, that a
+/// read-only mount would still let the command connect to. A
+/// `sandbox_readable` path there would silently be missing, so it is an
+/// error instead.
+fn check_readable_outside_tmp(
+    policy: &SandboxPolicy,
+    proxy: &ProxyConfig,
+    home: &Path,
+    cwd: &Path,
+) -> Result<()> {
+    for entry in proxy.sandbox_readable.iter().flatten() {
+        let path = expand(entry, home, cwd);
+        let shown = path.starts_with(&policy.cwd)
+            || policy.writable.iter().any(|bound| path.starts_with(bound));
+        if !shown && (path.starts_with("/tmp") || path.starts_with("/run")) {
+            return Err(FnoxError::Config(format!(
+                "sandbox_readable cannot include {}: the sandbox always hides /tmp and /run on \
+                 Linux, apart from the working directory and sandbox_allow_write paths",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The key or identity file of every provider the profiles use: a `key_file`, such as an
@@ -1125,6 +1163,29 @@ mod tests {
         assert!(policy.reads(&base.join("project/src/main.rs")));
         assert!(!policy.reads(&home.join("notes")));
         assert!(hidden(&policy).contains(&".ssh".to_string()));
+    }
+
+    // On macOS `/tmp` resolves to `/private/tmp`, which stays readable.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn readable_paths_in_tmp_or_run_are_an_error_unless_mounted_anyway() {
+        let root = tempfile::tempdir().unwrap();
+        let config = |entry: &str| ProxyConfig {
+            sandbox_readable: Some(vec![entry.to_string()]),
+            ..ProxyConfig::default()
+        };
+        let policy = policy_in(root.path(), &ProxyConfig::default());
+        let (home, cwd) = (root.path().join("home"), policy.cwd.clone());
+        for entry in ["/run/user/1000/bus", "/tmp", "/tmp/elsewhere/file"] {
+            let error = check_readable_outside_tmp(&policy, &config(entry), &home, &cwd)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("always hides /tmp and /run"), "{error}");
+        }
+        // The working directory, here in /tmp, is mounted anyway.
+        let inside = cwd.join("src").to_string_lossy().to_string();
+        check_readable_outside_tmp(&policy, &config(&inside), &home, &cwd).unwrap();
+        check_readable_outside_tmp(&policy, &config("/usr"), &home, &cwd).unwrap();
     }
 
     #[test]
