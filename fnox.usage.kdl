@@ -1370,6 +1370,9 @@ See also:
     flag "-p --provider" help="Provider to store the value with (default: the secret's current provider, then `default_provider`)" {
         arg <PROVIDER>
     }
+    flag --as-file help="Write the secret to a temporary file and set the variable to its path: `true` or `false`" {
+        arg <AS_FILE>
+    }
     flag --base64-encode help="Base64-encode the value before storing it" {
         long_help #"""
 Base64-encode the value before storing it
@@ -1377,8 +1380,28 @@ Base64-encode the value before storing it
 Use this to store binary data, such as a keystore read with `--from-file` or piped on stdin. Without it, the value must be valid UTF-8.
 """#
     }
+    flag --cache-ttl help="Sliding daemon-cache TTL, such as `5m`; each read restarts it" {
+        arg <DURATION>
+    }
+    flag --daemon-cache help="Whether the per-user daemon may cache this secret: `true` or `false`" {
+        arg <DAEMON_CACHE>
+    }
     flag --default help="Fallback value to use when the secret cannot be resolved" {
         arg <DEFAULT>
+    }
+    flag --env help="Where the secret is injected as an environment variable: `true`, `exec` or `false`" {
+        long_help #"""
+Where the secret is injected as an environment variable: `true`, `exec` or `false`
+
+`exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.
+"""#
+        arg <ENV> {
+            choices {
+                choice "true" help="Shell integration and `fnox exec`"
+                choice exec help="Only `fnox exec` subprocesses"
+                choice "false" help="Never injected; only `fnox get`"
+            }
+        }
     }
     flag --expires help="Day the new value stops working, such as a token's expiration date" {
         long_help #"""
@@ -1427,8 +1450,17 @@ Uses the OS random number generator. The value is stored through the normal prov
             }
         }
     }
+    flag --json-path help="Path to extract from a JSON value, such as `nested.key`" conflicts=--line {
+        arg <JSON_PATH>
+    }
     flag --length help="Length in characters of a generated value (default: 32; ignored for uuid; base64 cannot be 1 more than a multiple of 4)" requires=--generate {
         arg <LENGTH>
+    }
+    flag --line help="1-indexed line of the value to use" {
+        arg <LINE>
+    }
+    flag --max-cache-ttl help="Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it" {
+        arg <DURATION>
     }
     flag --open help="Open the secret's URL in a browser, then prompt for the new value" {
         long_help #"""
@@ -1437,6 +1469,9 @@ Open the secret's URL in a browser, then prompt for the new value
 Needs an interactive terminal and a `url` on the secret (or `--url`). The URL is printed before the browser opens, so you can open it yourself over SSH. Without a URL, fnox warns and still prompts for the value.
 """#
         conflicts VALUE --from-file --generate
+    }
+    flag --read-only help="Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`" {
+        arg <READ_ONLY>
     }
     flag --sensitive help="Whether redacted output hides this secret: `true` or `false`" {
         long_help #"""
@@ -1462,41 +1497,6 @@ Page where a new value can be created (http or https)
 Recorded with the secret, shown by `fnox list`, and opened by `--open`.
 """#
         arg <URL>
-    }
-    flag --as-file help="Write the secret to a temporary file and set the variable to its path: `true` or `false`" {
-        arg <AS_FILE>
-    }
-    flag --max-cache-ttl help="Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it" {
-        arg <DURATION>
-    }
-    flag --daemon-cache help="Whether the per-user daemon may cache this secret: `true` or `false`" {
-        arg <DAEMON_CACHE>
-    }
-    flag --cache-ttl help="Sliding daemon-cache TTL, such as `5m`; each read restarts it" {
-        arg <DURATION>
-    }
-    flag --env help="Where the secret is injected as an environment variable: `true`, `exec` or `false`" {
-        long_help #"""
-Where the secret is injected as an environment variable: `true`, `exec` or `false`
-
-`exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.
-"""#
-        arg <ENV> {
-            choices {
-                choice "true" help="Shell integration and `fnox exec`"
-                choice exec help="Only `fnox exec` subprocesses"
-                choice "false" help="Never injected; only `fnox get`"
-            }
-        }
-    }
-    flag --json-path help="Path to extract from a JSON value, such as `nested.key`" conflicts=--line {
-        arg <JSON_PATH>
-    }
-    flag --line help="1-indexed line of the value to use" {
-        arg <LINE>
-    }
-    flag --read-only help="Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`" {
-        arg <READ_ONLY>
     }
     flag "-h --help" help="Print help" action=help builtin=#true
     arg "[KEY]" help="Secret name, used as the environment variable name"

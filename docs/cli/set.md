@@ -29,11 +29,20 @@ The provider is `--provider`, else the secret's current provider, else `default_
 - **`-k --key-name <KEY_NAME>`** — Name to store the value under at a remote provider (default: KEY)
 - **`-n --dry-run`** — Show what would be written without storing anything
 - **`-p --provider <PROVIDER>`** — Provider to store the value with (default: the secret's current provider, then `default_provider`)
+- **`--as-file <AS_FILE>`** — Write the secret to a temporary file and set the variable to its path: `true` or `false`
 - **`--base64-encode`** — Base64-encode the value before storing it
 
   Use this to store binary data, such as a keystore read with `--from-file` or piped on stdin. Without it, the value must be valid UTF-8.
 
+- **`--cache-ttl <DURATION>`** — Sliding daemon-cache TTL, such as `5m`; each read restarts it
+- **`--daemon-cache <DAEMON_CACHE>`** — Whether the per-user daemon may cache this secret: `true` or `false`
 - **`--default <DEFAULT>`** — Fallback value to use when the secret cannot be resolved
+- **`--env <ENV>`** — Where the secret is injected as an environment variable: `true`, `exec` or `false`
+
+  `exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.
+
+  **Choices:** `true`, `exec`, `false`
+
 - **`--expires <DATE>`** — Day the new value stops working, such as a token's expiration date
 
   A date like 2027-03-01. `fnox check`, `fnox list` and `fnox tui` warn as it nears, 14 days ahead unless the config sets `expires_warn_days`.
@@ -58,11 +67,15 @@ The provider is `--provider`, else the secret's current provider, else `default_
 
   **Choices:** `error`, `warn`, `ignore`
 
+- **`--json-path <JSON_PATH>`** — Path to extract from a JSON value, such as `nested.key`
 - **`--length <LENGTH>`** — Length in characters of a generated value (default: 32; ignored for uuid; base64 cannot be 1 more than a multiple of 4)
+- **`--line <LINE>`** — 1-indexed line of the value to use
+- **`--max-cache-ttl <DURATION>`** — Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it
 - **`--open`** — Open the secret's URL in a browser, then prompt for the new value
 
   Needs an interactive terminal and a `url` on the secret (or `--url`). The URL is printed before the browser opens, so you can open it yourself over SSH. Without a URL, fnox warns and still prompts for the value.
 
+- **`--read-only <READ_ONLY>`** — Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`
 - **`--sensitive <SENSITIVE>`** — Whether redacted output hides this secret: `true` or `false`
 
   Recorded with the secret. With `non_sensitive_as_string` on an `aws-ps` provider, `false` also stores the next value as a `String` parameter.
@@ -76,19 +89,6 @@ The provider is `--provider`, else the secret's current provider, else `default_
 
   Recorded with the secret, shown by `fnox list`, and opened by `--open`.
 
-- **`--as-file <AS_FILE>`** — Write the secret to a temporary file and set the variable to its path: `true` or `false`
-- **`--max-cache-ttl <DURATION>`** — Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it
-- **`--daemon-cache <DAEMON_CACHE>`** — Whether the per-user daemon may cache this secret: `true` or `false`
-- **`--cache-ttl <DURATION>`** — Sliding daemon-cache TTL, such as `5m`; each read restarts it
-- **`--env <ENV>`** — Where the secret is injected as an environment variable: `true`, `exec` or `false`
-
-  `exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.
-
-  **Choices:** `true`, `exec`, `false`
-
-- **`--json-path <JSON_PATH>`** — Path to extract from a JSON value, such as `nested.key`
-- **`--line <LINE>`** — 1-indexed line of the value to use
-- **`--read-only <READ_ONLY>`** — Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`
 - **`-h --help`** — Print help
 
 ## Examples
