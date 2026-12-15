@@ -1463,6 +1463,41 @@ Recorded with the secret, shown by `fnox list`, and opened by `--open`.
 """#
         arg <URL>
     }
+    flag --as-file help="Write the secret to a temporary file and set the variable to its path: `true` or `false`" {
+        arg <AS_FILE>
+    }
+    flag --max-cache-ttl help="Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it" {
+        arg <DURATION>
+    }
+    flag --daemon-cache help="Whether the per-user daemon may cache this secret: `true` or `false`" {
+        arg <DAEMON_CACHE>
+    }
+    flag --cache-ttl help="Sliding daemon-cache TTL, such as `5m`; each read restarts it" {
+        arg <DURATION>
+    }
+    flag --env help="Where the secret is injected as an environment variable: `true`, `exec` or `false`" {
+        long_help #"""
+Where the secret is injected as an environment variable: `true`, `exec` or `false`
+
+`exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.
+"""#
+        arg <ENV> {
+            choices {
+                choice "true" help="Shell integration and `fnox exec`"
+                choice exec help="Only `fnox exec` subprocesses"
+                choice "false" help="Never injected; only `fnox get`"
+            }
+        }
+    }
+    flag --json-path help="Path to extract from a JSON value, such as `nested.key`" conflicts=--line {
+        arg <JSON_PATH>
+    }
+    flag --line help="1-indexed line of the value to use" {
+        arg <LINE>
+    }
+    flag --read-only help="Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`" {
+        arg <READ_ONLY>
+    }
     flag "-h --help" help="Print help" action=help builtin=#true
     arg "[KEY]" help="Secret name, used as the environment variable name"
     arg "[VALUE]" help="Value to store; omit to read stdin or prompt" {

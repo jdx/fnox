@@ -420,6 +420,14 @@ impl EditCommand {
             length: None,
             show: false,
             sensitive: None,
+            as_file: None,
+            max_cache_ttl: None,
+            daemon_cache: None,
+            cache_ttl: None,
+            env: None,
+            json_path: None,
+            line: None,
+            read_only: None,
         };
         // Write the new value back to the file that defines the secret, not the
         // file `fnox set` would pick for the current directory. A profile file such

@@ -76,6 +76,19 @@ The provider is `--provider`, else the secret's current provider, else `default_
 
   Recorded with the secret, shown by `fnox list`, and opened by `--open`.
 
+- **`--as-file <AS_FILE>`** — Write the secret to a temporary file and set the variable to its path: `true` or `false`
+- **`--max-cache-ttl <DURATION>`** — Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it
+- **`--daemon-cache <DAEMON_CACHE>`** — Whether the per-user daemon may cache this secret: `true` or `false`
+- **`--cache-ttl <DURATION>`** — Sliding daemon-cache TTL, such as `5m`; each read restarts it
+- **`--env <ENV>`** — Where the secret is injected as an environment variable: `true`, `exec` or `false`
+
+  `exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.
+
+  **Choices:** `true`, `exec`, `false`
+
+- **`--json-path <JSON_PATH>`** — Path to extract from a JSON value, such as `nested.key`
+- **`--line <LINE>`** — 1-indexed line of the value to use
+- **`--read-only <READ_ONLY>`** — Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`
 - **`-h --help`** — Print help
 
 ## Examples

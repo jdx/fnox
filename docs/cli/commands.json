@@ -5013,6 +5013,161 @@
             }
           },
           {
+            "name": "as-file",
+            "usage": "--as-file <AS_FILE>",
+            "help": "Write the secret to a temporary file and set the variable to its path: `true` or `false`",
+            "help_first_line": "Write the secret to a temporary file and set the variable to its path: `true` or `false`",
+            "short": [],
+            "long": ["as-file"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "AS_FILE",
+              "usage": "<AS_FILE>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "max-cache-ttl",
+            "usage": "--max-cache-ttl <DURATION>",
+            "help": "Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it",
+            "help_first_line": "Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it",
+            "short": [],
+            "long": ["max-cache-ttl"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DURATION",
+              "usage": "<DURATION>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "daemon-cache",
+            "usage": "--daemon-cache <DAEMON_CACHE>",
+            "help": "Whether the per-user daemon may cache this secret: `true` or `false`",
+            "help_first_line": "Whether the per-user daemon may cache this secret: `true` or `false`",
+            "short": [],
+            "long": ["daemon-cache"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DAEMON_CACHE",
+              "usage": "<DAEMON_CACHE>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "cache-ttl",
+            "usage": "--cache-ttl <DURATION>",
+            "help": "Sliding daemon-cache TTL, such as `5m`; each read restarts it",
+            "help_first_line": "Sliding daemon-cache TTL, such as `5m`; each read restarts it",
+            "short": [],
+            "long": ["cache-ttl"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DURATION",
+              "usage": "<DURATION>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "env",
+            "usage": "--env <ENV>",
+            "help": "Where the secret is injected as an environment variable: `true`, `exec` or `false`",
+            "help_long": "Where the secret is injected as an environment variable: `true`, `exec` or `false`\n\n`exec` limits it to `fnox exec` subprocesses and keeps it out of the interactive shell. `false` leaves it to `fnox get`.",
+            "help_first_line": "Where the secret is injected as an environment variable: `true`, `exec` or `false`",
+            "short": [],
+            "long": ["env"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "ENV",
+              "usage": "<ENV>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false,
+              "choices": {
+                "choices": ["true", "exec", "false"],
+                "details": [
+                  {
+                    "value": "true",
+                    "help": "Shell integration and `fnox exec`"
+                  },
+                  {
+                    "value": "exec",
+                    "help": "Only `fnox exec` subprocesses"
+                  },
+                  {
+                    "value": "false",
+                    "help": "Never injected; only `fnox get`"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "name": "json-path",
+            "usage": "--json-path <JSON_PATH>",
+            "help": "Path to extract from a JSON value, such as `nested.key`",
+            "help_first_line": "Path to extract from a JSON value, such as `nested.key`",
+            "short": [],
+            "long": ["json-path"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "JSON_PATH",
+              "usage": "<JSON_PATH>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            },
+            "conflicts": ["--line"]
+          },
+          {
+            "name": "line",
+            "usage": "--line <LINE>",
+            "help": "1-indexed line of the value to use",
+            "help_first_line": "1-indexed line of the value to use",
+            "short": [],
+            "long": ["line"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "LINE",
+              "usage": "<LINE>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "read-only",
+            "usage": "--read-only <READ_ONLY>",
+            "help": "Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`",
+            "help_first_line": "Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`",
+            "short": [],
+            "long": ["read-only"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "READ_ONLY",
+              "usage": "<READ_ONLY>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
             "name": "help",
             "usage": "-h --help",
             "help": "Print help",
