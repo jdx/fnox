@@ -118,7 +118,7 @@ EOF
 	assert_success
 }
 
-@test "fnox set --default on a new secret keeps the explicit default after the prompt" {
+@test "fnox set --default on a new secret stores the prompted value, as an inline value does" {
 	[[ "$(uname)" == "Linux" ]] || skip "needs util-linux script to provide a pty"
 	command -v script >/dev/null || skip "script not available"
 	cat >fnox.toml <<EOF
@@ -128,7 +128,7 @@ EOF
 
 	run bash -c "(sleep 1; printf 'typed-value\r') | script -qec \"'$FNOX_BIN' set A --default fallback\" /dev/null"
 	assert_success
-	run grep 'default = "fallback"' fnox.toml
+	run grep 'default = "typed-value"' fnox.toml
 	assert_success
 }
 

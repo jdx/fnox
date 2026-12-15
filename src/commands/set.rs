@@ -884,9 +884,7 @@ impl SetCommand {
             } else {
                 // No provider specified or available, store as default value
                 secret_config.set_value(Some(value.clone()));
-                if self.default.is_none() {
-                    secret_config.default = Some(value.clone());
-                }
+                secret_config.default = Some(value.clone());
             }
         }
 
