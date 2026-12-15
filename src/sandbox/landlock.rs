@@ -5,7 +5,8 @@
 //! kernel to restrict the command, which any process may do:
 //!
 //! - **Files**: Landlock. The command may read everything but the hidden
-//!   paths, `/tmp`, `/run` and most of `/dev`, and may write only a private
+//!   paths, `/tmp`, `/run` and most of `/dev` (or, with `sandbox_readable`,
+//!   only the paths it lists and the system ones), and may write only a private
 //!   temporary directory, `sandbox_allow_write` and a few devices. Only
 //!   standard input, output and error are passed on to it. Landlock
 //!   can only grant access, so it could not keep a writable working directory's
@@ -375,15 +376,30 @@ fn ruleset(policy: &SandboxPolicy, dir: &Path) -> Result<OwnedFd> {
     let mut hidden = denied.clone();
     hidden.extend(ALWAYS_HIDDEN.iter().map(PathBuf::from));
 
+    // With `sandbox_readable`, only those paths and /proc, which `bwrap`
+    // mounts fresh, may be read.
+    let roots: Vec<PathBuf> = match &policy.readable {
+        None => vec![PathBuf::from("/")],
+        Some(roots) => roots
+            .iter()
+            .cloned()
+            .chain([PathBuf::from("/proc")])
+            .collect(),
+    };
     // Listing directories reveals names, not contents, and without it on
     // every ancestor of a hidden path the command could not list `~`.
-    let mut rules: Vec<(PathBuf, BitFlags<AccessFs>)> =
-        vec![(PathBuf::from("/"), AccessFs::ReadDir.into())];
-    rules.extend(
-        read_roots(Path::new("/"), &hidden)
-            .into_iter()
-            .map(|path| (path, read)),
-    );
+    let mut rules: Vec<(PathBuf, BitFlags<AccessFs>)> = roots
+        .iter()
+        .filter(|root| ALWAYS_HIDDEN.iter().all(|hidden| !root.starts_with(hidden)))
+        .map(|root| (root.clone(), AccessFs::ReadDir.into()))
+        .collect();
+    for root in &roots {
+        rules.extend(
+            read_roots(root, &hidden)
+                .into_iter()
+                .map(|path| (path, read)),
+        );
+    }
     // As under `bwrap`, which mounts it back over its empty /tmp, the
     // working directory stays readable even inside /tmp or /run, and even if
     // it is one of them. /dev, with its terminals, gets no such exception, and
@@ -394,6 +410,7 @@ fn ruleset(policy: &SandboxPolicy, dir: &Path) -> Result<OwnedFd> {
         .any(|root| policy.cwd.starts_with(root))
         && !denied.iter().any(|path| policy.cwd.starts_with(path))
     {
+        rules.push((policy.cwd.clone(), AccessFs::ReadDir.into()));
         rules.extend(
             read_roots(&policy.cwd, &denied)
                 .into_iter()
@@ -1696,6 +1713,7 @@ mod tests {
                 fnox_dirs: Vec::new(),
                 fnox_files: vec![project.join("fnox.toml")],
                 environment: Vec::new(),
+                system_paths: Vec::new(),
                 config: &ProxyConfig {
                     sandbox_allow_write: vec![allow_write.to_string()],
                     sandbox_deny_read: vec!["secrets".to_string()],

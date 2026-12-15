@@ -2688,6 +2688,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "sandbox_readable": {
+          "description": "When set, the sandboxed command can read only these paths, the system\ndirectories programs need (such as `/usr`, `/etc` and `/opt`), the\nworking directory, `sandbox_allow_write`, `sandbox_allow_read` and\ntemporary files. Everything else, including the rest of the home\ndirectory, is unreadable. An empty list leaves only those defaults.\nPaths the sandbox hides stay hidden inside these.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

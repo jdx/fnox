@@ -141,6 +141,50 @@ time.sleep(60)' >listener.port &
 	assert_line "readable"
 }
 
+@test "sandbox_readable hides everything outside the listed paths" {
+	_require_sandbox
+	# Next to the test directory, so outside the working directory and the
+	# system and temporary directories that stay readable.
+	local outside listed
+	outside="$(pwd -P)-outside" listed="$(pwd -P)-listed"
+	mkdir -p "$outside" "$listed"
+	echo "outside-contents" >"$outside/secret.txt"
+	echo "listed-contents" >"$listed/notes.txt"
+	echo "readme-contents" >readme.txt
+	cat >fnox.toml <<TOML
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+API_TOKEN = { provider = "plain", value = "real-secret" }
+
+[proxy]
+sandbox_deny_read = ["decoy.txt"]
+sandbox_readable = ["$listed"]
+
+[[proxy.rules]]
+secret = "API_TOKEN"
+domain = "api.example.com"
+TOML
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		cat "$1/secret.txt" 2>/dev/null || echo outside-hidden
+		cat "$2/notes.txt"
+		cat readme.txt
+		[ -s fnox.toml ] && echo config-readable || echo config-hidden
+		[ -s decoy.txt ] && echo decoy-readable || echo decoy-hidden
+	' sh "$outside" "$listed"
+	rm -rf "$outside" "$listed"
+	assert_success
+	assert_line "outside-hidden"
+	assert_line "listed-contents"
+	assert_line "readme-contents"
+	assert_line "config-hidden"
+	assert_line "decoy-hidden"
+	refute_output --partial "outside-contents"
+}
+
 @test "proxy run --sandbox keeps the command from creating config or git hooks" {
 	_require_sandbox
 	mkdir -p .git

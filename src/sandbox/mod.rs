@@ -71,6 +71,32 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".terraform.d/credentials.tfrc.json",
 ];
 
+/// Directories that programs need to run, which stay readable when
+/// `sandbox_readable` limits what the command may read. Temporary files,
+/// `/dev` and `/proc` are provided by each backend on Linux.
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_PATHS: &[&str] = &[
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix", "/sys",
+];
+#[cfg(target_os = "macos")]
+const SYSTEM_PATHS: &[&str] = &[
+    "/System",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/Library",
+    "/Applications",
+    "/opt",
+    "/etc",
+    "/dev",
+    "/private/var/select",
+    "/private/var/db/timezone",
+    "/private/var/db/dyld",
+    "/private/var/db/xcode_select_link",
+    "/private/tmp",
+    "/private/var/folders",
+];
+
 /// Variables that point a child at a credential store outside the sandbox.
 pub const UNSET_ENV: &[&str] = &[
     "XDG_RUNTIME_DIR",
@@ -92,6 +118,24 @@ pub struct SandboxPolicy {
     /// Paths inside a writable one that the command may not write, whether
     /// or not they exist yet.
     pub read_only: Vec<PathBuf>,
+    /// With `sandbox_readable`, the only paths the command may read, apart
+    /// from what each backend provides itself (`/dev`, `/proc`, temporary
+    /// files). `None` lets it read everything that is not hidden. Hidden
+    /// paths inside these stay hidden.
+    pub readable: Option<Vec<PathBuf>>,
+    /// Readable paths that are symlinks, such as `/bin` on a merged-`/usr`
+    /// system, and their targets. `readable` holds the resolved paths; a
+    /// sandbox that only mounts those recreates these links.
+    pub links: Vec<(PathBuf, PathBuf)>,
+}
+
+impl SandboxPolicy {
+    /// Whether the command may read `path`, unless it is hidden.
+    pub fn reads(&self, path: &Path) -> bool {
+        self.readable
+            .as_ref()
+            .is_none_or(|roots| roots.iter().any(|root| path.starts_with(root)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +157,8 @@ pub struct PolicyInputs<'a> {
     pub fnox_files: Vec<PathBuf>,
     /// Sockets and directories named by the environment.
     pub environment: Vec<PathBuf>,
+    /// Directories that stay readable under `sandbox_readable`.
+    pub system_paths: Vec<PathBuf>,
     pub config: &'a ProxyConfig,
 }
 
@@ -125,6 +171,7 @@ impl SandboxPolicy {
             fnox_dirs,
             fnox_files,
             environment,
+            system_paths,
             config,
         } = inputs;
         let resolve = |entry: &String| expand(entry, &home, &cwd);
@@ -193,11 +240,55 @@ impl SandboxPolicy {
         read_only.sort();
         read_only.dedup();
 
+        let mut links = Vec::new();
+        let readable = config.sandbox_readable.as_ref().map(|entries| {
+            let mut literal: Vec<PathBuf> = system_paths;
+            literal.extend(
+                entries
+                    .iter()
+                    .map(|entry| expand_literal(entry, &home, &cwd)),
+            );
+            literal.extend(allowed.iter().cloned());
+            literal.push(cwd.clone());
+            literal.extend(writable.iter().cloned());
+            let mut roots: Vec<PathBuf> = Vec::new();
+            for path in literal {
+                let Ok(real) = std::fs::canonicalize(&path) else {
+                    continue;
+                };
+                if real != path
+                    && let Ok(target) = std::fs::read_link(&path)
+                {
+                    links.push((path, target));
+                }
+                roots.push(real);
+            }
+            // A hidden path wins over a readable one inside it.
+            roots.retain(|root| !hide.iter().any(|hidden| root.starts_with(&hidden.path)));
+            roots.sort();
+            roots.dedup();
+            let all = roots.clone();
+            roots.retain(|root| {
+                !all.iter()
+                    .any(|other| other != root && root.starts_with(other))
+            });
+            roots
+        });
+        // A link that already shows up inside a readable directory needs no
+        // copy, and one that is the same as another is made once.
+        if let Some(roots) = &readable {
+            links.retain(|(path, _)| !roots.iter().any(|root| path.starts_with(root)));
+        }
+        links.sort();
+        links.dedup_by(|b, a| a.0 == b.0);
+
         Self {
             cwd,
             hide,
             writable,
             read_only,
+            readable,
+            links,
         }
     }
 
@@ -260,6 +351,7 @@ impl SandboxPolicy {
             ],
             fnox_files,
             environment,
+            system_paths: SYSTEM_PATHS.iter().map(PathBuf::from).collect(),
             config: proxy,
         }))
     }
@@ -372,8 +464,15 @@ pub fn remove_mount_points(paths: &[PathBuf]) {
     }
 }
 
-/// Expands `~` and resolves a relative path against `cwd`.
+/// Expands `~` and resolves a relative path against `cwd`, then resolves
+/// symlinks.
 fn expand(entry: &str, home: &Path, cwd: &Path) -> PathBuf {
+    let path = expand_literal(entry, home, cwd);
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// Expands `~` and resolves a relative path against `cwd`, keeping symlinks.
+fn expand_literal(entry: &str, home: &Path, cwd: &Path) -> PathBuf {
     let path = if entry == "~" {
         home.to_path_buf()
     } else if let Some(rest) = entry.strip_prefix("~/") {
@@ -381,12 +480,11 @@ fn expand(entry: &str, home: &Path, cwd: &Path) -> PathBuf {
     } else {
         PathBuf::from(entry)
     };
-    let path = if path.is_relative() {
+    if path.is_relative() {
         cwd.join(path)
     } else {
         path
-    };
-    std::fs::canonicalize(&path).unwrap_or(path)
+    }
 }
 
 /// Whether the sandbox's own `/tmp` or `/run` already hides `path`, so that it
@@ -415,17 +513,11 @@ const BASE_FLAGS: &[&str] = &[
     "--unshare-uts",
     "--cap-drop",
     "ALL",
-    "--ro-bind",
-    "/",
-    "/",
-    "--dev",
-    "/dev",
-    "--proc",
-    "/proc",
-    "--tmpfs",
-    "/tmp",
-    "--tmpfs",
-    "/run",
+];
+
+/// Fresh `/dev`, `/proc`, `/tmp` and `/run`, mounted after the root.
+const SYSTEM_MOUNTS: &[&str] = &[
+    "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
 ];
 
 pub fn bwrap_args(
@@ -439,6 +531,33 @@ pub fn bwrap_args(
     let mut push = |parts: &[&std::ffi::OsStr]| args.extend(parts.iter().map(|p| p.to_os_string()));
     let s = |text: &'static str| std::ffi::OsStr::new(text);
 
+    if policy.readable.is_none() {
+        push(&[s("--ro-bind"), s("/"), s("/")]);
+    }
+    push(
+        &SYSTEM_MOUNTS
+            .iter()
+            .map(std::ffi::OsStr::new)
+            .collect::<Vec<_>>(),
+    );
+    match &policy.readable {
+        None => {}
+        // Without a root mount, the command starts from an empty root.
+        // Mounting over the fresh /dev, /proc, /tmp or /run, or over a path
+        // the empty /tmp hides, would expose the host's.
+        Some(roots) => {
+            for root in roots.iter().filter(|root| {
+                !root.starts_with("/dev")
+                    && !root.starts_with("/proc")
+                    && !hidden_by_tmpfs(root, policy)
+            }) {
+                push(&[s("--ro-bind"), root.as_os_str(), root.as_os_str()]);
+            }
+            for (path, target) in &policy.links {
+                push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
+            }
+        }
+    }
     for path in &policy.writable {
         push(&[s("--bind"), path.as_os_str(), path.as_os_str()]);
     }
@@ -460,7 +579,8 @@ pub fn bwrap_args(
     push(&[s("--bind"), socket.as_os_str(), bridge_socket.as_os_str()]);
     push(&[s("--ro-bind"), ca.as_os_str(), bridge_ca.as_os_str()]);
     for hidden in &policy.hide {
-        if hidden_by_tmpfs(&hidden.path, policy) {
+        // Nothing to hide where nothing is mounted.
+        if hidden_by_tmpfs(&hidden.path, policy) || !policy.reads(&hidden.path) {
             continue;
         }
         if !hidden.path.exists() {
@@ -496,8 +616,9 @@ pub fn bwrap_args(
 /// The seatbelt profile for `sandbox-exec`: everything is allowed except
 /// network access (other than to `proxy_port` on this machine), writes
 /// outside `policy.writable` and temporary directories, reads of hidden
-/// paths, and launching apps through Launch Services (`open`), which would
-/// start them outside the sandbox.
+/// paths (and, with `policy.readable`, of anything outside it), and launching
+/// apps through Launch Services (`open`), which would start them outside the
+/// sandbox.
 pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     let quote = |path: &Path| {
         let text = path.to_string_lossy();
@@ -519,6 +640,16 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
         profile.push_str(&format!("  (subpath {})\n", quote(path)));
     }
     profile.push_str(")\n");
+    if let Some(roots) = &policy.readable {
+        // Looking up a path's attributes reveals that it exists, not what it
+        // holds, and resolving any path needs it.
+        profile.push_str("(deny file-read*)\n(allow file-read-metadata)\n(allow file-read*\n");
+        profile.push_str("  (literal \"/\")\n");
+        for root in roots {
+            profile.push_str(&format!("  (subpath {})\n", quote(root)));
+        }
+        profile.push_str(")\n");
+    }
     for path in &policy.read_only {
         profile.push_str(&format!("(deny file-write* (subpath {}))\n", quote(path)));
     }
@@ -756,6 +887,8 @@ fn check_bwrap() -> Result<()> {
     let bridge_exe = Path::new(SANDBOX_DIR).join("fnox");
     let output = std::process::Command::new("bwrap")
         .args(BASE_FLAGS)
+        .args(["--ro-bind", "/", "/"])
+        .args(SYSTEM_MOUNTS)
         // Bound in as the real launch does, since the tmpfs on /tmp and /run
         // would hide a binary that lives there.
         .arg("--ro-bind")
@@ -795,6 +928,12 @@ mod tests {
         std::fs::write(cwd.join("fnox.toml"), "").unwrap();
         std::fs::write(cwd.join(".git/config"), "").unwrap();
         std::fs::write(home.join(".config/fnox/age.txt"), "").unwrap();
+        // A system directory, and one that is a link to it, as `/bin` is to
+        // `/usr/bin` on a merged-`/usr` system.
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        if !root.join("bin").exists() {
+            std::os::unix::fs::symlink("usr/bin", root.join("bin")).unwrap();
+        }
         SandboxPolicy::build(PolicyInputs {
             cwd: std::fs::canonicalize(&cwd).unwrap(),
             cwd_writable: true,
@@ -802,6 +941,10 @@ mod tests {
             fnox_dirs: vec![home.join(".config/fnox"), home.join("missing")],
             fnox_files: vec![cwd.join("fnox.toml"), home.join(".config/fnox/age.txt")],
             environment: Vec::new(),
+            system_paths: ["usr", "bin", "lib"]
+                .iter()
+                .map(|path| std::fs::canonicalize(root).unwrap().join(path))
+                .collect(),
             config,
         })
     }
@@ -848,6 +991,52 @@ mod tests {
     }
 
     #[test]
+    fn everything_is_readable_unless_readable_paths_are_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = policy_in(root.path(), &ProxyConfig::default());
+        assert_eq!(policy.readable, None);
+        assert!(policy.reads(Path::new("/anything")));
+    }
+
+    #[test]
+    fn readable_paths_limit_reads_to_them_and_the_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        std::fs::create_dir_all(home.join("cache")).unwrap();
+        let config = ProxyConfig {
+            sandbox_readable: Some(vec![
+                "~/.cargo".to_string(),
+                "~/.cargo/bin".to_string(),
+                "~/.ssh".to_string(),
+                "~/does-not-exist".to_string(),
+            ]),
+            sandbox_allow_write: vec!["~/cache".to_string()],
+            sandbox_allow_read: vec!["~/.aws".to_string()],
+            ..ProxyConfig::default()
+        };
+        let policy = policy_in(root.path(), &config);
+        // Nested and missing paths are dropped, and a hidden path stays
+        // hidden even when listed.
+        assert_eq!(
+            policy.readable.as_deref().unwrap(),
+            [
+                home.join(".aws"),
+                home.join(".cargo"),
+                home.join("cache"),
+                base.join("project"),
+                base.join("usr"),
+            ]
+        );
+        assert_eq!(policy.links, [(base.join("bin"), PathBuf::from("usr/bin"))]);
+        assert!(policy.reads(&base.join("project/src/main.rs")));
+        assert!(!policy.reads(&home.join("notes")));
+        assert!(hidden(&policy).contains(&".ssh".to_string()));
+    }
+
+    #[test]
     fn deny_read_and_allow_write_resolve_relative_to_the_project() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("project/secrets")).unwrap();
@@ -889,6 +1078,7 @@ mod tests {
             fnox_dirs: Vec::new(),
             fnox_files: fnox_files.iter().map(|file| cwd.join(file)).collect(),
             environment: Vec::new(),
+            system_paths: Vec::new(),
             config,
         })
     }
@@ -928,6 +1118,7 @@ mod tests {
             fnox_dirs: Vec::new(),
             fnox_files: vec![PathBuf::from("/nonexistent-fnox-test/fnox.toml")],
             environment: Vec::new(),
+            system_paths: Vec::new(),
             config: &ProxyConfig::default(),
         });
         assert!(policy.hide.is_empty());
@@ -1134,6 +1325,46 @@ key_file = { secret = "AGE_KEY_PATH" }
     }
 
     #[test]
+    fn bwrap_mounts_only_readable_paths_when_they_are_listed() {
+        let policy = SandboxPolicy {
+            cwd: PathBuf::from("/work"),
+            hide: vec![HiddenPath {
+                path: PathBuf::from("/home/me/.ssh"),
+                is_dir: true,
+            }],
+            writable: vec![PathBuf::from("/work")],
+            read_only: Vec::new(),
+            readable: Some(vec![
+                PathBuf::from("/proc"),
+                PathBuf::from("/tmp/elsewhere"),
+                PathBuf::from("/usr"),
+                PathBuf::from("/work"),
+            ]),
+            links: vec![(PathBuf::from("/bin"), PathBuf::from("usr/bin"))],
+        };
+        let args = argv(&policy);
+        assert!(position(&args, &["--ro-bind", "/", "/"]).is_none());
+        let bind = position(&args, &["--ro-bind", "/usr", "/usr"]).unwrap();
+        // The system mounts come first, and are never mounted over.
+        assert!(position(&args, &["--tmpfs", "/run"]).unwrap() < bind);
+        assert!(!args.contains(&"/tmp/elsewhere".to_string()));
+        assert!(position(&args, &["--ro-bind", "/proc", "/proc"]).is_none());
+        assert!(position(&args, &["--symlink", "usr/bin", "/bin"]).is_some());
+        assert!(position(&args, &["--bind", "/work", "/work"]).unwrap() > bind);
+        // ~/.ssh is outside every readable path: nothing to mask.
+        assert!(!args.contains(&"/home/me/.ssh".to_string()));
+    }
+
+    #[test]
+    fn bwrap_mounts_the_whole_root_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = policy_in(root.path(), &ProxyConfig::default());
+        let args = argv(&policy);
+        let bind = position(&args, &["--ro-bind", "/", "/"]).unwrap();
+        assert!(bind < position(&args, &["--dev", "/dev"]).unwrap());
+    }
+
+    #[test]
     fn paths_the_sandbox_tmpfs_already_hides_are_not_mounted_over() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let project = dir.path().join("project");
@@ -1153,6 +1384,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             ],
             writable: vec![project.clone()],
             read_only: Vec::new(),
+            readable: None,
+            links: Vec::new(),
         };
         let args = argv(&policy);
         assert!(position(&args, &["--tmpfs", "/run/user/1000"]).is_none());
@@ -1177,6 +1410,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             ],
             writable: vec![PathBuf::from("/work"), PathBuf::from("/odd\"dir")],
             read_only: vec![PathBuf::from("/work/.git/hooks")],
+            readable: None,
+            links: Vec::new(),
         };
         let profile = seatbelt_profile(&policy, 4242);
         assert!(profile.contains("(deny network*)"));
@@ -1191,5 +1426,31 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(
             profile.find("(allow file-write*").unwrap() < profile.find("(deny file-read*").unwrap()
         );
+        assert!(!profile.contains("(allow file-read-metadata)"));
+    }
+
+    #[test]
+    fn seatbelt_profile_limits_reads_to_readable_paths() {
+        let policy = SandboxPolicy {
+            cwd: PathBuf::from("/work"),
+            hide: vec![HiddenPath {
+                path: PathBuf::from("/work/fnox.toml"),
+                is_dir: false,
+            }],
+            writable: vec![PathBuf::from("/work")],
+            read_only: Vec::new(),
+            readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
+            links: Vec::new(),
+        };
+        let profile = seatbelt_profile(&policy, 4242);
+        let deny_all = profile.find("(deny file-read*)\n").unwrap();
+        let allow = profile.find("(allow file-read*\n").unwrap();
+        let hide = profile
+            .find("(deny file-read* file-write* (literal \"/work/fnox.toml\"))")
+            .unwrap();
+        assert!(deny_all < allow && allow < hide, "{profile}");
+        assert!(profile.contains("(allow file-read-metadata)"));
+        assert!(profile[allow..hide].contains("(subpath \"/usr\")"));
+        assert!(profile[allow..hide].contains("(subpath \"/work\")"));
     }
 }

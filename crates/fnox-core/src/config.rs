@@ -924,6 +924,15 @@ pub struct ProxyConfig {
     /// as the project's `fnox.toml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sandbox_allow_read: Vec<String>,
+
+    /// When set, the sandboxed command can read only these paths, the system
+    /// directories programs need (such as `/usr`, `/etc` and `/opt`), the
+    /// working directory, `sandbox_allow_write`, `sandbox_allow_read` and
+    /// temporary files. Everything else, including the rest of the home
+    /// directory, is unreadable. An empty list leaves only those defaults.
+    /// Paths the sandbox hides stay hidden inside these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_readable: Option<Vec<String>>,
 }
 
 impl Default for ProxyConfig {
@@ -940,6 +949,7 @@ impl Default for ProxyConfig {
             sandbox_allow_write: Vec::new(),
             sandbox_deny_read: Vec::new(),
             sandbox_allow_read: Vec::new(),
+            sandbox_readable: None,
         }
     }
 }
