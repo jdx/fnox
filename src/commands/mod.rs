@@ -230,7 +230,7 @@ pub enum Commands {
     #[usage(hide)]
     Schema(schema::SchemaCommand),
 
-    Set(set::SetCommand),
+    Set(Box<set::SetCommand>),
 
     Sponsors(sponsors::SponsorsCommand),
 

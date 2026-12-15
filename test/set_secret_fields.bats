@@ -54,3 +54,14 @@ teardown() {
 	assert_output --partial "--cache-ttl"
 	assert_fnox_failure set LOGIN --line 0 </dev/null
 }
+
+@test "fnox set --dry-run shows the per-secret fields without writing them" {
+	echo "root = true" >"${FNOX_CONFIG_FILE:-fnox.toml}"
+
+	assert_fnox_success set API_TOKEN --env exec --line 2 --cache-ttl 5m --dry-run </dev/null
+	assert_output --partial "env: \"exec\""
+	assert_output --partial "line: 2"
+	assert_output --partial "cache_ttl: 5m"
+	run grep API_TOKEN "${FNOX_CONFIG_FILE:-fnox.toml}"
+	assert_failure
+}

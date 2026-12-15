@@ -281,6 +281,10 @@ pub struct SetCommand {
     #[usage(short = 'p', long)]
     pub provider: Option<String>,
 
+    /// Write the secret to a temporary file and set the variable to its path: `true` or `false`
+    #[usage(long)]
+    pub as_file: Option<bool>,
+
     /// Base64-encode the value before storing it
     ///
     /// Use this to store binary data, such as a keystore read with `--from-file`
@@ -288,9 +292,24 @@ pub struct SetCommand {
     #[usage(long)]
     pub base64_encode: bool,
 
+    /// Sliding daemon-cache TTL, such as `5m`; each read restarts it
+    #[usage(long, value_name = "DURATION")]
+    pub cache_ttl: Option<String>,
+
+    /// Whether the per-user daemon may cache this secret: `true` or `false`
+    #[usage(long)]
+    pub daemon_cache: Option<bool>,
+
     /// Fallback value to use when the secret cannot be resolved
     #[usage(long)]
     pub default: Option<String>,
+
+    /// Where the secret is injected as an environment variable: `true`, `exec` or `false`
+    ///
+    /// `exec` limits it to `fnox exec` subprocesses and keeps it out of the
+    /// interactive shell. `false` leaves it to `fnox get`.
+    #[usage(long, value_enum)]
+    pub env: Option<EnvFlag>,
 
     /// Day the new value stops working, such as a token's expiration date
     ///
@@ -335,9 +354,21 @@ pub struct SetCommand {
     #[usage(long, value_enum)]
     pub if_missing: Option<IfMissing>,
 
+    /// Path to extract from a JSON value, such as `nested.key`
+    #[usage(long, conflicts = "line")]
+    pub json_path: Option<String>,
+
     /// Length in characters of a generated value (default: 32; ignored for uuid; base64 cannot be 1 more than a multiple of 4)
     #[usage(long, requires = "generate")]
     pub length: Option<usize>,
+
+    /// 1-indexed line of the value to use
+    #[usage(long)]
+    pub line: Option<usize>,
+
+    /// Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it
+    #[usage(long, value_name = "DURATION")]
+    pub max_cache_ttl: Option<String>,
 
     /// Open the secret's URL in a browser, then prompt for the new value
     ///
@@ -351,6 +382,10 @@ pub struct SetCommand {
         conflicts = "generate"
     )]
     pub open: bool,
+
+    /// Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`
+    #[usage(long)]
+    pub read_only: Option<bool>,
 
     /// Whether redacted output hides this secret: `true` or `false`
     ///
@@ -376,41 +411,6 @@ pub struct SetCommand {
     /// Recorded with the secret, shown by `fnox list`, and opened by `--open`.
     #[usage(long)]
     pub url: Option<String>,
-
-    /// Write the secret to a temporary file and set the variable to its path: `true` or `false`
-    #[usage(long)]
-    pub as_file: Option<bool>,
-
-    /// Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it
-    #[usage(long, value_name = "DURATION")]
-    pub max_cache_ttl: Option<String>,
-
-    /// Whether the per-user daemon may cache this secret: `true` or `false`
-    #[usage(long)]
-    pub daemon_cache: Option<bool>,
-
-    /// Sliding daemon-cache TTL, such as `5m`; each read restarts it
-    #[usage(long, value_name = "DURATION")]
-    pub cache_ttl: Option<String>,
-
-    /// Where the secret is injected as an environment variable: `true`, `exec` or `false`
-    ///
-    /// `exec` limits it to `fnox exec` subprocesses and keeps it out of the
-    /// interactive shell. `false` leaves it to `fnox get`.
-    #[usage(long, value_enum)]
-    pub env: Option<EnvFlag>,
-
-    /// Path to extract from a JSON value, such as `nested.key`
-    #[usage(long, conflicts = "line")]
-    pub json_path: Option<String>,
-
-    /// 1-indexed line of the value to use
-    #[usage(long)]
-    pub line: Option<usize>,
-
-    /// Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`
-    #[usage(long)]
-    pub read_only: Option<bool>,
 }
 
 impl SetCommand {
@@ -1164,6 +1164,37 @@ impl SetCommand {
                     "  if_missing: {}",
                     console::style(format!("{:?}", if_missing).to_lowercase()).dim()
                 );
+            }
+            if self.env.is_some()
+                && let Some(env) = secret_config.env
+            {
+                println!(
+                    "  env: {}",
+                    console::style(env.to_toml_value().to_string().trim()).dim()
+                );
+            }
+            if self.as_file.is_some() {
+                println!("  as_file: {}", console::style(secret_config.as_file).dim());
+            }
+            if self.read_only.is_some()
+                && let Some(read_only) = secret_config.read_only
+            {
+                println!("  read_only: {}", console::style(read_only).dim());
+            }
+            if let Some(ref json_path) = secret_config.json_path {
+                println!("  json_path: {}", console::style(json_path).dim());
+            }
+            if let Some(line) = secret_config.line {
+                println!("  line: {}", console::style(line).dim());
+            }
+            if let Some(daemon_cache) = secret_config.daemon_cache {
+                println!("  daemon_cache: {}", console::style(daemon_cache).dim());
+            }
+            if let Some(ref ttl) = secret_config.cache_ttl {
+                println!("  cache_ttl: {}", console::style(ttl).dim());
+            }
+            if let Some(ref ttl) = secret_config.max_cache_ttl {
+                println!("  max_cache_ttl: {}", console::style(ttl).dim());
             }
         } else {
             let check = console::style("✓").green();
