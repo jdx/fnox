@@ -236,7 +236,7 @@ Inside the sandbox the command:
 - **Cannot read fnox's files or common credential directories.** Hidden: your fnox config directory, state and data directories, every `fnox.toml` (and `fnox.local.toml`, profile files, and imports) that applies to the working directory, age key files, and `~/.ssh`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.gnupg`, `~/.password-store`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/op`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`, and a few similar paths. Config files that apply but don't exist yet, such as `fnox.local.toml`, can't be created by the command either, because fnox or git would read them later outside the sandbox. On Linux that makes bwrap leave an empty placeholder file, which fnox removes when the command exits.
 - **Can write only the working directory and temporary files.** Everything else is read-only. `.git/hooks` and `.git/config` in the working directory are read-only as well, so the command can't plant code that git runs outside the sandbox. They are protected even if they don't exist yet; a repository that the command creates itself with `git init` is not.
 - **Hides the files of inherited profiles and each provider's `key_file`,** such as an age identity, along with the other config files above. A `key_file` that isn't a literal path, such as a secret reference, is an error because the sandbox can't tell which file to hide. `sandbox_allow_read` leaves a path readable but still read-only.
-- **Can read everything else.** The rest of the filesystem, including your home directory, is readable. The hidden list is not exhaustive: a credential in a location it doesn't name is readable unless you add it.
+- **Can read everything else.** The rest of the filesystem, including your home directory, is readable. The hidden list is not exhaustive: a credential in a location it doesn't name is readable unless you add it, or you can [read only listed paths](#reading-only-listed-paths) instead.
 
 Adjust the defaults under `[proxy]`. Relative paths are resolved from the working directory and `~` is your home directory:
 
@@ -249,6 +249,31 @@ sandbox_allow_read = ["fnox.toml"]
 ```
 
 `sandbox_allow_read` takes a path the sandbox hides by default, or a directory containing one.
+
+### Reading only listed paths
+
+Hiding credentials one path at a time can't cover the ones it doesn't know about. Set `sandbox_readable` to turn the default around, so the command can read only what is listed:
+
+```toml
+[proxy]
+sandbox = true
+sandbox_readable = ["~/.local/share/mise", "~/.cargo", "~/.gitconfig"]
+```
+
+With `sandbox_readable` set, the command can read:
+
+- the paths it lists,
+- the working directory, `sandbox_allow_write` and `sandbox_allow_read` paths, and temporary files,
+- system directories that programs need to run: `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, and `/sys` on Linux, and `/System`, `/usr`, `/bin`, `/sbin`, `/Library`, `/Applications`, `/opt`, `/etc`, `/dev`, `/private/tmp`, your own temporary directory (`$TMPDIR`), and a few files under `/private/var` on macOS. The rest of `/private/var/folders`, which holds your caches, is unreadable.
+
+Everything else, including the rest of your home directory and other mounted drives, is unreadable. On Linux, `/tmp` and `/run` stay hidden as usual, so fnox refuses a listed path inside them unless it is in the working directory or `sandbox_allow_write`. `sandbox_readable = []` leaves only the defaults above. The paths the sandbox hides are still hidden inside listed ones: listing `~` doesn't expose `~/.ssh` or the fnox config. Use `sandbox_allow_read` to unhide one of those.
+
+Tools installed in your home directory, such as by mise, rustup, or a language's package manager, need their directories listed, or the command can't run them. Listed paths are resolved through symlinks: if a listed path leads into an unlisted directory, list that directory too. Symlinks on the way to a listed path, such as `/home` linking to `/var/home`, keep working. Listing `/` is the same as leaving `sandbox_readable` unset.
+
+How unlisted paths look differs by sandbox:
+
+- **`bwrap`** builds a filesystem out of the readable paths alone, so everything else doesn't exist. A path that only reaches a listed one through an unlisted directory, such as `unlisted/../listed`, doesn't resolve either.
+- **`landlock`** and **macOS** leave unlisted paths in place but deny reading or listing them. The command can still find out whether a path exists.
 
 ### Requirements
 

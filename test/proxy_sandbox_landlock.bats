@@ -286,3 +286,52 @@ except PermissionError:
 	assert_success
 	assert_line "fd-closed"
 }
+
+@test "landlock sandbox with sandbox_readable hides everything outside the listed paths" {
+	local outside listed
+	outside="$(pwd -P)-outside" listed="$(pwd -P)-listed"
+	mkdir -p "$outside" "$listed"
+	echo "outside-contents" >"$outside/secret.txt"
+	echo "listed-contents" >"$listed/notes.txt"
+	cat >fnox.toml <<TOML
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+API_TOKEN = { provider = "plain", value = "real-secret" }
+
+[proxy]
+sandbox_deny_read = ["decoy.txt"]
+sandbox_allow_write = ["out"]
+sandbox_readable = ["$listed"]
+
+[[proxy.rules]]
+secret = "API_TOKEN"
+domain = "api.example.com"
+TOML
+	run "$FNOX_BIN" proxy run --sandbox-backend landlock -- sh -c '
+		cat "$1/secret.txt" 2>/dev/null || echo outside-hidden
+		ls "$1" >/dev/null 2>&1 && echo outside-listable || echo outside-unlistable
+		cat "$2/notes.txt"
+		cat readme.txt
+		ls >/dev/null && echo cwd-listable
+		[ -s fnox.toml ] 2>/dev/null && cat fnox.toml >/dev/null 2>&1 && echo config-readable || echo config-hidden
+		cat decoy.txt 2>/dev/null || echo decoy-hidden
+		echo written >out/file && cat out/file
+		# fnox, outside the sandbox: Landlock keeps its environment private.
+		cat /proc/$PPID/environ >/dev/null 2>&1 && echo environ-readable || echo environ-denied
+	' sh "$outside" "$listed"
+	rm -rf "$outside" "$listed"
+	assert_success
+	assert_line "outside-hidden"
+	assert_line "outside-unlistable"
+	assert_line "listed-contents"
+	assert_line "readme-contents"
+	assert_line "cwd-listable"
+	assert_line "config-hidden"
+	assert_line "decoy-hidden"
+	assert_line "written"
+	assert_line "environ-denied"
+}
