@@ -465,6 +465,11 @@ impl SetCommand {
         if self.line == Some(0) {
             return Err(FnoxError::Config("--line starts at 1".into()));
         }
+        if self.line.is_some_and(|line| i64::try_from(line).is_err()) {
+            return Err(FnoxError::Config(
+                "--line is too large to store in the config".into(),
+            ));
+        }
         if self.json_path.as_deref().is_some_and(str::is_empty) {
             return Err(FnoxError::Config("--json-path must not be empty".into()));
         }
