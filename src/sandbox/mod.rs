@@ -1560,22 +1560,10 @@ key_file = { secret = "AGE_KEY_PATH" }
     fn bwrap_mounts_only_readable_paths_when_they_are_listed() {
         let policy = SandboxPolicy {
             cwd: PathBuf::from("/work"),
-            hide: vec![
-                HiddenPath {
-                    path: PathBuf::from("/home/me/.ssh"),
-                    is_dir: true,
-                },
-                // In the fresh /dev and /proc, which are there whatever is
-                // readable.
-                HiddenPath {
-                    path: PathBuf::from("/dev/zero"),
-                    is_dir: false,
-                },
-                HiddenPath {
-                    path: PathBuf::from("/proc/cpuinfo"),
-                    is_dir: false,
-                },
-            ],
+            hide: vec![HiddenPath {
+                path: PathBuf::from("/home/me/.ssh"),
+                is_dir: true,
+            }],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
             readable: Some(vec![
@@ -1596,17 +1584,43 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(position(&args, &["--tmpfs", "/run"]).unwrap() < bind);
         assert!(!args.contains(&"/tmp/elsewhere".to_string()));
         assert!(position(&args, &["--symlink", "self/fd", "/dev/fd"]).is_none());
+        assert!(position(&args, &["--ro-bind", "/proc", "/proc"]).is_none());
+        assert!(position(&args, &["--symlink", "usr/bin", "/bin"]).is_some());
+        assert!(position(&args, &["--bind", "/work", "/work"]).unwrap() > bind);
+        // ~/.ssh is outside every readable path: nothing to mask.
+        assert!(!args.contains(&"/home/me/.ssh".to_string()));
+    }
+
+    #[test]
+    fn bwrap_masks_hidden_paths_in_its_own_dev_and_proc() {
+        // Nothing in /dev or /proc is readable, but bwrap mounts both fresh
+        // whatever is, so the masks are still needed.
+        let policy = SandboxPolicy {
+            cwd: PathBuf::from("/work"),
+            hide: vec![
+                HiddenPath {
+                    path: PathBuf::from("/dev/zero"),
+                    is_dir: false,
+                },
+                HiddenPath {
+                    path: PathBuf::from("/proc/cpuinfo"),
+                    is_dir: false,
+                },
+            ],
+            writable: vec![PathBuf::from("/work")],
+            read_only: Vec::new(),
+            readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
+            links: Vec::new(),
+        };
+        assert!(!policy.exposes(Path::new("/dev/zero")));
+        assert!(!policy.exposes(Path::new("/proc/cpuinfo")));
+        let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).is_some());
         // Where /proc/cpuinfo is missing, as on macOS, the mask goes on the
         // first missing ancestor instead.
         let cpuinfo = mask_target(Path::new("/proc/cpuinfo"));
         let cpuinfo = cpuinfo.to_string_lossy();
         assert!(position(&args, &["--ro-bind", "/dev/null", &cpuinfo]).is_some());
-        assert!(position(&args, &["--ro-bind", "/proc", "/proc"]).is_none());
-        assert!(position(&args, &["--symlink", "usr/bin", "/bin"]).is_some());
-        assert!(position(&args, &["--bind", "/work", "/work"]).unwrap() > bind);
-        // ~/.ssh is outside every readable path: nothing to mask.
-        assert!(!args.contains(&"/home/me/.ssh".to_string()));
     }
 
     #[test]
