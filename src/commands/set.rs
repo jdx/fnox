@@ -578,9 +578,17 @@ impl SetCommand {
             } else {
                 Some(value)
             }
-        } else if has_metadata && !self.open && self.key_name.is_none() {
-            // Only metadata is being set, no secret value needed (`--open` always
-            // asks for a value, even alongside `--url` or `--description`)
+        } else if has_metadata
+            && !self.open
+            && self.key_name.is_none()
+            && (config
+                .get_secret(&write_profile_stack, self.key())?
+                .is_some()
+                || Config::target_has_secret(self.key(), &write_profile, target_path)?)
+        {
+            // Only metadata is being set on a secret that already exists, so no
+            // value is needed (`--open` always asks for a value, even alongside
+            // `--url` or `--description`). A new secret still gets the prompt.
             None
         } else {
             // Interactive terminal - prompt for value

@@ -91,3 +91,29 @@ EOF2
 	run "$FNOX_BIN" get A
 	assert_output "info"
 }
+
+@test "fnox set -d on a new secret prompts for its value on a terminal" {
+	[[ "$(uname)" == "Linux" ]] || skip "needs util-linux script to provide a pty"
+	command -v script >/dev/null || skip "script not available"
+	cat >fnox.toml <<EOF
+root = true
+[providers.plain]
+type = "plain"
+[secrets]
+EOF
+
+	run bash -c "(sleep 1; printf 'typed-value\r') | script -qec \"'$FNOX_BIN' set A -p plain -d desc\" /dev/null"
+	assert_success
+
+	run "$FNOX_BIN" get A
+	assert_success
+	assert_output "typed-value"
+
+	# An existing secret keeps its value when only its description changes
+	run bash -c "script -qec \"'$FNOX_BIN' set A -d changed\" /dev/null </dev/null"
+	assert_success
+	run "$FNOX_BIN" get A
+	assert_output "typed-value"
+	run grep 'description = "changed"' fnox.toml
+	assert_success
+}
