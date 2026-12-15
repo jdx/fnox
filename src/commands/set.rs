@@ -8,6 +8,27 @@ use std::io::IsTerminal;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+/// Value of `--env`: where the secret is injected as an environment variable
+#[derive(Clone, Copy, Debug, PartialEq, Eq, usage_rs::ValueEnum)]
+pub enum EnvFlag {
+    /// Shell integration and `fnox exec`
+    True,
+    /// Only `fnox exec` subprocesses
+    Exec,
+    /// Never injected; only `fnox get`
+    False,
+}
+
+impl From<EnvFlag> for config::EnvMode {
+    fn from(flag: EnvFlag) -> Self {
+        match flag {
+            EnvFlag::True => Self::Shell,
+            EnvFlag::Exec => Self::Exec,
+            EnvFlag::False => Self::Never,
+        }
+    }
+}
+
 /// Resolve a remote key without carrying a reference across providers.
 fn resolve_remote_key_name<'a>(
     key: &'a str,
@@ -260,6 +281,10 @@ pub struct SetCommand {
     #[usage(short = 'p', long)]
     pub provider: Option<String>,
 
+    /// Write the secret to a temporary file and set the variable to its path: `true` or `false`
+    #[usage(long)]
+    pub as_file: Option<bool>,
+
     /// Base64-encode the value before storing it
     ///
     /// Use this to store binary data, such as a keystore read with `--from-file`
@@ -267,9 +292,24 @@ pub struct SetCommand {
     #[usage(long)]
     pub base64_encode: bool,
 
+    /// Sliding daemon-cache TTL, such as `5m`; each read restarts it
+    #[usage(long, value_name = "DURATION")]
+    pub cache_ttl: Option<String>,
+
+    /// Whether the per-user daemon may cache this secret: `true` or `false`
+    #[usage(long)]
+    pub daemon_cache: Option<bool>,
+
     /// Fallback value to use when the secret cannot be resolved
     #[usage(long)]
     pub default: Option<String>,
+
+    /// Where the secret is injected as an environment variable: `true`, `exec` or `false`
+    ///
+    /// `exec` limits it to `fnox exec` subprocesses and keeps it out of the
+    /// interactive shell. `false` leaves it to `fnox get`.
+    #[usage(long, value_enum)]
+    pub env: Option<EnvFlag>,
 
     /// Day the new value stops working, such as a token's expiration date
     ///
@@ -314,9 +354,21 @@ pub struct SetCommand {
     #[usage(long, value_enum)]
     pub if_missing: Option<IfMissing>,
 
+    /// Path to extract from a JSON value, such as `nested.key`
+    #[usage(long, conflicts = "line")]
+    pub json_path: Option<String>,
+
     /// Length in characters of a generated value (default: 32; ignored for uuid; base64 cannot be 1 more than a multiple of 4)
     #[usage(long, requires = "generate")]
     pub length: Option<usize>,
+
+    /// 1-indexed line of the value to use
+    #[usage(long)]
+    pub line: Option<usize>,
+
+    /// Daemon-cache entry limit counted from storage, such as `1h`; reads never extend it
+    #[usage(long, value_name = "DURATION")]
+    pub max_cache_ttl: Option<String>,
 
     /// Open the secret's URL in a browser, then prompt for the new value
     ///
@@ -330,6 +382,10 @@ pub struct SetCommand {
         conflicts = "generate"
     )]
     pub open: bool,
+
+    /// Mark the secret as managed outside fnox, so `set` and `edit` refuse to write it: `true` or `false`
+    #[usage(long)]
+    pub read_only: Option<bool>,
 
     /// Whether redacted output hides this secret: `true` or `false`
     ///
@@ -384,6 +440,14 @@ impl SetCommand {
             show: false,
             sensitive: None,
             source: None,
+            as_file: None,
+            max_cache_ttl: None,
+            daemon_cache: None,
+            cache_ttl: None,
+            env: None,
+            json_path: None,
+            line: None,
+            read_only: None,
         }
     }
 
@@ -394,6 +458,31 @@ impl SetCommand {
             .map(str::parse)
             .transpose()
             .map_err(FnoxError::Config)
+    }
+
+    /// Check the per-secret field flags before anything is written
+    fn validate_fields(&self) -> Result<()> {
+        if self.line == Some(0) {
+            return Err(FnoxError::Config("--line starts at 1".into()));
+        }
+        if self.line.is_some_and(|line| i64::try_from(line).is_err()) {
+            return Err(FnoxError::Config(
+                "--line is too large to store in the config".into(),
+            ));
+        }
+        if self.json_path.as_deref().is_some_and(str::is_empty) {
+            return Err(FnoxError::Config("--json-path must not be empty".into()));
+        }
+        for (flag, ttl) in [
+            ("--cache-ttl", &self.cache_ttl),
+            ("--max-cache-ttl", &self.max_cache_ttl),
+        ] {
+            if let Some(ttl) = ttl {
+                crate::daemon::parse_duration(ttl)
+                    .map_err(|e| FnoxError::Config(format!("{flag}: {e}")))?;
+            }
+        }
+        Ok(())
     }
 
     /// The secret name; `run_at` checks that it is set before anything reads it
@@ -413,6 +502,14 @@ impl SetCommand {
             ("--expires", self.expires.is_some()),
             ("--sensitive", self.sensitive.is_some()),
             ("--open", self.open),
+            ("--as-file", self.as_file.is_some()),
+            ("--cache-ttl", self.cache_ttl.is_some()),
+            ("--max-cache-ttl", self.max_cache_ttl.is_some()),
+            ("--daemon-cache", self.daemon_cache.is_some()),
+            ("--env", self.env.is_some()),
+            ("--json-path", self.json_path.is_some()),
+            ("--line", self.line.is_some()),
+            ("--read-only", self.read_only.is_some()),
         ];
         if let Some((flag, _)) = unsupported.iter().find(|(_, set)| *set) {
             return Err(FnoxError::Config(format!(
@@ -505,7 +602,16 @@ impl SetCommand {
             || self.expires.is_some()
             || self.if_missing.is_some()
             || self.sensitive.is_some()
-            || self.default.is_some();
+            || self.default.is_some()
+            || self.as_file.is_some()
+            || self.cache_ttl.is_some()
+            || self.max_cache_ttl.is_some()
+            || self.daemon_cache.is_some()
+            || self.env.is_some()
+            || self.json_path.is_some()
+            || self.line.is_some()
+            || self.read_only.is_some();
+        self.validate_fields()?;
         if let Some(url) = &self.url {
             config::validate_secret_url(url).map_err(FnoxError::Config)?;
         }
@@ -853,6 +959,34 @@ impl SetCommand {
             secret_config.default = Some(default.clone());
         }
 
+        if let Some(env) = self.env {
+            secret_config.env = Some(env.into());
+        }
+        if let Some(as_file) = self.as_file {
+            secret_config.as_file = as_file;
+        }
+        if let Some(read_only) = self.read_only {
+            secret_config.read_only = Some(read_only);
+        }
+        if let Some(ref json_path) = self.json_path {
+            secret_config.json_path = Some(json_path.clone());
+            // `line` and `json_path` exclude each other, so the newer one wins
+            secret_config.line = None;
+        }
+        if let Some(line) = self.line {
+            secret_config.line = Some(line);
+            secret_config.json_path = None;
+        }
+        if let Some(daemon_cache) = self.daemon_cache {
+            secret_config.daemon_cache = Some(daemon_cache);
+        }
+        if let Some(ref ttl) = self.cache_ttl {
+            secret_config.cache_ttl = Some(ttl.trim().to_string());
+        }
+        if let Some(ref ttl) = self.max_cache_ttl {
+            secret_config.max_cache_ttl = Some(ttl.trim().to_string());
+        }
+
         // Set the provider if explicitly specified
         if let Some(ref provider) = self.provider {
             secret_config.set_provider(Some(provider.clone()));
@@ -1046,6 +1180,37 @@ impl SetCommand {
                     "  if_missing: {}",
                     console::style(format!("{:?}", if_missing).to_lowercase()).dim()
                 );
+            }
+            if self.env.is_some()
+                && let Some(env) = secret_config.env
+            {
+                println!(
+                    "  env: {}",
+                    console::style(env.to_toml_value().to_string().trim()).dim()
+                );
+            }
+            if self.as_file.is_some() {
+                println!("  as_file: {}", console::style(secret_config.as_file).dim());
+            }
+            if self.read_only.is_some()
+                && let Some(read_only) = secret_config.read_only
+            {
+                println!("  read_only: {}", console::style(read_only).dim());
+            }
+            if let Some(ref json_path) = secret_config.json_path {
+                println!("  json_path: {}", console::style(json_path).dim());
+            }
+            if let Some(line) = secret_config.line {
+                println!("  line: {}", console::style(line).dim());
+            }
+            if let Some(daemon_cache) = secret_config.daemon_cache {
+                println!("  daemon_cache: {}", console::style(daemon_cache).dim());
+            }
+            if let Some(ref ttl) = secret_config.cache_ttl {
+                println!("  cache_ttl: {}", console::style(ttl).dim());
+            }
+            if let Some(ref ttl) = secret_config.max_cache_ttl {
+                println!("  max_cache_ttl: {}", console::style(ttl).dim());
             }
         } else {
             let check = console::style("✓").green();
