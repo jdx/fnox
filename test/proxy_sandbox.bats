@@ -174,6 +174,7 @@ TOML
 		cat readme.txt
 		[ -s fnox.toml ] && echo config-readable || echo config-hidden
 		[ -s decoy.txt ] && echo decoy-readable || echo decoy-hidden
+		cat fnox.toml decoy.txt 2>/dev/null | grep -q . && echo contents-readable || echo contents-hidden
 	' sh "$outside" "$listed"
 	rm -rf "$outside" "$listed"
 	assert_success
@@ -182,6 +183,7 @@ TOML
 	assert_line "readme-contents"
 	assert_line "config-hidden"
 	assert_line "decoy-hidden"
+	assert_line "contents-hidden"
 	refute_output --partial "outside-contents"
 }
 

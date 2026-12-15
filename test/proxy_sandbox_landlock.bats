@@ -320,6 +320,8 @@ TOML
 		[ -s fnox.toml ] 2>/dev/null && cat fnox.toml >/dev/null 2>&1 && echo config-readable || echo config-hidden
 		cat decoy.txt 2>/dev/null || echo decoy-hidden
 		echo written >out/file && cat out/file
+		# fnox, outside the sandbox: Landlock keeps its environment private.
+		cat /proc/$PPID/environ >/dev/null 2>&1 && echo environ-readable || echo environ-denied
 	' sh "$outside" "$listed"
 	rm -rf "$outside" "$listed"
 	assert_success
@@ -331,4 +333,5 @@ TOML
 	assert_line "config-hidden"
 	assert_line "decoy-hidden"
 	assert_line "written"
+	assert_line "environ-denied"
 }

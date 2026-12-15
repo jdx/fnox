@@ -136,6 +136,18 @@ impl SandboxPolicy {
             .as_ref()
             .is_none_or(|roots| roots.iter().any(|root| path.starts_with(root)))
     }
+
+    /// Whether `path`, or something inside it, is visible to the command
+    /// unless hidden: it is or lies inside a readable or writable path, or
+    /// holds a writable one. A writable path is mounted even when it lies
+    /// in a hidden one, which then has to be masked over it.
+    fn exposes(&self, path: &Path) -> bool {
+        self.reads(path)
+            || self
+                .writable
+                .iter()
+                .any(|bound| path.starts_with(bound) || bound.starts_with(path))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,11 +268,7 @@ impl SandboxPolicy {
                 let Ok(real) = std::fs::canonicalize(&path) else {
                     continue;
                 };
-                if real != path
-                    && let Ok(target) = std::fs::read_link(&path)
-                {
-                    links.push((path, target));
-                }
+                links.extend(symlinks_along(&path));
                 roots.push(real);
             }
             // A hidden path wins over a readable one inside it.
@@ -274,6 +282,12 @@ impl SandboxPolicy {
             });
             roots
         });
+        // Listing `/` leaves everything readable, as without the setting. As
+        // a mount, it would also cover the sandbox's own /dev, /tmp and /run.
+        let readable = readable.filter(|roots| !roots.iter().any(|root| root == Path::new("/")));
+        if readable.is_none() {
+            links.clear();
+        }
         // A link that already shows up inside a readable directory needs no
         // copy, and one that is the same as another is made once.
         if let Some(roots) = &readable {
@@ -415,6 +429,42 @@ fn imported_files(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Resolves symlinks in the part of `path` that exists.
+/// The symlinks met while resolving `path`, each where it really lives and
+/// with its target, such as `/bin` -> `usr/bin`, or `/home` -> `var/home`
+/// on a system whose home directories live in `/var/home`. A sandbox that
+/// mounts only resolved paths recreates them, so the unresolved names, such as
+/// `$HOME` or a `PATH` entry, still lead there.
+fn symlinks_along(path: &Path) -> Vec<(PathBuf, PathBuf)> {
+    use std::path::Component;
+    let mut links = Vec::new();
+    let mut current = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+            Component::ParentDir => {
+                current.pop();
+            }
+            Component::Normal(name) => {
+                let next = current.join(name);
+                let is_link = std::fs::symlink_metadata(&next)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                if !is_link {
+                    current = next;
+                    continue;
+                }
+                let (Ok(target), Ok(real)) =
+                    (std::fs::read_link(&next), std::fs::canonicalize(&next))
+                else {
+                    break;
+                };
+                links.push((next, target));
+                current = real;
+            }
+        }
+    }
+    links
+}
+
 fn canonicalize_lossy(path: &Path) -> PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
@@ -580,7 +630,7 @@ pub fn bwrap_args(
     push(&[s("--ro-bind"), ca.as_os_str(), bridge_ca.as_os_str()]);
     for hidden in &policy.hide {
         // Nothing to hide where nothing is mounted.
-        if hidden_by_tmpfs(&hidden.path, policy) || !policy.reads(&hidden.path) {
+        if hidden_by_tmpfs(&hidden.path, policy) || !policy.exposes(&hidden.path) {
             continue;
         }
         if !hidden.path.exists() {
@@ -659,6 +709,14 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
             "(deny file-read* file-write* ({kind} {}))\n",
             quote(&hidden.path)
         ));
+        // The readable paths allow `file-read-metadata` by name, which a
+        // `file-read*` deny does not override.
+        if policy.readable.is_some() {
+            profile.push_str(&format!(
+                "(deny file-read-metadata ({kind} {}))\n",
+                quote(&hidden.path)
+            ));
+        }
     }
     profile
 }
@@ -1037,6 +1095,36 @@ mod tests {
     }
 
     #[test]
+    fn listing_the_root_leaves_everything_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let config = ProxyConfig {
+            sandbox_readable: Some(vec!["/".to_string()]),
+            ..ProxyConfig::default()
+        };
+        let policy = policy_in(root.path(), &config);
+        assert_eq!(policy.readable, None);
+        assert!(policy.links.is_empty());
+    }
+
+    #[test]
+    fn symlinks_along_a_path_are_found_where_they_live() {
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        // `home` -> `var/home`, and inside it `tools` -> `opt`.
+        std::fs::create_dir_all(base.join("var/home/opt/bin")).unwrap();
+        std::os::unix::fs::symlink("var/home", base.join("home")).unwrap();
+        std::os::unix::fs::symlink("opt", base.join("var/home/tools")).unwrap();
+        assert_eq!(
+            symlinks_along(&base.join("home/tools/bin")),
+            [
+                (base.join("home"), PathBuf::from("var/home")),
+                (base.join("var/home/tools"), PathBuf::from("opt")),
+            ]
+        );
+        assert_eq!(symlinks_along(&base.join("var/home/opt")), []);
+    }
+
+    #[test]
     fn deny_read_and_allow_write_resolve_relative_to_the_project() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("project/secrets")).unwrap();
@@ -1356,6 +1444,29 @@ key_file = { secret = "AGE_KEY_PATH" }
     }
 
     #[test]
+    fn bwrap_masks_a_hidden_working_directory_it_mounts_as_writable() {
+        let root = tempfile::tempdir().unwrap();
+        let work = std::fs::canonicalize(root.path()).unwrap();
+        let policy = SandboxPolicy {
+            cwd: work.clone(),
+            hide: vec![HiddenPath {
+                path: work.clone(),
+                is_dir: true,
+            }],
+            writable: vec![work.clone()],
+            read_only: Vec::new(),
+            // The policy drops readable paths inside hidden ones.
+            readable: Some(vec![PathBuf::from("/usr")]),
+            links: Vec::new(),
+        };
+        let args = argv(&policy);
+        let work = work.to_string_lossy().to_string();
+        let bind = position(&args, &["--bind", &work, &work]).unwrap();
+        let mask = position(&args, &["--tmpfs", &work]).unwrap();
+        assert!(mask > bind);
+    }
+
+    #[test]
     fn bwrap_mounts_the_whole_root_by_default() {
         let root = tempfile::tempdir().unwrap();
         let policy = policy_in(root.path(), &ProxyConfig::default());
@@ -1451,6 +1562,9 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(deny_all < allow && allow < hide, "{profile}");
         assert!(profile.contains("(allow file-read-metadata)"));
         assert!(profile[allow..hide].contains("(subpath \"/usr\")"));
+        assert!(
+            profile[hide..].contains("(deny file-read-metadata (literal \"/work/fnox.toml\"))")
+        );
         assert!(profile[allow..hide].contains("(subpath \"/work\")"));
     }
 }
