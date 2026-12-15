@@ -1565,9 +1565,14 @@ key_file = { secret = "AGE_KEY_PATH" }
                     path: PathBuf::from("/home/me/.ssh"),
                     is_dir: true,
                 },
-                // In the fresh /dev, which is there whatever is readable.
+                // In the fresh /dev and /proc, which are there whatever is
+                // readable.
                 HiddenPath {
                     path: PathBuf::from("/dev/zero"),
+                    is_dir: false,
+                },
+                HiddenPath {
+                    path: PathBuf::from("/proc/cpuinfo"),
                     is_dir: false,
                 },
             ],
@@ -1592,6 +1597,11 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(!args.contains(&"/tmp/elsewhere".to_string()));
         assert!(position(&args, &["--symlink", "self/fd", "/dev/fd"]).is_none());
         assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).is_some());
+        // Where /proc/cpuinfo is missing, as on macOS, the mask goes on the
+        // first missing ancestor instead.
+        let cpuinfo = mask_target(Path::new("/proc/cpuinfo"));
+        let cpuinfo = cpuinfo.to_string_lossy();
+        assert!(position(&args, &["--ro-bind", "/dev/null", &cpuinfo]).is_some());
         assert!(position(&args, &["--ro-bind", "/proc", "/proc"]).is_none());
         assert!(position(&args, &["--symlink", "usr/bin", "/bin"]).is_some());
         assert!(position(&args, &["--bind", "/work", "/work"]).unwrap() > bind);
