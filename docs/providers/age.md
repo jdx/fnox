@@ -90,7 +90,7 @@ Encryption needs only the public recipients. To decrypt, fnox uses the first ide
 4. The key-file setting (`FNOX_AGE_KEY_FILE` or the deprecated `--age-key-file` flag).
 5. `age.txt` in the fnox configuration directory (`~/.config/fnox/age.txt` by default; see [`FNOX_CONFIG_DIR`](/reference/environment#fnox-config-dir)).
 
-An exported `FNOX_AGE_KEY` overrides every provider-specific setting.
+An exported `FNOX_AGE_KEY` overrides every provider-specific setting. `FNOX_AGE_KEY_FILE` is the opposite: it only applies when nothing above it is set, so a provider's `key_file` or `identity` wins over it. To try another key against a configured provider, use `FNOX_AGE_KEY` or a [named identity](#multiple-identities).
 
 ### Local development
 
@@ -231,6 +231,14 @@ recovery = "~/.config/fnox/recovery.txt"
 ```
 
 Secrets are encrypted to every recipient, and each machine decrypts with the identity it selects. On a machine that uses the second YubiKey, set `FNOX_AGE_IDENTITY=yk2` in your shell configuration; it overrides `default_identity`. Naming an identity that is not in `identities` is an error. Paths resolve like `key_file`.
+
+`FNOX_AGE_IDENTITY` applies to every age provider in the config, so each age provider that has secrets to read must define that name. To check that a spare key (such as `recovery`) decrypts a secret, set it for one command:
+
+```sh
+FNOX_AGE_IDENTITY=recovery fnox get MY_SECRET
+```
+
+The daemon includes `FNOX_AGE_IDENTITY` in its cache key, so a value cached under another identity is not returned and you do not need `--no-daemon`.
 
 An entry can also be a `{ provider = "...", value = "..." }` reference, resolved like the [`identity` field](#configuration). This lets each machine unlock its age identity with its own [FIDO2](/providers/fido2) key, without PIV slots or age plugins:
 
