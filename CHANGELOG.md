@@ -1,5 +1,51 @@
 # Changelog
 
+## [1.53.0](https://github.com/jdx/fnox/compare/v1.52.0..v1.53.0) - 2026-12-14
+
+### 🚀 Features
+
+- **(env)** let daemon reads use values cached under a stricter --if-missing by [@jdx](https://github.com/jdx) in [#1373](https://github.com/jdx/fnox/pull/1373)
+- **(vault)** keep a credential_command login in a secret and renew it when rejected by [@jdx](https://github.com/jdx) in [#1379](https://github.com/jdx/fnox/pull/1379)
+
+### 🐛 Bug Fixes
+
+- **(bitwarden)** read items from a configured collection by [@jdx](https://github.com/jdx) in [#1376](https://github.com/jdx/fnox/pull/1376)
+- **(bitwarden-sm)** make fnox set write to the secret and field a reference names by [@jdx](https://github.com/jdx) in [#1382](https://github.com/jdx/fnox/pull/1382)
+- **(config)** serialize stored secret reads with saves by [@jdx](https://github.com/jdx) in [#1383](https://github.com/jdx/fnox/pull/1383)
+- **(keychain)** name the secrets that need a dependency in the Touch ID prompt by [@jdx](https://github.com/jdx) in [#1375](https://github.com/jdx/fnox/pull/1375)
+- **(provider)** show a provider CLI's error when it exits without reading stdin by [@jdx](https://github.com/jdx) in [#1364](https://github.com/jdx/fnox/pull/1364)
+- **(provider)** warn about azure-token duration only when it is set by [@jdx](https://github.com/jdx) in [#1374](https://github.com/jdx/fnox/pull/1374)
+- **(proxy)** explain a landlock sandbox start failure under another seccomp listener by [@jdx](https://github.com/jdx) in [#1368](https://github.com/jdx/fnox/pull/1368)
+- keep as_file secret files and provider CLI tokens private by [@jdx](https://github.com/jdx) in [#1380](https://github.com/jdx/fnox/pull/1380)
+
+### 🧪 Testing
+
+- stop the read timeout tests' fake op dying of SIGPIPE by [@jdx](https://github.com/jdx) in [#1363](https://github.com/jdx/fnox/pull/1363)
+
+### 🛡️ Security
+
+- **(deps)** update mise tools to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1356](https://github.com/jdx/fnox/pull/1356)
+- **(keychain)** say that Homebrew and cargo installs cannot use Touch ID by [@jdx](https://github.com/jdx) in [#1372](https://github.com/jdx/fnox/pull/1372)
+
+### 🔍 Other Changes
+
+- **(ci)** update mbx action to v1.10.0 so empty cache volumes restore from the GitHub cache by [@jdx](https://github.com/jdx) in [#1370](https://github.com/jdx/fnox/pull/1370)
+- **(deps)** update p521 and replace yanked dependencies by [@jdx](https://github.com/jdx) in [#1369](https://github.com/jdx/fnox/pull/1369)
+- give cold untrusted ci-other runs time to finish and save their cache by [@jdx](https://github.com/jdx) in [#1359](https://github.com/jdx/fnox/pull/1359)
+- stop macOS bats tranches timing out on Renovate runs by [@jdx](https://github.com/jdx) in [#1361](https://github.com/jdx/fnox/pull/1361)
+- make binary smoke checks reliable under pipefail by [@jdx](https://github.com/jdx) in [#1366](https://github.com/jdx/fnox/pull/1366)
+
+### 📦️ Dependency Updates
+
+- update rust crate usage-rs to v7.6.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1352](https://github.com/jdx/fnox/pull/1352)
+- update github actions by [@renovate[bot]](https://github.com/renovate[bot]) in [#1355](https://github.com/jdx/fnox/pull/1355)
+- update rust crates by [@renovate[bot]](https://github.com/renovate[bot]) in [#1357](https://github.com/jdx/fnox/pull/1357)
+- update dependency infisical to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1360](https://github.com/jdx/fnox/pull/1360)
+- update dependency infisical to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1362](https://github.com/jdx/fnox/pull/1362)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1358](https://github.com/jdx/fnox/pull/1358)
+- update rust crate xx to v2.7.1 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1377](https://github.com/jdx/fnox/pull/1377)
+- bump mbx to 2.1.0 by [@jdx](https://github.com/jdx) in [#1381](https://github.com/jdx/fnox/pull/1381)
+
 ## [1.52.0](https://github.com/jdx/fnox/compare/v1.51.0..v1.52.0) - 2026-12-07
 
 ### 🚀 Features
