@@ -235,10 +235,12 @@ Secrets are encrypted to every recipient, and each machine decrypts with the ide
 `FNOX_AGE_IDENTITY` applies to every age provider in the config, so each age provider that has secrets to read must define that name. To check that a spare key (such as `recovery`) decrypts a secret, set it for one command:
 
 ```sh
-FNOX_AGE_IDENTITY=recovery fnox get MY_SECRET
+env -u FNOX_AGE_KEY FNOX_AGE_IDENTITY=recovery fnox --no-daemon get MY_SECRET
 ```
 
-The daemon includes `FNOX_AGE_IDENTITY` in its cache key, so a value cached under another identity is not returned and you do not need `--no-daemon`.
+`env -u FNOX_AGE_KEY` matters because an exported `FNOX_AGE_KEY` outranks a named identity, so the check would never use `recovery`. Use a secret without a `sync` cache: a secret with one resolves through its sync provider and never reads the age source.
+
+The daemon includes `FNOX_AGE_IDENTITY` in its cache key, so a value cached under another identity is not returned. A repeat read with the same identity can return a cached value without decrypting it, which is why the check above uses `--no-daemon`.
 
 An entry can also be a `{ provider = "...", value = "..." }` reference, resolved like the [`identity` field](#configuration). This lets each machine unlock its age identity with its own [FIDO2](/providers/fido2) key, without PIV slots or age plugins:
 
