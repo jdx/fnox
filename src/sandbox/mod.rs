@@ -1504,9 +1504,9 @@ key_file = { secret = "AGE_KEY_PATH" }
                     path: PathBuf::from("/home/me/.ssh"),
                     is_dir: true,
                 },
-                // In the fresh /proc, which is there whatever is readable.
+                // In the fresh /dev, which is there whatever is readable.
                 HiddenPath {
-                    path: PathBuf::from("/proc/cpuinfo"),
+                    path: PathBuf::from("/dev/zero"),
                     is_dir: false,
                 },
             ],
@@ -1530,7 +1530,7 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(position(&args, &["--tmpfs", "/run"]).unwrap() < bind);
         assert!(!args.contains(&"/tmp/elsewhere".to_string()));
         assert!(position(&args, &["--symlink", "self/fd", "/dev/fd"]).is_none());
-        assert!(position(&args, &["--ro-bind", "/dev/null", "/proc/cpuinfo"]).is_some());
+        assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).is_some());
         assert!(position(&args, &["--ro-bind", "/proc", "/proc"]).is_none());
         assert!(position(&args, &["--symlink", "usr/bin", "/bin"]).is_some());
         assert!(position(&args, &["--bind", "/work", "/work"]).unwrap() > bind);
