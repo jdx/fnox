@@ -49,7 +49,10 @@ impl CertificateAuthority {
     pub(super) fn server_config(&self, domain: &str) -> Result<ServerConfig> {
         let (certificate, key) = self.host_certificate(domain)?;
         let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-        let mut config = ServerConfig::builder()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| proxy_error(format!("failed to configure TLS: {error}")))?
             .with_no_client_auth()
             .with_single_cert(vec![certificate.der().clone()], private_key)
             .map_err(|error| proxy_error(format!("failed to configure TLS: {error}")))?;
