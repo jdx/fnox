@@ -113,54 +113,54 @@ url_api = "https://api.github.com/repos/FiloSottile/age/releases/assets/81776540
 provenance = "github-attestations"
 
 [[tools.aube]]
-version = "2.11.3"
+version = "2.12.0"
 backend = "packslip:github.com/aubepkg/aube"
 specifiers = ["latest"]
 unsupported_platforms = ["macos-x64"]
 
 [tools.aube."platforms.linux-arm64"]
-checksum = "sha256:493e191bf8b75f94e39ecd215d99a03819692d766b08b528650a3045586d35b1"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:ed67521d84093727b0d1be5c34e6122db65dfcc2c57e134717ec71c4b9218c22"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-arm64-musl"]
-checksum = "sha256:1eee65979cd7c41a4f42dd52aec0fd64dae62a3055d18e9a9793ea4d86bf1073"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-unknown-linux-musl.tar.gz"
+checksum = "sha256:522c92b2b2e10139f46af315d98089d626c7cf303886dfa8aa18a7de1f20d77b"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-aarch64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64"]
-checksum = "sha256:b80a5bffd0a53805705832b274745b07c5d073a981f29d0c0f3118166afc559e"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:427c89f144cd12ed5b0deeff2a59658cffbcb792cbc7310b2c48ff2eb4133cea"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64-baseline"]
-checksum = "sha256:b80a5bffd0a53805705832b274745b07c5d073a981f29d0c0f3118166afc559e"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:427c89f144cd12ed5b0deeff2a59658cffbcb792cbc7310b2c48ff2eb4133cea"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64-musl"]
-checksum = "sha256:eafa5b17f52451b7c0616412ad97227b52b876d1c818e363aa4f2b03c375df29"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:ce6cbafbe1749383b3e34005007e2ca47ad8372bb709c261422c66c0d3c70d4c"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:eafa5b17f52451b7c0616412ad97227b52b876d1c818e363aa4f2b03c375df29"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:ce6cbafbe1749383b3e34005007e2ca47ad8372bb709c261422c66c0d3c70d4c"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.macos-arm64"]
-checksum = "sha256:bfac496c07ade00cf22aa08276ceaf38d7e02ab6038807fe8516ec7149e4c691"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:1ed69913708d5f8a5aa45d7d4ad201d68d38c77e11d2bd1da4ba3baf7601bcc9"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.windows-x64"]
-checksum = "sha256:f909ddf22c0a182122b8c12a85d85cede9afebb45b47e1763db26f68e42fdf59"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:51a4f258c67a18214f6c50d6f3615a0588c1de70151ff243f3b2649ab29c1cba"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.windows-x64-baseline"]
-checksum = "sha256:f909ddf22c0a182122b8c12a85d85cede9afebb45b47e1763db26f68e42fdf59"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:51a4f258c67a18214f6c50d6f3615a0588c1de70151ff243f3b2649ab29c1cba"
+url = "https://github.com/aubepkg/aube/releases/download/v2.12.0/aube-v2.12.0-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [[tools.bitwarden-secrets-manager]]
@@ -442,7 +442,7 @@ url = "https://github.com/orhun/git-cliff/releases/download/v2.14.2/git-cliff-2.
 url_api = "https://api.github.com/repos/orhun/git-cliff/releases/assets/573487227"
 
 [[tools."github:bitwarden/clients"]]
-version = "2026.11.1"
+version = "2026.11.2"
 backend = "github:bitwarden/clients"
 specifiers = ["latest"]
 
@@ -451,64 +451,64 @@ matching = "bw-bit-"
 version_prefix = "cli-v"
 
 [tools."github:bitwarden/clients"."platforms.linux-arm64"]
-checksum = "sha256:6e85ed7939414a768a58aa40fff53e2ba79584bb7de73e47b97b206bfb532497"
+checksum = "sha256:194bb99a8c676440568a432d7411268e4cab5f8eed5a72facf21645f6f2e8730"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-linux-arm64-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788252488"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-linux-arm64-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862253440"
 
 [tools."github:bitwarden/clients"."platforms.linux-arm64-musl"]
-checksum = "sha256:6e85ed7939414a768a58aa40fff53e2ba79584bb7de73e47b97b206bfb532497"
+checksum = "sha256:194bb99a8c676440568a432d7411268e4cab5f8eed5a72facf21645f6f2e8730"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-linux-arm64-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788252488"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-linux-arm64-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862253440"
 
 [tools."github:bitwarden/clients"."platforms.linux-x64"]
-checksum = "sha256:4c074b8d7a4365075d6628a224f65f29e6797d806b0896850973997464346622"
+checksum = "sha256:977bd4e52e0164285cd0567fc1767d5ce768eb325ca3cf6fde07ae0782f480c1"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-linux-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788252334"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-linux-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862253436"
 
 [tools."github:bitwarden/clients"."platforms.linux-x64-baseline"]
-checksum = "sha256:4c074b8d7a4365075d6628a224f65f29e6797d806b0896850973997464346622"
+checksum = "sha256:977bd4e52e0164285cd0567fc1767d5ce768eb325ca3cf6fde07ae0782f480c1"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-linux-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788252334"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-linux-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862253436"
 
 [tools."github:bitwarden/clients"."platforms.linux-x64-musl"]
-checksum = "sha256:4c074b8d7a4365075d6628a224f65f29e6797d806b0896850973997464346622"
+checksum = "sha256:977bd4e52e0164285cd0567fc1767d5ce768eb325ca3cf6fde07ae0782f480c1"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-linux-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788252334"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-linux-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862253436"
 
 [tools."github:bitwarden/clients"."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:4c074b8d7a4365075d6628a224f65f29e6797d806b0896850973997464346622"
+checksum = "sha256:977bd4e52e0164285cd0567fc1767d5ce768eb325ca3cf6fde07ae0782f480c1"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-linux-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788252334"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-linux-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862253436"
 
 [tools."github:bitwarden/clients"."platforms.macos-arm64"]
-checksum = "sha256:0447a5c94b5893deb3fbe4f4ac02e8d811e2f9815c27d567d08b4fc70486cff1"
+checksum = "sha256:845b659c61251c2b6ac88c2f9ddfe72f7d17f28a27cd4c424f0893a6aea9cbc9"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-macos-arm64-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788251933"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-macos-arm64-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862259346"
 
 [tools."github:bitwarden/clients"."platforms.macos-x64"]
-checksum = "sha256:3a6960251682d428ca35bb74ebb43f80ae061a5df21651141aa23a8e0b90d0c5"
+checksum = "sha256:29f34b13344475c6e8eab8692eab014578699c8b3ba5e1656d226a2ecdc7543a"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-macos-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788251820"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-macos-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862256150"
 
 [tools."github:bitwarden/clients"."platforms.windows-x64"]
-checksum = "sha256:23a3e34fdd11ec30ad0f5c9f3f89275f26567c64b2cbf7bb9b3d059805afedd4"
+checksum = "sha256:01badda1fdf7242dc76df6d059f44fca9be888133868a87cd8af2c21e6d6fd09"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-windows-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788251530"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-windows-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862261932"
 
 [tools."github:bitwarden/clients"."platforms.windows-x64-baseline"]
-checksum = "sha256:23a3e34fdd11ec30ad0f5c9f3f89275f26567c64b2cbf7bb9b3d059805afedd4"
+checksum = "sha256:01badda1fdf7242dc76df6d059f44fca9be888133868a87cd8af2c21e6d6fd09"
 checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.1/bw-bit-windows-2026.11.1.zip"
-url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/788251530"
+url = "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-bit-windows-2026.11.2.zip"
+url_api = "https://api.github.com/repos/bitwarden/clients/releases/assets/862261932"
 
 [[tools.hk]]
 version = "2.17.0"
@@ -562,7 +562,7 @@ url = "https://github.com/jdx/hk/releases/download/v2.17.0/hk-x86_64-pc-windows-
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 
 [[tools.infisical]]
-version = "0.45.19"
+version = "0.45.21"
 backend = "github:Infisical/cli"
 specifiers = ["latest"]
 
@@ -570,118 +570,118 @@ specifiers = ["latest"]
 asset_pattern = "cli_{{ version }}_{{ os(macos='darwin') }}_{{ arch(x64='amd64') }}.tar.gz"
 
 [tools.infisical."platforms.linux-arm64"]
-checksum = "sha256:cd0f3f84d6275edb05418156856fc3f2a1bf68e8a13ae15c5fd3a7e39a82a35f"
+checksum = "sha256:c88e526e7f4169737962c407fb6d5e906a726d24e54ec29c6942e495af60ee3a"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834089686"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863164980"
 
 [tools.infisical."platforms.linux-arm64-musl"]
-checksum = "sha256:cd0f3f84d6275edb05418156856fc3f2a1bf68e8a13ae15c5fd3a7e39a82a35f"
+checksum = "sha256:c88e526e7f4169737962c407fb6d5e906a726d24e54ec29c6942e495af60ee3a"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834089686"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863164980"
 
 [tools.infisical."platforms.linux-x64"]
-checksum = "sha256:e0838b649e3cbf61a991e6eac4d9877ecadcbdbf233e4b5e988a1e9063482848"
+checksum = "sha256:c3e83edb928eb6dacdd00b8ae224a4040ce652d9ba4f227829776c7243d663b4"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834089687"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863165121"
 
 [tools.infisical."platforms.linux-x64-baseline"]
-checksum = "sha256:e0838b649e3cbf61a991e6eac4d9877ecadcbdbf233e4b5e988a1e9063482848"
+checksum = "sha256:c3e83edb928eb6dacdd00b8ae224a4040ce652d9ba4f227829776c7243d663b4"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834089687"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863165121"
 
 [tools.infisical."platforms.linux-x64-musl"]
-checksum = "sha256:e0838b649e3cbf61a991e6eac4d9877ecadcbdbf233e4b5e988a1e9063482848"
+checksum = "sha256:c3e83edb928eb6dacdd00b8ae224a4040ce652d9ba4f227829776c7243d663b4"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834089687"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863165121"
 
 [tools.infisical."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:e0838b649e3cbf61a991e6eac4d9877ecadcbdbf233e4b5e988a1e9063482848"
+checksum = "sha256:c3e83edb928eb6dacdd00b8ae224a4040ce652d9ba4f227829776c7243d663b4"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834089687"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863165121"
 
 [tools.infisical."platforms.macos-arm64"]
-checksum = "sha256:7dd4751a7a0fba1c7961b61094cdcac745d92588d93f5efc2e0648a5e475941d"
+checksum = "sha256:a8b15edd24f6b910af0d32fdba224ecebbb5666d30097216255f69c6fb7274ce"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834073120"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863148280"
 
 [tools.infisical."platforms.macos-x64"]
-checksum = "sha256:d2234c99e42981cbaa5b12240595b12840a8bafb38fe0562f1ef5e2ec41b903c"
+checksum = "sha256:1d977bfa3027d63322d6a2fc797a5b682771c4bfb04f7528e8e1710fd812a1fd"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_darwin_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834073118"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863148288"
 
 [tools.infisical."platforms.windows-x64"]
-checksum = "sha256:3958ae5dd96a2364a25aa9a9b0af8917036813a469f152651272207bd3a65366"
+checksum = "sha256:17285e9e054e16ef63d02ececad36145cf0ad4921c3d75930df7e4f7c4dba8c5"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_windows_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834167127"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_windows_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863152609"
 
 [tools.infisical."platforms.windows-x64-baseline"]
-checksum = "sha256:3958ae5dd96a2364a25aa9a9b0af8917036813a469f152651272207bd3a65366"
+checksum = "sha256:17285e9e054e16ef63d02ececad36145cf0ad4921c3d75930df7e4f7c4dba8c5"
 checksum_source = "mise-versions"
-url = "https://github.com/Infisical/cli/releases/download/v0.45.19/cli_0.45.19_windows_amd64.tar.gz"
-url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/834167127"
+url = "https://github.com/Infisical/cli/releases/download/v0.45.21/cli_0.45.21_windows_amd64.tar.gz"
+url_api = "https://api.github.com/repos/Infisical/cli/releases/assets/863152609"
 
 [[tools.jactionlint]]
-version = "2.7.1"
+version = "2.7.2"
 backend = "packslip:github.com/jdx/jactionlint"
 specifiers = ["latest"]
 
 [tools.jactionlint."platforms.linux-arm64"]
-checksum = "sha256:a299fff0ccb1aafe4b34ad28912ba0325a45f712ead9cff7ed1a833f3ba78f74"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_linux_arm64.tar.gz"
+checksum = "sha256:f12a21e1cee09c399eb74be4f949c046efe8a4662af872e2ef95e432611eaf0f"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.linux-arm64-musl"]
-checksum = "sha256:a299fff0ccb1aafe4b34ad28912ba0325a45f712ead9cff7ed1a833f3ba78f74"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_linux_arm64.tar.gz"
+checksum = "sha256:f12a21e1cee09c399eb74be4f949c046efe8a4662af872e2ef95e432611eaf0f"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.linux-x64"]
-checksum = "sha256:4aea8bb6a67b0a08820d6990a9abcede410ceff0b357d51ae6c854840a53fdbb"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_linux_amd64.tar.gz"
+checksum = "sha256:6b5a37621126f35ff232f1f05fe1967e737e54365f1e76dd57a6016df1dd55fa"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.linux-x64-baseline"]
-checksum = "sha256:4aea8bb6a67b0a08820d6990a9abcede410ceff0b357d51ae6c854840a53fdbb"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_linux_amd64.tar.gz"
+checksum = "sha256:6b5a37621126f35ff232f1f05fe1967e737e54365f1e76dd57a6016df1dd55fa"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.linux-x64-musl"]
-checksum = "sha256:4aea8bb6a67b0a08820d6990a9abcede410ceff0b357d51ae6c854840a53fdbb"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_linux_amd64.tar.gz"
+checksum = "sha256:6b5a37621126f35ff232f1f05fe1967e737e54365f1e76dd57a6016df1dd55fa"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:4aea8bb6a67b0a08820d6990a9abcede410ceff0b357d51ae6c854840a53fdbb"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_linux_amd64.tar.gz"
+checksum = "sha256:6b5a37621126f35ff232f1f05fe1967e737e54365f1e76dd57a6016df1dd55fa"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.macos-arm64"]
-checksum = "sha256:963e891df3b04f4144ce1add18fcb3e7d54d2b56c9d8f2f4546eaadd29960bd7"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_darwin_arm64.tar.gz"
+checksum = "sha256:f7bc3de68558806d455a986b453a5c8a00181320199aff81e1888b2baddb6f08"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_darwin_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.macos-x64"]
-checksum = "sha256:4da430868f461f8bff338bf2abadbbae1b7efe2b69113df2cd8f2c01c3fbcdd8"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_darwin_amd64.tar.gz"
+checksum = "sha256:2e9052986882cdb738c82835ad55ae1f960099efc8c455d8bb659e6a53565742"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_darwin_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.windows-x64"]
-checksum = "sha256:acf967bc9d07d2094ceb5b7a66f437cc5621dd9d58e3f3b63834e682ef72c21d"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_windows_amd64.zip"
+checksum = "sha256:157653fd89b3e00dd147bfe5bd668d9f9adf77106a71b66df41cddcbb10a13ec"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_windows_amd64.zip"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [tools.jactionlint."platforms.windows-x64-baseline"]
-checksum = "sha256:acf967bc9d07d2094ceb5b7a66f437cc5621dd9d58e3f3b63834e682ef72c21d"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.1/jactionlint_2.7.1_windows_amd64.zip"
+checksum = "sha256:157653fd89b3e00dd147bfe5bd668d9f9adf77106a71b66df41cddcbb10a13ec"
+url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_windows_amd64.zip"
 signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
 
 [[tools.mr-boxington]]
@@ -781,8 +781,8 @@ checksum = "sha256:879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97
 url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip"
 
 [[tools.oxfmt]]
-version = "0.82.0"
-aube = { path = ".mise/locks/oxfmt/0.82.0", digest = "sha256:e6bc909c647bae25cc737d11c27fdde46a28f36a1d1cfa1739a65a851677efcf" }
+version = "0.83.0"
+aube = { path = ".mise/locks/oxfmt/0.83.0", digest = "sha256:1bc46e1d5ff8038ba265c18c8160d12397168d4f7ea6411f0ee5db32b7c1d3b9" }
 backend = "npm:oxfmt"
 specifiers = ["latest"]
 
@@ -1035,63 +1035,63 @@ url = "https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_windo
 url_api = "https://api.github.com/repos/mvdan/sh/releases/assets/817761857"
 
 [[tools.tak]]
-version = "0.0.19"
+version = "0.0.20"
 backend = "github:jdx/tak"
 specifiers = ["latest"]
 unsupported_platforms = ["macos-x64"]
 
 [tools.tak."platforms.linux-arm64"]
-checksum = "sha256:94f214f3d4ef6336d0c57f06d8f8e0a050ece3d9b147aee5d15fe5845bacd5a3"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840581"
+checksum = "sha256:1dbc280efe35f5ac0f2823df25f163683012aee08c1f241e66069568558a1f8e"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832886"
 provenance = "github-attestations"
 
 [tools.tak."platforms.linux-arm64-musl"]
-checksum = "sha256:87f97f05185c04375455d7580d17d7d1f1ba1db36d09f47261c2cd8df4d08795"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840574"
+checksum = "sha256:57062e2bfd5df7540ac952cdf86adc8bca1da25fcffcce02b686cd0b0cda7098"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832885"
 provenance = "github-attestations"
 
 [tools.tak."platforms.linux-x64"]
-checksum = "sha256:aba97228fd3c5e77a095b04b347820b56828ae980feed73fe37e141173aa02d6"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840636"
+checksum = "sha256:aafbde3d16fa51e10b149f94e9f92246d4048a32ffd8433fc77f25178e4b2380"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832921"
 provenance = "github-attestations"
 
 [tools.tak."platforms.linux-x64-baseline"]
-checksum = "sha256:aba97228fd3c5e77a095b04b347820b56828ae980feed73fe37e141173aa02d6"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840636"
+checksum = "sha256:aafbde3d16fa51e10b149f94e9f92246d4048a32ffd8433fc77f25178e4b2380"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832921"
 provenance = "github-attestations"
 
 [tools.tak."platforms.linux-x64-musl"]
-checksum = "sha256:bce83de337ef79bb6b33c96530b3547ec1f602f503bdbae636aa8acf389fa3b6"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840639"
+checksum = "sha256:a14c2e2806bedf692944dc4e3172255dc114dba365187a0d199d57aaa65b45dd"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832924"
 provenance = "github-attestations"
 
 [tools.tak."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:bce83de337ef79bb6b33c96530b3547ec1f602f503bdbae636aa8acf389fa3b6"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840639"
+checksum = "sha256:a14c2e2806bedf692944dc4e3172255dc114dba365187a0d199d57aaa65b45dd"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832924"
 provenance = "github-attestations"
 
 [tools.tak."platforms.macos-arm64"]
-checksum = "sha256:438cc0eb18facf8f57bf7d521319a16490581bee05b419b44e117bb775be520f"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840579"
+checksum = "sha256:e829801049de3db0c9f4a03c9020f1cad4fc94acd4710c4706ef586b018a2a29"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832880"
 provenance = "github-attestations"
 
 [tools.tak."platforms.windows-x64"]
-checksum = "sha256:4fe44d401579bd2fe42909f5ef3e1613c0be7a48add9852a24564f575aebd399"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840624"
+checksum = "sha256:e3a1518485936e855a3700d15b391b2675404b123932ce4a0f0511ef6d142b2e"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832919"
 provenance = "github-attestations"
 
 [tools.tak."platforms.windows-x64-baseline"]
-checksum = "sha256:4fe44d401579bd2fe42909f5ef3e1613c0be7a48add9852a24564f575aebd399"
-url = "https://github.com/jdx/tak/releases/download/v0.0.19/tak-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/jdx/tak/releases/assets/847840624"
+checksum = "sha256:e3a1518485936e855a3700d15b391b2675404b123932ce4a0f0511ef6d142b2e"
+url = "https://github.com/jdx/tak/releases/download/v0.0.20/tak-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/jdx/tak/releases/assets/883832919"
 provenance = "github-attestations"
 
 [[tools.usage]]
