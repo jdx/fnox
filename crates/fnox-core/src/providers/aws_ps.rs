@@ -2,6 +2,7 @@ use crate::error::{FnoxError, Result};
 use crate::providers::WriteOptions;
 use async_trait::async_trait;
 use aws_sdk_ssm::Client;
+use aws_sdk_ssm::operation::get_parameters::GetParametersOutput;
 use aws_sdk_ssm::types::ParameterType;
 use std::collections::HashMap;
 
@@ -124,6 +125,87 @@ where
             hint: "Check AWS configuration".to_string(),
             url: URL.to_string(),
         },
+    }
+}
+
+/// The reference a returned parameter answers, as the caller wrote it.
+///
+/// A reference with a version or label, such as `/myapp/LOG_LEVEL:3`, comes back
+/// from `GetParameters` named `/myapp/LOG_LEVEL`, with `:3` in its `Selector`. The
+/// two together match the name that was requested.
+fn requested_reference(name: &str, selector: Option<&str>) -> String {
+    match selector {
+        Some(selector) if selector.starts_with(':') => format!("{name}{selector}"),
+        Some(selector) if !selector.is_empty() => selector.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// Map a `GetParameters` response back onto the keys that asked for each parameter
+fn collect_batch_results(
+    param_name_to_keys: &HashMap<String, Vec<String>>,
+    response: &GetParametersOutput,
+    results: &mut HashMap<String, Result<String>>,
+) {
+    // Process successfully retrieved parameters
+    for parameter in response.parameters() {
+        let Some(name) = parameter.name() else {
+            continue;
+        };
+        let reference = requested_reference(name, parameter.selector());
+        let Some(keys) = param_name_to_keys.get(&reference) else {
+            continue;
+        };
+        // Insert result for all keys that reference this parameter
+        for key in keys {
+            if let Some(value) = parameter.value() {
+                results.insert(key.clone(), Ok(value.to_string()));
+            } else {
+                results.insert(
+                    key.clone(),
+                    Err(FnoxError::ProviderInvalidResponse {
+                        provider: "AWS Parameter Store".to_string(),
+                        details: format!("Parameter '{}' has no value", reference),
+                        hint: "The parameter exists but has no value set".to_string(),
+                        url: URL.to_string(),
+                    }),
+                );
+            }
+        }
+    }
+
+    // Handle invalid parameters (not found)
+    for invalid_param in response.invalid_parameters() {
+        if let Some(keys) = param_name_to_keys.get(invalid_param) {
+            for key in keys {
+                results.insert(
+                    key.clone(),
+                    Err(FnoxError::ProviderSecretNotFound {
+                        provider: "AWS Parameter Store".to_string(),
+                        secret: invalid_param.to_string(),
+                        hint: "Check that the parameter exists".to_string(),
+                        url: URL.to_string(),
+                    }),
+                );
+            }
+        }
+    }
+
+    // Check for any keys that weren't in response
+    for (param_name, keys) in param_name_to_keys {
+        for key in keys {
+            if !results.contains_key(key) {
+                results.insert(
+                    key.clone(),
+                    Err(FnoxError::ProviderSecretNotFound {
+                        provider: "AWS Parameter Store".to_string(),
+                        secret: param_name.to_string(),
+                        hint: "Check that the parameter exists".to_string(),
+                        url: URL.to_string(),
+                    }),
+                );
+            }
+        }
     }
 }
 
@@ -252,66 +334,7 @@ impl AwsParameterStoreProvider {
             .send()
             .await
         {
-            Ok(response) => {
-                // Process successfully retrieved parameters
-                for parameter in response.parameters() {
-                    if let Some(name) = parameter.name()
-                        && let Some(keys) = param_name_to_keys.get(name)
-                    {
-                        // Insert result for all keys that reference this parameter
-                        for key in keys {
-                            if let Some(value) = parameter.value() {
-                                results.insert(key.clone(), Ok(value.to_string()));
-                            } else {
-                                results.insert(
-                                    key.clone(),
-                                    Err(FnoxError::ProviderInvalidResponse {
-                                        provider: "AWS Parameter Store".to_string(),
-                                        details: format!("Parameter '{}' has no value", name),
-                                        hint: "The parameter exists but has no value set"
-                                            .to_string(),
-                                        url: URL.to_string(),
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                }
-
-                // Handle invalid parameters (not found)
-                for invalid_param in response.invalid_parameters() {
-                    if let Some(keys) = param_name_to_keys.get(invalid_param) {
-                        for key in keys {
-                            results.insert(
-                                key.clone(),
-                                Err(FnoxError::ProviderSecretNotFound {
-                                    provider: "AWS Parameter Store".to_string(),
-                                    secret: invalid_param.to_string(),
-                                    hint: "Check that the parameter exists".to_string(),
-                                    url: URL.to_string(),
-                                }),
-                            );
-                        }
-                    }
-                }
-
-                // Check for any keys that weren't in response
-                for (param_name, keys) in &param_name_to_keys {
-                    for key in keys {
-                        if !results.contains_key(key) {
-                            results.insert(
-                                key.clone(),
-                                Err(FnoxError::ProviderSecretNotFound {
-                                    provider: "AWS Parameter Store".to_string(),
-                                    secret: param_name.to_string(),
-                                    hint: "Check that the parameter exists".to_string(),
-                                    url: URL.to_string(),
-                                }),
-                            );
-                        }
-                    }
-                }
-            }
+            Ok(response) => collect_batch_results(&param_name_to_keys, &response, &mut results),
             Err(e) => {
                 // Batch call failed entirely, return errors for all keys in this chunk
                 for (param_name, keys) in &param_name_to_keys {
@@ -495,5 +518,62 @@ mod tests {
         ] {
             assert_eq!(provider(opted_in).parameter_type(sensitive), expected);
         }
+    }
+
+    fn batch_results(
+        requested: &[(&str, &str)],
+        response: GetParametersOutput,
+    ) -> HashMap<String, Result<String>> {
+        let mut param_name_to_keys: HashMap<String, Vec<String>> = HashMap::new();
+        for (key, name) in requested {
+            param_name_to_keys
+                .entry(name.to_string())
+                .or_default()
+                .push(key.to_string());
+        }
+        let mut results = HashMap::new();
+        collect_batch_results(&param_name_to_keys, &response, &mut results);
+        results
+    }
+
+    fn param(name: &str, selector: Option<&str>, value: &str) -> aws_sdk_ssm::types::Parameter {
+        aws_sdk_ssm::types::Parameter::builder()
+            .name(name)
+            .set_selector(selector.map(str::to_string))
+            .value(value)
+            .build()
+    }
+
+    #[test]
+    fn batch_matches_versioned_and_labeled_references() {
+        // GetParameters returns the bare name and puts the version or label in Selector
+        let response = GetParametersOutput::builder()
+            .parameters(param("/myapp/LOG_LEVEL", None, "info"))
+            .parameters(param("/myapp/LOG_LEVEL", Some(":3"), "debug"))
+            .parameters(param("/myapp/API_KEY", Some(":prod"), "secret"))
+            .build();
+        let results = batch_results(
+            &[
+                ("LATEST", "/myapp/LOG_LEVEL"),
+                ("PINNED", "/myapp/LOG_LEVEL:3"),
+                ("LABELED", "/myapp/API_KEY:prod"),
+            ],
+            response,
+        );
+        assert_eq!(results["LATEST"].as_ref().unwrap(), "info");
+        assert_eq!(results["PINNED"].as_ref().unwrap(), "debug");
+        assert_eq!(results["LABELED"].as_ref().unwrap(), "secret");
+    }
+
+    #[test]
+    fn batch_reports_missing_versions_as_not_found() {
+        let response = GetParametersOutput::builder()
+            .invalid_parameters("/myapp/LOG_LEVEL:9")
+            .build();
+        let results = batch_results(&[("PINNED", "/myapp/LOG_LEVEL:9")], response);
+        assert!(matches!(
+            results["PINNED"],
+            Err(FnoxError::ProviderSecretNotFound { ref secret, .. }) if secret == "/myapp/LOG_LEVEL:9"
+        ));
     }
 }
