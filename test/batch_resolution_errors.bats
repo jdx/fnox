@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 #
 # A provider batch that fails while each secret resolves on its own (jdx/fnox#1277).
-# The stub `doppler` CLI serves single `--plain` lookups but rejects every
-# multi-name `--json` request, the call `fnox exec` makes for a provider's secrets.
+# The stub `doppler` CLI serves single-name lookups but rejects every
+# multi-name request, the call `fnox exec` makes for a provider's secrets.
 #
 
 bats_require_minimum_version 1.5.0
@@ -17,29 +17,42 @@ setup() {
 	cat >"$TEST_TEMP_DIR/bin/doppler" <<'STUB'
 #!/usr/bin/env bash
 shift 2 # secrets get
-case " $* " in
-*" --json "*)
+names=()
+json=
+for arg in "$@"; do
+	case "$arg" in
+	--json) json=1 ;;
+	--*) ;;
+	*) names+=("$arg") ;;
+	esac
+done
+if [ "${#names[@]}" -gt 1 ]; then
 	echo '{"error":"batch requests are unavailable"}' >&2
 	exit 1
-	;;
-esac
-case "$1" in
-APP_TOKEN) echo token-value ;;
-APP_PASSWORD) echo password-value ;;
+fi
+name=${names[0]}
+case "$name" in
+APP_TOKEN) value=token-value ;;
+APP_PASSWORD) value=password-value ;;
 GATED)
 	# Only readable once `get` has exposed the access token
 	if [ -n "${DOPPLER_TOKEN:-}" ]; then
-		echo gated-value
+		value=gated-value
 	else
 		echo "Doppler Error: Could not find requested secret: GATED" >&2
 		exit 1
 	fi
 	;;
 *)
-	echo "Doppler Error: Could not find requested secret: $1" >&2
+	echo "Doppler Error: Could not find requested secret: $name" >&2
 	exit 1
 	;;
 esac
+if [ -n "$json" ]; then
+	printf '{"%s":{"computed":"%s","raw":"%s"}}\n' "$name" "$value" "$value"
+else
+	echo "$value"
+fi
 STUB
 	chmod +x "$TEST_TEMP_DIR/bin/doppler"
 	export PATH="$TEST_TEMP_DIR/bin:$PATH"

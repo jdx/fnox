@@ -111,8 +111,12 @@ impl crate::providers::Provider for DopplerProvider {
     async fn get_secret(&self, value: &str) -> Result<String> {
         tracing::debug!("Getting secret '{}' from Doppler", value);
 
-        self.execute_doppler_command(&["secrets", "get", value, "--plain"], Some(value))
-            .await
+        // `--json`, not `--plain`: plain output has to be trimmed of the CLI's
+        // trailing newline, which would also strip whitespace that is part of the value.
+        let json_output = self
+            .execute_doppler_command(&["secrets", "get", value, "--json"], Some(value))
+            .await?;
+        parse_secret_value(&json_output, value)
     }
 
     async fn get_secrets_batch(
@@ -137,9 +141,7 @@ impl crate::providers::Provider for DopplerProvider {
 
         // Doppler rejects the whole batch when any requested name is missing, so
         // record the names it reports as missing and retry with the rest. Each
-        // retry drops at least one name, so the loop ends. Retries stay on
-        // `--json` even for a single name: `--plain` output is trimmed, which
-        // would strip leading and trailing whitespace from the value.
+        // retry drops at least one name, so the loop ends.
         while !pending.is_empty() {
             let mut args = vec!["secrets", "get"];
             args.extend(pending.iter().map(|(_, v)| v.as_str()));
@@ -263,9 +265,35 @@ fn secret_not_found(secret_name: &str) -> FnoxError {
     }
 }
 
-/// Map a `doppler secrets get ... --json` response to per-secret results.
+/// Read one secret's value from a parsed `doppler secrets get ... --json` response.
 ///
 /// Doppler `--json` returns: `{ "NAME": { "computed": "value", ... }, ... }`
+fn secret_value(json_obj: &serde_json::Value, secret_name: &str) -> Result<String> {
+    json_obj
+        .get(secret_name)
+        .and_then(|entry| entry.get("computed"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| secret_not_found(secret_name))
+}
+
+fn invalid_json_response(e: &serde_json::Error) -> FnoxError {
+    FnoxError::ProviderInvalidResponse {
+        provider: PROVIDER_NAME.to_string(),
+        details: format!("Failed to parse Doppler response: {}", e),
+        hint: "The Doppler CLI returned an unexpected response format".to_string(),
+        url: PROVIDER_URL.to_string(),
+    }
+}
+
+/// Read one secret's value from a `doppler secrets get NAME --json` response.
+fn parse_secret_value(json_output: &str, secret_name: &str) -> Result<String> {
+    let json_obj = serde_json::from_str::<serde_json::Value>(json_output)
+        .map_err(|e| invalid_json_response(&e))?;
+    secret_value(&json_obj, secret_name)
+}
+
+/// Map a `doppler secrets get ... --json` response to per-secret results.
 fn parse_batch_response(
     json_output: &str,
     secrets: &[(String, String)],
@@ -273,29 +301,11 @@ fn parse_batch_response(
     match serde_json::from_str::<serde_json::Value>(json_output) {
         Ok(json_obj) => secrets
             .iter()
-            .map(|(key, secret_name)| {
-                let result = json_obj
-                    .get(secret_name)
-                    .and_then(|entry| entry.get("computed"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .ok_or_else(|| secret_not_found(secret_name));
-                (key.clone(), result)
-            })
+            .map(|(key, secret_name)| (key.clone(), secret_value(&json_obj, secret_name)))
             .collect(),
         Err(e) => secrets
             .iter()
-            .map(|(key, _)| {
-                (
-                    key.clone(),
-                    Err(FnoxError::ProviderInvalidResponse {
-                        provider: PROVIDER_NAME.to_string(),
-                        details: format!("Failed to parse batch response: {}", e),
-                        hint: "The Doppler CLI returned an unexpected response format".to_string(),
-                        url: PROVIDER_URL.to_string(),
-                    }),
-                )
-            })
+            .map(|(key, _)| (key.clone(), Err(invalid_json_response(&e))))
             .collect(),
     }
 }
@@ -553,6 +563,25 @@ mod tests {
         let err = classify_cli_error("Could not find requested secret: FOO", Some("FOO"));
         assert!(
             matches!(err, FnoxError::ProviderSecretNotFound { .. }),
+            "Expected ProviderSecretNotFound, got {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn parse_secret_value_keeps_surrounding_whitespace() {
+        let json = r#"{"SPACED":{"computed":"  spaced value\n","raw":"  spaced value\n"}}"#;
+        assert_eq!(
+            parse_secret_value(json, "SPACED").unwrap(),
+            "  spaced value\n"
+        );
+    }
+
+    #[test]
+    fn parse_secret_value_reports_missing_secret() {
+        let err = parse_secret_value(r#"{"OTHER":{"computed":"x"}}"#, "SPACED").unwrap_err();
+        assert!(
+            matches!(err, FnoxError::ProviderSecretNotFound { ref secret, .. } if secret == "SPACED"),
             "Expected ProviderSecretNotFound, got {:?}",
             err
         );

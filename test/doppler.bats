@@ -109,6 +109,26 @@ EOF
 	assert_output "[  spaced value  ]"
 }
 
+@test "doppler keeps whitespace when it is the only Doppler secret" {
+	cat >fnox.toml <<'EOF'
+root = true
+
+[providers.doppler]
+type = "doppler"
+
+[secrets]
+SPACED = { provider = "doppler", value = "SPACED" }
+EOF
+
+	run "$FNOX_BIN" --non-interactive --no-daemon exec -- sh -c 'printf "[%s]\n" "$SPACED"'
+	assert_success
+	assert_output "[  spaced value  ]"
+
+	run "$FNOX_BIN" --non-interactive --no-daemon get SPACED
+	assert_success
+	assert_output "  spaced value  "
+}
+
 @test "doppler fails only the missing required secret in a batch" {
 	cat >fnox.toml <<'EOF'
 root = true
