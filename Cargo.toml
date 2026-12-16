@@ -115,7 +115,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 urlencoding = "2"
 url = "2"
-walkdir = "2"
+walkdir = "3"
 which = "8"
 x509-parser = "0.18"
 xx = { version = "2", features = ["fslock"] }
