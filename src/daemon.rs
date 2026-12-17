@@ -2533,6 +2533,30 @@ fn shares_cache_across_commands(config: &Config) -> bool {
         .unwrap_or(false)
 }
 
+fn shares_cache_across_worktrees(config: &Config) -> bool {
+    config
+        .daemon
+        .as_ref()
+        .and_then(|daemon| daemon.share_across_worktrees)
+        .unwrap_or(false)
+}
+
+/// `path` relative to the project directory when that is enabled and the path
+/// lies inside it, so checkouts of one project spell it alike.
+fn worktree_relative(config: &Config, path: &Path) -> PathBuf {
+    if shares_cache_across_worktrees(config)
+        && let Some(root) = &config.project_dir
+    {
+        let canonical = root.canonicalize().ok();
+        for root in std::iter::once(root).chain(canonical.as_ref()) {
+            if let Ok(rel) = path.strip_prefix(root) {
+                return PathBuf::from("<project>").join(rel);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn cache_purpose<'a>(config: &Config, purpose: &'a str) -> &'a str {
     if shares_cache_across_commands(config) {
         ""
@@ -2608,6 +2632,7 @@ fn key_paths(
         FnoxError::Config(format!("Failed to resolve request working directory: {e}"))
     })?;
     let age_key_file = age_key_file.map(|path| cwd.join(path));
+    let cwd = worktree_relative(config, &cwd);
     Ok((shared.then_some(cwd), age_key_file))
 }
 
@@ -2743,7 +2768,11 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
     // now: a client that resolves with this config must not store its values
     // under the fingerprint of an edit it never saw.
     for path in paths {
-        hasher.update(path.to_string_lossy().as_bytes());
+        hasher.update(
+            worktree_relative(config, &path)
+                .to_string_lossy()
+                .as_bytes(),
+        );
         match config.loaded_file_digest(&path) {
             Some(digest) => hasher.update(digest.as_bytes()),
             // A file this config didn't parse counts only by being there
@@ -3605,6 +3634,38 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         };
         assert_ne!(with("yk1"), with("recovery"));
         assert_ne!(with("yk1"), config_fingerprint(&config, &[]).unwrap());
+    }
+
+    #[test]
+    fn config_fingerprint_shares_identical_worktrees_when_enabled() {
+        let make = |name: &str, share: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("fnox.toml");
+            let daemon = if share {
+                "[daemon]\nshare_across_worktrees = true\n"
+            } else {
+                ""
+            };
+            std::fs::write(&path, format!(
+                    "root = true\ndefault_provider = \"p\"\n{daemon}[providers.p]\ntype = \"plain\"\n[secrets]\nS = {{ value = \"x\" }}\n"
+                )).unwrap();
+            let config = Config::load_discovered_from(&root, false).unwrap();
+            (dir, config)
+        };
+        let (_a, a) = make("a", true);
+        let (_b, b) = make("b", true);
+        assert_eq!(
+            config_fingerprint(&a, &[]).unwrap(),
+            config_fingerprint(&b, &[]).unwrap()
+        );
+        let (_c, c) = make("a", false);
+        let (_d, d) = make("b", false);
+        assert_ne!(
+            config_fingerprint(&c, &[]).unwrap(),
+            config_fingerprint(&d, &[]).unwrap()
+        );
     }
 
     #[test]

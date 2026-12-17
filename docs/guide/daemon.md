@@ -47,6 +47,26 @@ flags for the same global configuration directory and socket directory. Cache
 entries still distinguish profiles, `--no-defaults`, age key paths, and
 missing-value overrides. Warm and read from the same directory.
 
+### Git worktrees
+
+Cache keys normally include the absolute path of each config file, so every git
+worktree of a project gets its own entries and prompts again. Set
+`share_across_worktrees = true` to key project config files, and the working
+directory when `share_across_commands` is on, by path relative to the project
+directory instead:
+
+```toml
+[daemon]
+enabled = true
+share_across_worktrees = true
+```
+
+Entries are still keyed by each file's content, so a worktree whose `fnox.toml`
+or `fnox.local.toml` differs gets its own entries. Config files outside the
+project directory, such as the global config, still count by absolute path.
+Relative age key file paths still resolve against each worktree, so they do not
+share entries.
+
 A read can use a value cached under a stricter `--if-missing` (or
 `FNOX_IF_MISSING`) override, but not under a laxer one. From strictest:
 

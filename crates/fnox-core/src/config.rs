@@ -810,6 +810,13 @@ pub struct DaemonConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_across_commands: Option<bool>,
 
+    /// Share cached values between checkouts of one project, such as git
+    /// worktrees (default: false). Cache keys then name config files and the
+    /// working directory relative to the project directory instead of by
+    /// absolute path, so identical checkouts share entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_across_worktrees: Option<bool>,
+
     /// Choose a socket per invocation context or one shared by the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket_scope: Option<DaemonSocketScope>,
@@ -1912,6 +1919,9 @@ impl Config {
             }
             if overlay_daemon.share_across_commands.is_some() {
                 base_daemon.share_across_commands = overlay_daemon.share_across_commands;
+            }
+            if overlay_daemon.share_across_worktrees.is_some() {
+                base_daemon.share_across_worktrees = overlay_daemon.share_across_worktrees;
             }
             if overlay_daemon.socket_scope.is_some() {
                 base_daemon.socket_scope = overlay_daemon.socket_scope;
