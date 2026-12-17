@@ -162,8 +162,9 @@ impl BitwardenProvider {
             );
             token
         } else {
-            // BW_SESSION not found - this will cause bw to fail
-            tracing::error!(
+            // BW_SESSION not found. The caller may still resolve it from config and retry,
+            // so log at debug level; the returned auth error reports it if nothing recovers.
+            tracing::debug!(
                 "BW_SESSION token not found in environment. Set BW_SESSION=$(bw unlock --raw) or FNOX_BW_SESSION"
             );
             return Err(FnoxError::ProviderAuthFailed {
