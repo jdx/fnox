@@ -2543,17 +2543,10 @@ fn provider_reads_local_files(provider: &ProviderConfig) -> bool {
     match value.get("type").and_then(|t| t.as_str()) {
         Some("plain") => set("file"),
         // Identity files named relative to the declaring config differ per worktree
-        Some("age") => {
-            let relative = |v: &serde_json::Value| {
-                v.as_str()
-                    .is_some_and(|p| !Path::new(p).is_absolute() && !p.starts_with('~'))
-            };
-            value.get("key_file").is_some_and(relative)
-                || value
-                    .get("identities")
-                    .and_then(|i| i.as_object())
-                    .is_some_and(|i| i.values().any(relative))
-        }
+        // Identity files and references resolve against the declaring config,
+        // and merged layers may already have made them absolute, so any of
+        // them can name a different file per worktree.
+        Some("age") => set("key_file") || set("identities"),
         // The CLI falls back to the directory's `doppler setup` scope
         Some("doppler") => !(set("project") && set("config")),
         Some(
@@ -3735,9 +3728,11 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         assert!(provider_reads_local_files(&provider(serde_json::json!({
             "type": "age", "recipients": ["x"], "key_file": "keys.txt"
         }))));
-        assert!(!provider_reads_local_files(&provider(serde_json::json!({
-            "type": "age", "recipients": ["x"], "key_file": "/keys/age.txt",
-            "identities": {"a": "~/age.txt"}
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "key_file": {"secret": "KEY_PATH"}
+        }))));
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "key_file": "/abs/age.txt"
         }))));
         assert!(provider_reads_local_files(&provider(serde_json::json!({
             "type": "age", "recipients": ["x"], "identities": {"a": "keys/a.txt"}

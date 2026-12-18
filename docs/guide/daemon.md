@@ -66,7 +66,7 @@ or `fnox.local.toml` differs gets its own entries. Config files outside the
 project directory, such as the global config, still count by absolute path.
 Relative age key file paths still resolve against each worktree, so they do not
 share entries. Configs with a provider that reads local files (`plain` with
-`file`, `age` with a relative `key_file` or identity path, `doppler` without both `project` and `config`, `keepass`, `enpass`, `passage`, `password-store`, `foks`, `keeper-sm`,
+`file`, `age` with `key_file` or `identities`, `doppler` without both `project` and `config`, `keepass`, `enpass`, `passage`, `password-store`, `foks`, `keeper-sm`,
 `lua`) keep per-worktree entries, because each worktree may hold different file
 contents. Loading a config with an explicit `-c/--config` path has no project
 directory, so it does not share either.
