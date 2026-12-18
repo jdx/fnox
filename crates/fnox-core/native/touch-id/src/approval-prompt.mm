@@ -39,7 +39,11 @@ constexpr CFTimeInterval kTextShimmerLeadIn = 0.8;
 constexpr CFTimeInterval kTextShimmerSweep = 1.8;
 constexpr CFTimeInterval kTextShimmerRest = 5.2;
 constexpr CFTimeInterval kTextShimmerCycle = kTextShimmerSweep + kTextShimmerRest;
-constexpr auto kApprovalReadinessTimeout = std::chrono::seconds(5);
+// How long to wait for the user to bring the approval panel to the front. When fnox is
+// spawned from a background process, macOS may refuse to activate Fnox.app, so the user
+// has to find and click the panel themselves.
+constexpr auto kApprovalReadinessTimeout = std::chrono::seconds(120);
+constexpr auto kApprovalReactivationInterval = std::chrono::seconds(1);
 
 NSColor* FnoxBrandColor() {
   return [NSColor colorWithName:nil
@@ -1461,6 +1465,7 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
                                        return event;
                                      }];
     auto readinessDeadline = std::chrono::steady_clock::now() + kApprovalReadinessTimeout;
+    auto nextReactivation = std::chrono::steady_clock::now() + kApprovalReactivationInterval;
     bool hasActivated = NSApp.isActive;
     auto readiness = fnox::ApprovalReadinessStatus::kWaiting;
     while (readiness == fnox::ApprovalReadinessStatus::kWaiting) {
@@ -1479,6 +1484,12 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
       } else if (std::chrono::steady_clock::now() >= readinessDeadline) {
         readiness = fnox::ApprovalReadinessStatus::kUnavailable;
         break;
+      }
+      if (!NSApp.isActive && std::chrono::steady_clock::now() >= nextReactivation) {
+        // Keep asking: macOS may grant activation once the app is eligible.
+        [NSApp activate];
+        [panel makeKeyAndOrderFront:nil];
+        nextReactivation = std::chrono::steady_clock::now() + kApprovalReactivationInterval;
       }
       readiness = (NSApp.isActive && panel.isKeyWindow && panel.isVisible && panel.alphaValue > 0)
                       ? fnox::ApprovalReadinessStatus::kReady
