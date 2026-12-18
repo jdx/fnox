@@ -13,6 +13,7 @@
 #include "preview-mode.h"
 
 #include <algorithm>
+#include <unistd.h>
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -1467,6 +1468,7 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
     auto readinessDeadline = std::chrono::steady_clock::now() + kApprovalReadinessTimeout;
     auto nextReactivation = std::chrono::steady_clock::now() + kApprovalReactivationInterval;
     bool hasActivated = NSApp.isActive;
+    const pid_t parentPid = getppid();
     auto readiness = fnox::ApprovalReadinessStatus::kWaiting;
     while (readiness == fnox::ApprovalReadinessStatus::kWaiting) {
       const NSModalResponse response = [NSApp runModalSession:session];
@@ -1474,6 +1476,12 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
         cancelled = true;
       }
       if (cancelled) {
+        readiness = fnox::ApprovalReadinessStatus::kCancelled;
+        break;
+      }
+      // Stop surfacing the panel if the caller exited (timeout, kill) and we were reparented.
+      if (getppid() != parentPid) {
+        cancelled = true;
         readiness = fnox::ApprovalReadinessStatus::kCancelled;
         break;
       }
@@ -1485,7 +1493,8 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
         readiness = fnox::ApprovalReadinessStatus::kUnavailable;
         break;
       }
-      if (!NSApp.isActive && std::chrono::steady_clock::now() >= nextReactivation) {
+      // Only retry until the first activation; afterwards the user chose to switch away.
+      if (!hasActivated && std::chrono::steady_clock::now() >= nextReactivation) {
         // Keep asking: macOS may grant activation once the app is eligible.
         [NSApp activate];
         [panel makeKeyAndOrderFront:nil];
