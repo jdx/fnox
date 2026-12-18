@@ -1482,7 +1482,7 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
         break;
       }
       // The caller was killed or exited: we were reparented, so drop the abandoned prompt.
-      if (parentPid == 1 || getppid() != parentPid) {
+      if (getppid() != parentPid) {
         cancelled = true;
         readiness = fnox::ApprovalReadinessStatus::kCancelled;
         break;
