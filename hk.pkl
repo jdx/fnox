@@ -23,23 +23,7 @@ local linters = new Mapping<String, Step> {
     }
 
     // lints GitHub Actions workflows (jdx/arbitre, a maintained actionlint fork)
-    ["arbitre"] {
-        glob = List(
-            ".github/workflows/*.yml",
-            ".github/workflows/*.yaml",
-            ".github/actions/**/action.y*ml",
-            ".github/dependabot.y*ml"
-        )
-        batch = true
-        check = new CommandSpec {
-            command = "arbitre {{ files }}"
-            effect = "read"
-        }
-        fix = new CommandSpec {
-            command = "arbitre --fix {{ files }}"
-            effect = "write"
-        }
-    }
+    ["arbitre"] = Builtins.arbitre
 
     // define a custom linter
     ["pkl"] {
