@@ -1517,8 +1517,13 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
     }
     const bool authenticated =
         readiness == fnox::ApprovalReadinessStatus::kReady &&
-        context.AuthenticateWithEvents(reason, error, [&cancelled, &session, &context] {
+        context.AuthenticateWithEvents(reason, error, [&cancelled, &session, &context, parentPid] {
           if (cancelled) return;
+          if (getppid() != parentPid) {
+            cancelled = true;
+            context.Invalidate();
+            return;
+          }
           const NSModalResponse response = [NSApp runModalSession:session];
           if (response == NSModalResponseContinue) return;
           cancelled = true;
