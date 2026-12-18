@@ -309,17 +309,32 @@ jobs:
     steps:
       # Signing is opt-in until a SignPath organization exists. Without
       # SIGNPATH_ORGANIZATION_ID the unsigned Windows zips are published as-is.
+      #
+      # The test-signing policy signs with a self-signed certificate that Windows
+      # cannot chain to a trusted root, which adds roughly 600 ms to every launch of
+      # a signed binary. Requests under any policy other than release-signing are
+      # still submitted so the setup stays exercised, but their output is discarded
+      # and the unsigned zip is published instead.
       - name: Check SignPath configuration
         id: signpath
         shell: bash
         env:
           SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
         run: |
-          if [ -n "$SIGNPATH_ORGANIZATION_ID" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
+          echo "policy=${SIGNPATH_SIGNING_POLICY}" >> "$GITHUB_OUTPUT"
+          if [ -z "$SIGNPATH_ORGANIZATION_ID" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "publish-signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::SIGNPATH_ORGANIZATION_ID is not set; publishing unsigned Windows binaries."
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if [ "$SIGNPATH_SIGNING_POLICY" = "release-signing" ]; then
+            echo "publish-signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish-signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SignPath policy is ${SIGNPATH_SIGNING_POLICY}, not release-signing; the signed output is discarded and unsigned Windows binaries are published."
           fi
       # Only tagged runs may publish Windows binaries; a manual run from a branch is not a release.
       - name: Require a release tag
@@ -362,14 +377,14 @@ jobs:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: fnox
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          signing-policy-slug: ${{ steps.signpath.outputs.policy }}
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed
       # Fail the release rather than ship an unsigned or tampered fnox.exe.
       - name: Verify the Authenticode signature
-        if: steps.signpath.outputs.enabled == 'true'
+        if: steps.signpath.outputs.publish-signed == 'true'
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem signed -Filter 'fnox-*.zip')
@@ -381,9 +396,11 @@ jobs:
           Write-Host "Status: $($sig.Status); signer: $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { throw "fnox.exe signature is $($sig.Status)" }
       - name: Use unsigned zip
-        if: steps.signpath.outputs.enabled != 'true'
+        if: steps.signpath.outputs.publish-signed != 'true'
         shell: bash
         run: |
+          # Drop any output from a discarded (non-release) signing request.
+          rm -rf signed
           mkdir -p signed
           cp unsigned/fnox-*.zip signed/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
