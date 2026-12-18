@@ -13,6 +13,7 @@
 #include "preview-mode.h"
 
 #include <algorithm>
+#include <unistd.h>
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -39,7 +40,11 @@ constexpr CFTimeInterval kTextShimmerLeadIn = 0.8;
 constexpr CFTimeInterval kTextShimmerSweep = 1.8;
 constexpr CFTimeInterval kTextShimmerRest = 5.2;
 constexpr CFTimeInterval kTextShimmerCycle = kTextShimmerSweep + kTextShimmerRest;
-constexpr auto kApprovalReadinessTimeout = std::chrono::seconds(5);
+// How long to wait for the user to bring the approval panel to the front. When fnox is
+// spawned from a background process, macOS may refuse to activate Fnox.app, so the user
+// has to find and click the panel themselves.
+constexpr auto kApprovalReadinessTimeout = std::chrono::seconds(120);
+constexpr auto kApprovalReactivationInterval = std::chrono::seconds(1);
 
 NSColor* FnoxBrandColor() {
   return [NSColor colorWithName:nil
@@ -1020,6 +1025,8 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
                                    TouchIdAuthorization& context, std::string_view reason,
                                    TouchIdError& error) {
   @autoreleasepool {
+    // Captured first so a caller that exits while the panel is being built is still detected.
+    const pid_t parentPid = getppid();
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp finishLaunching];
@@ -1461,7 +1468,9 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
                                        return event;
                                      }];
     auto readinessDeadline = std::chrono::steady_clock::now() + kApprovalReadinessTimeout;
+    auto nextReactivation = std::chrono::steady_clock::now() + kApprovalReactivationInterval;
     bool hasActivated = NSApp.isActive;
+    const auto reactivationDeadline = readinessDeadline;
     auto readiness = fnox::ApprovalReadinessStatus::kWaiting;
     while (readiness == fnox::ApprovalReadinessStatus::kWaiting) {
       const NSModalResponse response = [NSApp runModalSession:session];
@@ -1472,6 +1481,12 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
         readiness = fnox::ApprovalReadinessStatus::kCancelled;
         break;
       }
+      // The caller was killed or exited: we were reparented, so drop the abandoned prompt.
+      if (getppid() != parentPid) {
+        cancelled = true;
+        readiness = fnox::ApprovalReadinessStatus::kCancelled;
+        break;
+      }
       // Bound failed initial activation, but allow switching away after activation.
       hasActivated = hasActivated || NSApp.isActive;
       if (hasActivated && !NSApp.isActive) {
@@ -1479,6 +1494,15 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
       } else if (std::chrono::steady_clock::now() >= readinessDeadline) {
         readiness = fnox::ApprovalReadinessStatus::kUnavailable;
         break;
+      }
+      // Retry activation only during the initial wait window, so a prompt the caller has
+      // abandoned does not keep surfacing indefinitely.
+      const auto now = std::chrono::steady_clock::now();
+      if (!NSApp.isActive && now < reactivationDeadline && now >= nextReactivation) {
+        // Keep asking: macOS may grant activation once the app is eligible.
+        [NSApp activate];
+        [panel makeKeyAndOrderFront:nil];
+        nextReactivation = std::chrono::steady_clock::now() + kApprovalReactivationInterval;
       }
       readiness = (NSApp.isActive && panel.isKeyWindow && panel.isVisible && panel.alphaValue > 0)
                       ? fnox::ApprovalReadinessStatus::kReady
@@ -1493,8 +1517,13 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
     }
     const bool authenticated =
         readiness == fnox::ApprovalReadinessStatus::kReady &&
-        context.AuthenticateWithEvents(reason, error, [&cancelled, &session, &context] {
+        context.AuthenticateWithEvents(reason, error, [&cancelled, &session, &context, parentPid] {
           if (cancelled) return;
+          if (getppid() != parentPid) {
+            cancelled = true;
+            context.Invalidate();
+            return;
+          }
           const NSModalResponse response = [NSApp runModalSession:session];
           if (response == NSModalResponseContinue) return;
           cancelled = true;
