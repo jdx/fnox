@@ -2533,6 +2533,58 @@ fn shares_cache_across_commands(config: &Config) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a provider may read files that differ between worktrees, which the
+/// cache key cannot see.
+fn provider_reads_local_files(provider: &ProviderConfig) -> bool {
+    let Ok(value) = serde_json::to_value(provider) else {
+        return true;
+    };
+    let set = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
+    match value.get("type").and_then(|t| t.as_str()) {
+        Some("plain") => set("file"),
+        // Identity files named relative to the declaring config differ per worktree
+        // Identity files and references resolve against the declaring config,
+        // and merged layers may already have made them absolute, so any of
+        // them can name a different file per worktree.
+        Some("age") => set("key_file") || set("identities") || set("identity"),
+        // The CLI falls back to the directory's `doppler setup` scope
+        Some("doppler") => !(set("project") && set("config")),
+        Some(
+            "keepass" | "enpass" | "passage" | "password-store" | "foks" | "keeper-sm" | "lua",
+        ) => true,
+        _ => false,
+    }
+}
+
+fn shares_cache_across_worktrees(config: &Config) -> bool {
+    config
+        .daemon
+        .as_ref()
+        .and_then(|daemon| daemon.share_across_worktrees)
+        .unwrap_or(false)
+        && !config
+            .providers
+            .values()
+            .chain(config.profiles.values().flat_map(|p| p.providers.values()))
+            .any(provider_reads_local_files)
+}
+
+/// `path` relative to the project directory when that is enabled and the path
+/// lies inside it, so checkouts of one project spell it alike.
+fn worktree_relative(config: &Config, path: &Path) -> PathBuf {
+    if shares_cache_across_worktrees(config)
+        && let Some(root) = &config.project_dir
+    {
+        let canonical = root.canonicalize().ok();
+        for root in std::iter::once(root).chain(canonical.as_ref()) {
+            if let Ok(rel) = path.strip_prefix(root) {
+                return PathBuf::from("<project>").join(rel);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn cache_purpose<'a>(config: &Config, purpose: &'a str) -> &'a str {
     if shares_cache_across_commands(config) {
         ""
@@ -2608,6 +2660,7 @@ fn key_paths(
         FnoxError::Config(format!("Failed to resolve request working directory: {e}"))
     })?;
     let age_key_file = age_key_file.map(|path| cwd.join(path));
+    let cwd = worktree_relative(config, &cwd);
     Ok((shared.then_some(cwd), age_key_file))
 }
 
@@ -2702,6 +2755,28 @@ fn fingerprint_with(
     hasher.finalize().to_hex().to_string()
 }
 
+/// A relative credentials path resolves against the working directory, so
+/// checkouts holding different files there must not share entries: the
+/// directory stays in the key when sharing across worktrees is on.
+fn relative_credentials_cwd(config: &Config, env: &[(String, String)]) -> Option<PathBuf> {
+    if !shares_cache_across_worktrees(config) {
+        return None;
+    }
+    env.iter()
+        .any(|(key, value)| {
+            matches!(
+                key.as_str(),
+                "GOOGLE_APPLICATION_CREDENTIALS"
+                    | "AZURE_FEDERATED_TOKEN_FILE"
+                    | "AWS_SHARED_CREDENTIALS_FILE"
+                    | "AWS_CONFIG_FILE"
+                    | "AWS_WEB_IDENTITY_TOKEN_FILE"
+            ) && !Path::new(value).is_absolute()
+        })
+        .then(|| Path::new(".").canonicalize().ok())
+        .flatten()
+}
+
 fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut paths = HashSet::new();
@@ -2737,13 +2812,18 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
             }
         }
     }
-    let mut paths: Vec<_> = paths.into_iter().collect();
+    // Order by the spelling that is hashed, so checkouts at different
+    // locations hash the same files in the same order.
+    let mut paths: Vec<_> = paths
+        .into_iter()
+        .map(|path| (worktree_relative(config, &path), path))
+        .collect();
     paths.sort();
     // The content each file had when this config parsed it, not as it is
     // now: a client that resolves with this config must not store its values
     // under the fingerprint of an edit it never saw.
-    for path in paths {
-        hasher.update(path.to_string_lossy().as_bytes());
+    for (spelled, path) in paths {
+        hasher.update(spelled.to_string_lossy().as_bytes());
         match config.loaded_file_digest(&path) {
             Some(digest) => hasher.update(digest.as_bytes()),
             // A file this config didn't parse counts only by being there
@@ -2778,6 +2858,10 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
         hasher.update(b"max_cache_ttl");
         hasher.update(daemon.max_cache_ttl.as_deref().unwrap_or("").as_bytes());
     }
+    if let Some(cwd) = relative_credentials_cwd(config, env) {
+        hasher.update(b"\0credentials-cwd\0");
+        hasher.update(cwd.as_os_str().as_encoded_bytes());
+    }
     let mut env = env.to_vec();
     env.sort_by(|a, b| a.0.cmp(&b.0));
     for (key, value) in env {
@@ -2796,6 +2880,10 @@ fn provider_env_key(key: &str) -> bool {
             | "AWS_SECRET_ACCESS_KEY"
             | "AWS_SESSION_TOKEN"
             | "AWS_PROFILE"
+            | "AWS_SHARED_CREDENTIALS_FILE"
+            | "AWS_CONFIG_FILE"
+            | "AWS_WEB_IDENTITY_TOKEN_FILE"
+            | "AWS_ROLE_ARN"
             | "AWS_REGION"
             | "AWS_DEFAULT_REGION"
             | "OP_SERVICE_ACCOUNT_TOKEN"
@@ -3140,7 +3228,8 @@ mod tests {
         ResolveBatchRequest, ResolveContext, ResolveEnvRequest, Response, accepted_if_missing,
         cache_key, cache_ttls, config_fingerprint, foreground_resolution_if_needed, format_entries,
         lookup_fingerprints, normalize_if_missing, parse_duration, process_request,
-        request_fingerprint, resolve_env_response, resolve_with_cache, store_resolved_values,
+        provider_reads_local_files, relative_credentials_cwd, request_fingerprint,
+        resolve_env_response, resolve_with_cache, store_resolved_values,
     };
     use fnox_client::document::EnvScope;
     use fnox_client::path::RuntimeEnv;
@@ -3605,6 +3694,141 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         };
         assert_ne!(with("yk1"), with("recovery"));
         assert_ne!(with("yk1"), config_fingerprint(&config, &[]).unwrap());
+    }
+
+    #[test]
+    fn config_fingerprint_shares_identical_worktrees_when_enabled() {
+        let make = |name: &str, share: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("fnox.toml");
+            let daemon = if share {
+                "[daemon]\nshare_across_worktrees = true\n"
+            } else {
+                ""
+            };
+            std::fs::write(&path, format!(
+                    "root = true\ndefault_provider = \"p\"\n{daemon}[providers.p]\ntype = \"plain\"\n[secrets]\nS = {{ value = \"x\" }}\n"
+                )).unwrap();
+            let config = Config::load_discovered_from(&root, false).unwrap();
+            (dir, config)
+        };
+        let (_a, a) = make("a", true);
+        let (_b, b) = make("b", true);
+        assert_eq!(
+            config_fingerprint(&a, &[]).unwrap(),
+            config_fingerprint(&b, &[]).unwrap()
+        );
+        let (_c, c) = make("a", false);
+        let (_d, d) = make("b", false);
+        assert_ne!(
+            config_fingerprint(&c, &[]).unwrap(),
+            config_fingerprint(&d, &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn config_fingerprint_keeps_worktrees_apart_for_local_file_providers() {
+        let make = |name: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("s.env"), format!("S={name}\n")).unwrap();
+            std::fs::write(
+                root.join("fnox.toml"),
+                "root = true\ndefault_provider = \"p\"\n[daemon]\nshare_across_worktrees = true\n[providers.p]\ntype = \"plain\"\nfile = \"s.env\"\nformat = \"dotenv\"\n[secrets]\nS = { value = \"S\" }\n",
+            )
+            .unwrap();
+            let config = Config::load_discovered_from(&root, false).unwrap();
+            (dir, config)
+        };
+        let (_a, a) = make("a");
+        let (_b, b) = make("b");
+        assert_ne!(
+            config_fingerprint(&a, &[]).unwrap(),
+            config_fingerprint(&b, &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn local_scope_providers_disable_worktree_sharing() {
+        let provider =
+            |json: serde_json::Value| -> ProviderConfig { serde_json::from_value(json).unwrap() };
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "key_file": "keys.txt"
+        }))));
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "key_file": {"secret": "KEY_PATH"}
+        }))));
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "key_file": "/abs/age.txt"
+        }))));
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "identity": {"provider": "k", "value": "v"}
+        }))));
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "identities": {"a": "keys/a.txt"}
+        }))));
+        assert!(provider_reads_local_files(&provider(
+            serde_json::json!({"type": "doppler"})
+        )));
+        assert!(!provider_reads_local_files(&provider(serde_json::json!({
+            "type": "doppler", "project": "p", "config": "c"
+        }))));
+    }
+
+    #[test]
+    fn relative_google_credentials_keep_the_working_directory() {
+        let mut config = Config::default();
+        let env = |value: &str| {
+            vec![(
+                "GOOGLE_APPLICATION_CREDENTIALS".to_string(),
+                value.to_string(),
+            )]
+        };
+        assert!(relative_credentials_cwd(&config, &env("cred.json")).is_none());
+        config.daemon = Some(crate::config::DaemonConfig {
+            share_across_worktrees: Some(true),
+            ..Default::default()
+        });
+        assert!(relative_credentials_cwd(&config, &env("cred.json")).is_some());
+        let absolute = std::env::temp_dir().join("cred.json");
+        assert!(relative_credentials_cwd(&config, &env(absolute.to_str().unwrap())).is_none());
+        for key in [
+            "AZURE_FEDERATED_TOKEN_FILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_CONFIG_FILE",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+        ] {
+            let relative = vec![(key.to_string(), "cred".to_string())];
+            assert!(relative_credentials_cwd(&config, &relative).is_some());
+        }
+        assert!(relative_credentials_cwd(&config, &[]).is_none());
+    }
+
+    #[test]
+    fn config_fingerprint_tracks_aws_web_identity_role() {
+        let fingerprint = |role: &str, share: bool| {
+            let mut config = Config::default();
+            config.daemon = share.then(|| crate::config::DaemonConfig {
+                share_across_worktrees: Some(true),
+                ..Default::default()
+            });
+            let token = std::env::temp_dir().join("token").display().to_string();
+            config_fingerprint(
+                &config,
+                &[
+                    ("AWS_WEB_IDENTITY_TOKEN_FILE".to_string(), token),
+                    ("AWS_ROLE_ARN".to_string(), role.to_string()),
+                ],
+            )
+            .unwrap()
+        };
+        for share in [false, true] {
+            assert_ne!(fingerprint("role-a", share), fingerprint("role-b", share));
+            assert_eq!(fingerprint("role-a", share), fingerprint("role-a", share));
+        }
     }
 
     #[test]

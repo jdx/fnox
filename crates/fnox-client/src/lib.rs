@@ -73,10 +73,12 @@ pub use path::{CliFlags, RuntimeEnv, SocketKey};
 /// Version 8 adds `cache_ttl` and `max_cache_ttl` config fields and the
 /// `entries` list in `status`, which a daemon from before that rejects or omits.
 /// Version 9 adds daemon socket scope and cross-command cache configuration.
-pub const WIRE_VERSION: u8 = 9;
+/// Version 10 adds the `share_across_worktrees` config field and changes the
+/// fingerprint when it is set.
+pub const WIRE_VERSION: u8 = 10;
 
 /// The oldest protocol this crate talks to.
-pub const MIN_PROTOCOL: u32 = 9;
+pub const MIN_PROTOCOL: u32 = 10;
 
 /// Whether fnox's daemon runs on this platform: Linux, macOS, FreeBSD, OpenBSD
 /// and Windows.

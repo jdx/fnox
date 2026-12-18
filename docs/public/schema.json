@@ -2560,6 +2560,10 @@
           "description": "Reuse cached values across eligible read commands.",
           "type": ["boolean", "null"]
         },
+        "share_across_worktrees": {
+          "description": "Share cached values between checkouts of one project, such as git\nworktrees (default: false). Cache keys then name config files and the\nworking directory relative to the project directory instead of by\nabsolute path, so identical checkouts share entries.",
+          "type": ["boolean", "null"]
+        },
         "socket_scope": {
           "description": "Choose a socket per invocation context or one shared by the user.",
           "anyOf": [

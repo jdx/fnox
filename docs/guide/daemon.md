@@ -47,6 +47,30 @@ flags for the same global configuration directory and socket directory. Cache
 entries still distinguish profiles, `--no-defaults`, age key paths, and
 missing-value overrides. Warm and read from the same directory.
 
+### Git worktrees
+
+Cache keys normally include the absolute path of each config file, so every git
+worktree of a project gets its own entries and prompts again. Set
+`share_across_worktrees = true` to key project config files, and the working
+directory when `share_across_commands` is on, by path relative to the project
+directory instead:
+
+```toml
+[daemon]
+enabled = true
+share_across_worktrees = true
+```
+
+Entries are still keyed by each file's content, so a worktree whose `fnox.toml`
+or `fnox.local.toml` differs gets its own entries. Config files outside the
+project directory, such as the global config, still count by absolute path.
+Relative age key file paths still resolve against each worktree, so they do not
+share entries. Configs with a provider that reads local files (`plain` with
+`file`, `age` with `key_file` or `identities`, `doppler` without both `project` and `config`, `keepass`, `enpass`, `passage`, `password-store`, `foks`, `keeper-sm`,
+`lua`) keep per-worktree entries, because each worktree may hold different file
+contents. A relative `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_FEDERATED_TOKEN_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE` or `AWS_WEB_IDENTITY_TOKEN_FILE` keeps the working directory in the key too. Loading a config with an explicit `-c/--config` path has no project
+directory, so it does not share either.
+
 A read can use a value cached under a stricter `--if-missing` (or
 `FNOX_IF_MISSING`) override, but not under a laxer one. From strictest:
 
@@ -198,7 +222,7 @@ Rules for client authors:
 - Send exactly the environment you would give `fnox env --json`. The cache is keyed on `FNOX_*` and provider credential variables, so a different environment always misses.
 - A `disabled` answer means this project, or `FNOX_DAEMON=off` in the request, doesn't use the daemon. Resolve directly.
 
-The wire protocol is version 9. After upgrading fnox, the old daemon keeps running until its idle timeout, and the first command after the upgrade starts a new one with an empty cache.
+The wire protocol is version 10. After upgrading fnox, the old daemon keeps running until its idle timeout, and the first command after the upgrade starts a new one with an empty cache.
 
 ## Daemon or sync?
 
