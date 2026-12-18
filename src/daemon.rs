@@ -3808,6 +3808,32 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
     }
 
     #[test]
+    fn config_fingerprint_tracks_aws_web_identity_role() {
+        let fingerprint = |role: &str, share: bool| {
+            let config = Config {
+                daemon: share.then(|| crate::config::DaemonConfig {
+                    share_across_worktrees: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let token = std::env::temp_dir().join("token").display().to_string();
+            config_fingerprint(
+                &config,
+                &[
+                    ("AWS_WEB_IDENTITY_TOKEN_FILE".to_string(), token),
+                    ("AWS_ROLE_ARN".to_string(), role.to_string()),
+                ],
+            )
+            .unwrap()
+        };
+        for share in [false, true] {
+            assert_ne!(fingerprint("role-a", share), fingerprint("role-b", share));
+            assert_eq!(fingerprint("role-a", share), fingerprint("role-a", share));
+        }
+    }
+
+    #[test]
     fn config_fingerprint_tracks_daemon_cache_ttls() {
         let mut config = Config::default();
         let none = config_fingerprint(&config, &[]).unwrap();
