@@ -1,6 +1,46 @@
 # Changelog
 
-## [1.53.0](https://github.com/jdx/fnox/compare/v1.52.0..v1.53.0) - 2026-12-14
+## [1.54.0](https://github.com/jdx/fnox/compare/v1.53.0..v1.54.0) - 2026-12-18
+
+### 🚀 Features
+
+- **(config)** share daemon cache across git worktrees of one project by [@jdx](https://github.com/jdx) in [#1407](https://github.com/jdx/fnox/pull/1407)
+- **(proxy)** add sandbox_readable to make sandbox reads deny-by-default by [@jdx](https://github.com/jdx) in [#1392](https://github.com/jdx/fnox/pull/1392)
+- **(set)** add flags for env, as_file, read_only, json_path, line and cache TTLs by [@jdx](https://github.com/jdx) in [#1388](https://github.com/jdx/fnox/pull/1388)
+
+### 🐛 Bug Fixes
+
+- **(aws-ps)** resolve versioned and labeled references in fnox exec and export by [@jdx](https://github.com/jdx) in [#1394](https://github.com/jdx/fnox/pull/1394)
+- **(bitwarden)** stop logging an ERROR when BW_SESSION is resolved from config by [@jdx](https://github.com/jdx) in [#1405](https://github.com/jdx/fnox/pull/1405)
+- **(doppler)** keep leading and trailing whitespace in a single Doppler secret by [@jdx](https://github.com/jdx) in [#1395](https://github.com/jdx/fnox/pull/1395)
+- **(keychain)** wait longer for the Touch ID approval panel to be focused by [@jdx](https://github.com/jdx) in [#1409](https://github.com/jdx/fnox/pull/1409)
+- **(set)** prompt for a value when metadata flags create a new secret by [@jdx](https://github.com/jdx) in [#1387](https://github.com/jdx/fnox/pull/1387)
+
+### 📚 Documentation
+
+- **(age)** explain per-command identity selection and FNOX_AGE_KEY_FILE precedence by [@jdx](https://github.com/jdx) in [#1389](https://github.com/jdx/fnox/pull/1389)
+
+### 🔍 Other Changes
+
+- check daily for a week-old release to follow by [@jdx](https://github.com/jdx) in [#1402](https://github.com/jdx/fnox/pull/1402)
+- replace jactionlint with arbitre by [@jdx](https://github.com/jdx) in [#1410](https://github.com/jdx/fnox/pull/1410)
+- use the hk arbitre builtin by [@jdx](https://github.com/jdx) in [#1412](https://github.com/jdx/fnox/pull/1412)
+- set minimum_release_age = "0s" for arbitre by [@jdx](https://github.com/jdx) in [#1413](https://github.com/jdx/fnox/pull/1413)
+- publish unsigned Windows binaries unless signed with release-signing by [@jdx](https://github.com/jdx) in [#1414](https://github.com/jdx/fnox/pull/1414)
+
+### 📦️ Dependency Updates
+
+- bump mbx to 2.2.0 by [@jdx](https://github.com/jdx) in [#1393](https://github.com/jdx/fnox/pull/1393)
+- update rust crate walkdir to v3 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1398](https://github.com/jdx/fnox/pull/1398)
+- update dependency hk to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1396](https://github.com/jdx/fnox/pull/1396)
+- update github actions by [@renovate[bot]](https://github.com/renovate[bot]) in [#1397](https://github.com/jdx/fnox/pull/1397)
+- build the proxy TLS config with an explicit crypto provider by [@jdx](https://github.com/jdx) in [#1400](https://github.com/jdx/fnox/pull/1400)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1399](https://github.com/jdx/fnox/pull/1399)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1401](https://github.com/jdx/fnox/pull/1401)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1403](https://github.com/jdx/fnox/pull/1403)
+- update rust crate usage-rs to v7.6.1 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1411](https://github.com/jdx/fnox/pull/1411)
+
+## [1.53.0](https://github.com/jdx/fnox/compare/v1.52.0..v1.53.0) - 2026-12-15
 
 ### 🚀 Features
 
