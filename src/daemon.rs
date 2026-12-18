@@ -2764,7 +2764,12 @@ fn relative_credentials_cwd(config: &Config, env: &[(String, String)]) -> Option
     }
     env.iter()
         .any(|(key, value)| {
-            key == "GOOGLE_APPLICATION_CREDENTIALS" && !Path::new(value).is_absolute()
+            matches!(
+                key.as_str(),
+                "GOOGLE_APPLICATION_CREDENTIALS"
+                    | "AZURE_FEDERATED_TOKEN_FILE"
+                    | "AWS_SHARED_CREDENTIALS_FILE"
+            ) && !Path::new(value).is_absolute()
         })
         .then(|| Path::new(".").canonicalize().ok())
         .flatten()
@@ -3782,7 +3787,12 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             ..Default::default()
         });
         assert!(relative_credentials_cwd(&config, &env("cred.json")).is_some());
-        assert!(relative_credentials_cwd(&config, &env("/abs/cred.json")).is_none());
+        let absolute = std::env::temp_dir().join("cred.json");
+        assert!(relative_credentials_cwd(&config, &env(absolute.to_str().unwrap())).is_none());
+        for key in ["AZURE_FEDERATED_TOKEN_FILE", "AWS_SHARED_CREDENTIALS_FILE"] {
+            let relative = vec![(key.to_string(), "cred".to_string())];
+            assert!(relative_credentials_cwd(&config, &relative).is_some());
+        }
         assert!(relative_credentials_cwd(&config, &[]).is_none());
     }
 
