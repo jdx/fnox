@@ -2546,7 +2546,7 @@ fn provider_reads_local_files(provider: &ProviderConfig) -> bool {
         // Identity files and references resolve against the declaring config,
         // and merged layers may already have made them absolute, so any of
         // them can name a different file per worktree.
-        Some("age") => set("key_file") || set("identities"),
+        Some("age") => set("key_file") || set("identities") || set("identity"),
         // The CLI falls back to the directory's `doppler setup` scope
         Some("doppler") => !(set("project") && set("config")),
         Some(
@@ -2755,6 +2755,21 @@ fn fingerprint_with(
     hasher.finalize().to_hex().to_string()
 }
 
+/// A relative credentials path resolves against the working directory, so
+/// checkouts holding different files there must not share entries: the
+/// directory stays in the key when sharing across worktrees is on.
+fn relative_credentials_cwd(config: &Config, env: &[(String, String)]) -> Option<PathBuf> {
+    if !shares_cache_across_worktrees(config) {
+        return None;
+    }
+    env.iter()
+        .any(|(key, value)| {
+            key == "GOOGLE_APPLICATION_CREDENTIALS" && !Path::new(value).is_absolute()
+        })
+        .then(|| Path::new(".").canonicalize().ok())
+        .flatten()
+}
+
 fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut paths = HashSet::new();
@@ -2835,6 +2850,10 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
         hasher.update(daemon.cache_ttl.as_deref().unwrap_or("").as_bytes());
         hasher.update(b"max_cache_ttl");
         hasher.update(daemon.max_cache_ttl.as_deref().unwrap_or("").as_bytes());
+    }
+    if let Some(cwd) = relative_credentials_cwd(config, env) {
+        hasher.update(b"\0credentials-cwd\0");
+        hasher.update(cwd.as_os_str().as_encoded_bytes());
     }
     let mut env = env.to_vec();
     env.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3198,8 +3217,8 @@ mod tests {
         ResolveBatchRequest, ResolveContext, ResolveEnvRequest, Response, accepted_if_missing,
         cache_key, cache_ttls, config_fingerprint, foreground_resolution_if_needed, format_entries,
         lookup_fingerprints, normalize_if_missing, parse_duration, process_request,
-        provider_reads_local_files, request_fingerprint, resolve_env_response, resolve_with_cache,
-        store_resolved_values,
+        provider_reads_local_files, relative_credentials_cwd, request_fingerprint,
+        resolve_env_response, resolve_with_cache, store_resolved_values,
     };
     use fnox_client::document::EnvScope;
     use fnox_client::path::RuntimeEnv;
@@ -3735,6 +3754,9 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             "type": "age", "recipients": ["x"], "key_file": "/abs/age.txt"
         }))));
         assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "identity": {"provider": "k", "value": "v"}
+        }))));
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
             "type": "age", "recipients": ["x"], "identities": {"a": "keys/a.txt"}
         }))));
         assert!(provider_reads_local_files(&provider(
@@ -3743,6 +3765,25 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         assert!(!provider_reads_local_files(&provider(serde_json::json!({
             "type": "doppler", "project": "p", "config": "c"
         }))));
+    }
+
+    #[test]
+    fn relative_google_credentials_keep_the_working_directory() {
+        let mut config = Config::default();
+        let env = |value: &str| {
+            vec![(
+                "GOOGLE_APPLICATION_CREDENTIALS".to_string(),
+                value.to_string(),
+            )]
+        };
+        assert!(relative_credentials_cwd(&config, &env("cred.json")).is_none());
+        config.daemon = Some(crate::config::DaemonConfig {
+            share_across_worktrees: Some(true),
+            ..Default::default()
+        });
+        assert!(relative_credentials_cwd(&config, &env("cred.json")).is_some());
+        assert!(relative_credentials_cwd(&config, &env("/abs/cred.json")).is_none());
+        assert!(relative_credentials_cwd(&config, &[]).is_none());
     }
 
     #[test]
