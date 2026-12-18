@@ -2769,6 +2769,8 @@ fn relative_credentials_cwd(config: &Config, env: &[(String, String)]) -> Option
                 "GOOGLE_APPLICATION_CREDENTIALS"
                     | "AZURE_FEDERATED_TOKEN_FILE"
                     | "AWS_SHARED_CREDENTIALS_FILE"
+                    | "AWS_CONFIG_FILE"
+                    | "AWS_WEB_IDENTITY_TOKEN_FILE"
             ) && !Path::new(value).is_absolute()
         })
         .then(|| Path::new(".").canonicalize().ok())
@@ -2878,6 +2880,9 @@ fn provider_env_key(key: &str) -> bool {
             | "AWS_SECRET_ACCESS_KEY"
             | "AWS_SESSION_TOKEN"
             | "AWS_PROFILE"
+            | "AWS_SHARED_CREDENTIALS_FILE"
+            | "AWS_CONFIG_FILE"
+            | "AWS_WEB_IDENTITY_TOKEN_FILE"
             | "AWS_REGION"
             | "AWS_DEFAULT_REGION"
             | "OP_SERVICE_ACCOUNT_TOKEN"
@@ -3789,7 +3794,12 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         assert!(relative_credentials_cwd(&config, &env("cred.json")).is_some());
         let absolute = std::env::temp_dir().join("cred.json");
         assert!(relative_credentials_cwd(&config, &env(absolute.to_str().unwrap())).is_none());
-        for key in ["AZURE_FEDERATED_TOKEN_FILE", "AWS_SHARED_CREDENTIALS_FILE"] {
+        for key in [
+            "AZURE_FEDERATED_TOKEN_FILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_CONFIG_FILE",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+        ] {
             let relative = vec![(key.to_string(), "cred".to_string())];
             assert!(relative_credentials_cwd(&config, &relative).is_some());
         }

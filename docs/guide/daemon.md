@@ -68,7 +68,7 @@ Relative age key file paths still resolve against each worktree, so they do not
 share entries. Configs with a provider that reads local files (`plain` with
 `file`, `age` with `key_file` or `identities`, `doppler` without both `project` and `config`, `keepass`, `enpass`, `passage`, `password-store`, `foks`, `keeper-sm`,
 `lua`) keep per-worktree entries, because each worktree may hold different file
-contents. A relative `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_FEDERATED_TOKEN_FILE` or `AWS_SHARED_CREDENTIALS_FILE` keeps the working directory in the key too. Loading a config with an explicit `-c/--config` path has no project
+contents. A relative `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_FEDERATED_TOKEN_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE` or `AWS_WEB_IDENTITY_TOKEN_FILE` keeps the working directory in the key too. Loading a config with an explicit `-c/--config` path has no project
 directory, so it does not share either.
 
 A read can use a value cached under a stricter `--if-missing` (or
