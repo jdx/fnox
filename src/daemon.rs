@@ -2533,12 +2533,33 @@ fn shares_cache_across_commands(config: &Config) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a provider may read files that differ between worktrees, which the
+/// cache key cannot see.
+fn provider_reads_local_files(provider: &ProviderConfig) -> bool {
+    let Ok(value) = serde_json::to_value(provider) else {
+        return true;
+    };
+    let set = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
+    match value.get("type").and_then(|t| t.as_str()) {
+        Some("plain") => set("file"),
+        Some(
+            "keepass" | "enpass" | "passage" | "password-store" | "foks" | "keeper-sm" | "lua",
+        ) => true,
+        _ => false,
+    }
+}
+
 fn shares_cache_across_worktrees(config: &Config) -> bool {
     config
         .daemon
         .as_ref()
         .and_then(|daemon| daemon.share_across_worktrees)
         .unwrap_or(false)
+        && !config
+            .providers
+            .values()
+            .chain(config.profiles.values().flat_map(|p| p.providers.values()))
+            .any(provider_reads_local_files)
 }
 
 /// `path` relative to the project directory when that is enabled and the path
@@ -2762,17 +2783,18 @@ fn config_fingerprint(config: &Config, env: &[(String, String)]) -> Result<Strin
             }
         }
     }
-    let mut paths: Vec<_> = paths.into_iter().collect();
+    // Order by the spelling that is hashed, so checkouts at different
+    // locations hash the same files in the same order.
+    let mut paths: Vec<_> = paths
+        .into_iter()
+        .map(|path| (worktree_relative(config, &path), path))
+        .collect();
     paths.sort();
     // The content each file had when this config parsed it, not as it is
     // now: a client that resolves with this config must not store its values
     // under the fingerprint of an edit it never saw.
-    for path in paths {
-        hasher.update(
-            worktree_relative(config, &path)
-                .to_string_lossy()
-                .as_bytes(),
-        );
+    for (spelled, path) in paths {
+        hasher.update(spelled.to_string_lossy().as_bytes());
         match config.loaded_file_digest(&path) {
             Some(digest) => hasher.update(digest.as_bytes()),
             // A file this config didn't parse counts only by being there
@@ -3665,6 +3687,29 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         assert_ne!(
             config_fingerprint(&c, &[]).unwrap(),
             config_fingerprint(&d, &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn config_fingerprint_keeps_worktrees_apart_for_local_file_providers() {
+        let make = |name: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("s.env"), format!("S={name}\n")).unwrap();
+            std::fs::write(
+                root.join("fnox.toml"),
+                "root = true\ndefault_provider = \"p\"\n[daemon]\nshare_across_worktrees = true\n[providers.p]\ntype = \"plain\"\nfile = \"s.env\"\nformat = \"dotenv\"\n[secrets]\nS = { value = \"S\" }\n",
+            )
+            .unwrap();
+            let config = Config::load_discovered_from(&root, false).unwrap();
+            (dir, config)
+        };
+        let (_a, a) = make("a");
+        let (_b, b) = make("b");
+        assert_ne!(
+            config_fingerprint(&a, &[]).unwrap(),
+            config_fingerprint(&b, &[]).unwrap()
         );
     }
 

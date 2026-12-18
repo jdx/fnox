@@ -436,15 +436,15 @@ mod tests {
         let sock = |k: SocketKey| k.socket_path(&rt()).to_string_lossy().into_owned();
         assert_eq!(
             sock(key(&["default"])),
-            format!("{dir}/dd3096802e850836-fnoxd.sock")
+            format!("{dir}/f19e7fa696a9530c-fnoxd.sock")
         );
         assert_eq!(
             sock(key(&["dev", "prod"])),
-            format!("{dir}/5769c186f21b4c9b-fnoxd.sock")
+            format!("{dir}/5a65112081e647d4-fnoxd.sock")
         );
         assert_eq!(
             sock(SocketKey::new(&s(&["default"]), true, None, None)),
-            format!("{dir}/77760288df09b4d9-fnoxd.sock")
+            format!("{dir}/f29a3be8ec7ef2e9-fnoxd.sock")
         );
         assert_eq!(
             sock(SocketKey::new(
@@ -453,7 +453,7 @@ mod tests {
                 Some("x".into()),
                 None
             )),
-            format!("{dir}/ce27609c96e05dcd-fnoxd.sock")
+            format!("{dir}/93a07e6de58b74c7-fnoxd.sock")
         );
         assert_eq!(
             sock(SocketKey::new(
@@ -462,7 +462,7 @@ mod tests {
                 None,
                 Some("x".into())
             )),
-            format!("{dir}/c78afd869426af0a-fnoxd.sock")
+            format!("{dir}/20fb1122b6a81cea-fnoxd.sock")
         );
     }
 
@@ -472,7 +472,7 @@ mod tests {
     fn socket_hash_preimage_layout() {
         let mut pre = Vec::new();
         pre.extend_from_slice(b"fnoxd-socket\0");
-        pre.push(9);
+        pre.push(10);
         pre.extend_from_slice(&7u64.to_le_bytes());
         pre.extend_from_slice(b"default");
         pre.extend_from_slice(&1u64.to_le_bytes());

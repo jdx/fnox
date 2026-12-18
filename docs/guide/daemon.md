@@ -65,7 +65,11 @@ Entries are still keyed by each file's content, so a worktree whose `fnox.toml`
 or `fnox.local.toml` differs gets its own entries. Config files outside the
 project directory, such as the global config, still count by absolute path.
 Relative age key file paths still resolve against each worktree, so they do not
-share entries.
+share entries. Configs with a provider that reads local files (`plain` with
+`file`, `keepass`, `enpass`, `passage`, `password-store`, `foks`, `keeper-sm`,
+`lua`) keep per-worktree entries, because each worktree may hold different file
+contents. Loading a config with an explicit `-c/--config` path has no project
+directory, so it does not share either.
 
 A read can use a value cached under a stricter `--if-missing` (or
 `FNOX_IF_MISSING`) override, but not under a laxer one. From strictest:
@@ -218,7 +222,7 @@ Rules for client authors:
 - Send exactly the environment you would give `fnox env --json`. The cache is keyed on `FNOX_*` and provider credential variables, so a different environment always misses.
 - A `disabled` answer means this project, or `FNOX_DAEMON=off` in the request, doesn't use the daemon. Resolve directly.
 
-The wire protocol is version 9. After upgrading fnox, the old daemon keeps running until its idle timeout, and the first command after the upgrade starts a new one with an empty cache.
+The wire protocol is version 10. After upgrading fnox, the old daemon keeps running until its idle timeout, and the first command after the upgrade starts a new one with an empty cache.
 
 ## Daemon or sync?
 
