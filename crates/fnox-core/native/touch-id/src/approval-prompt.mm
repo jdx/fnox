@@ -13,6 +13,7 @@
 #include "preview-mode.h"
 
 #include <algorithm>
+#include <unistd.h>
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -1024,6 +1025,8 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
                                    TouchIdAuthorization& context, std::string_view reason,
                                    TouchIdError& error) {
   @autoreleasepool {
+    // Captured first so a caller that exits while the panel is being built is still detected.
+    const pid_t parentPid = getppid();
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp finishLaunching];
@@ -1475,6 +1478,12 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
         cancelled = true;
       }
       if (cancelled) {
+        readiness = fnox::ApprovalReadinessStatus::kCancelled;
+        break;
+      }
+      // The caller was killed or exited: we were reparented, so drop the abandoned prompt.
+      if (parentPid == 1 || getppid() != parentPid) {
+        cancelled = true;
         readiness = fnox::ApprovalReadinessStatus::kCancelled;
         break;
       }
