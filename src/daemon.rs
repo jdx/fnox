@@ -2883,6 +2883,7 @@ fn provider_env_key(key: &str) -> bool {
             | "AWS_SHARED_CREDENTIALS_FILE"
             | "AWS_CONFIG_FILE"
             | "AWS_WEB_IDENTITY_TOKEN_FILE"
+            | "AWS_ROLE_ARN"
             | "AWS_REGION"
             | "AWS_DEFAULT_REGION"
             | "OP_SERVICE_ACCOUNT_TOKEN"
