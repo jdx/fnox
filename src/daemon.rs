@@ -3810,13 +3810,11 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
     #[test]
     fn config_fingerprint_tracks_aws_web_identity_role() {
         let fingerprint = |role: &str, share: bool| {
-            let config = Config {
-                daemon: share.then(|| crate::config::DaemonConfig {
-                    share_across_worktrees: Some(true),
-                    ..Default::default()
-                }),
+            let mut config = Config::default();
+            config.daemon = share.then(|| crate::config::DaemonConfig {
+                share_across_worktrees: Some(true),
                 ..Default::default()
-            };
+            });
             let token = std::env::temp_dir().join("token").display().to_string();
             config_fingerprint(
                 &config,
