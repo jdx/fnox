@@ -2542,6 +2542,10 @@ fn provider_reads_local_files(provider: &ProviderConfig) -> bool {
     let set = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
     match value.get("type").and_then(|t| t.as_str()) {
         Some("plain") => set("file"),
+        // Identity files named relative to the declaring config differ per worktree
+        Some("age") => set("key_file") || set("identities"),
+        // The CLI falls back to the directory's `doppler setup` scope
+        Some("doppler") => !(set("project") && set("config")),
         Some(
             "keepass" | "enpass" | "passage" | "password-store" | "foks" | "keeper-sm" | "lua",
         ) => true,
@@ -3191,7 +3195,8 @@ mod tests {
         ResolveBatchRequest, ResolveContext, ResolveEnvRequest, Response, accepted_if_missing,
         cache_key, cache_ttls, config_fingerprint, foreground_resolution_if_needed, format_entries,
         lookup_fingerprints, normalize_if_missing, parse_duration, process_request,
-        request_fingerprint, resolve_env_response, resolve_with_cache, store_resolved_values,
+        provider_reads_local_files, request_fingerprint, resolve_env_response, resolve_with_cache,
+        store_resolved_values,
     };
     use fnox_client::document::EnvScope;
     use fnox_client::path::RuntimeEnv;
@@ -3711,6 +3716,21 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             config_fingerprint(&a, &[]).unwrap(),
             config_fingerprint(&b, &[]).unwrap()
         );
+    }
+
+    #[test]
+    fn local_scope_providers_disable_worktree_sharing() {
+        let provider =
+            |json: serde_json::Value| -> ProviderConfig { serde_json::from_value(json).unwrap() };
+        assert!(provider_reads_local_files(&provider(serde_json::json!({
+            "type": "age", "recipients": ["x"], "key_file": "keys.txt"
+        }))));
+        assert!(provider_reads_local_files(&provider(
+            serde_json::json!({"type": "doppler"})
+        )));
+        assert!(!provider_reads_local_files(&provider(serde_json::json!({
+            "type": "doppler", "project": "p", "config": "c"
+        }))));
     }
 
     #[test]
