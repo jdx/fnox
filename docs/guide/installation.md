@@ -77,12 +77,16 @@ On macOS, release binaries are signed with a Developer ID, so Keychain approvals
 Touch ID protection (`touch_id = true` on the [keychain provider](/providers/keychain)) does not work with the Homebrew formula or `cargo install`. It needs the `Fnox.app` helper, which neither installs, and the helper must be signed by the same team as `fnox` itself. Install `fnox` with mise or from a [GitHub release](https://github.com/jdx/fnox/releases), then download `fnox-touch-id-<target>.zip` from the same release and put `Fnox.app` in `/Applications`.
 :::
 
-Windows release binaries (`fnox.exe`) are Authenticode-signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Windows release binaries (`fnox.exe`) will be Authenticode-signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+::: warning
+Windows release binaries are **not signed yet**. The SignPath Foundation certificate has not been issued, and the release workflow publishes an unsigned `fnox.exe` until it is. Windows SmartScreen may warn about the download, and Smart App Control may block it. This page will say so when signed releases begin.
+:::
 
 - **Signing policy:** only binaries built by the [release workflow](https://github.com/jdx/fnox/blob/main/.github/workflows/release.yml) from this repository's tagged releases are submitted for signing, and each signing request is approved by the project maintainer ([@jdx](https://github.com/jdx)).
 - **Privacy:** fnox does not collect telemetry. Network calls include configured secret providers and other user-requested actions, such as plugin downloads and proxied requests. Nothing is sent to the signing service beyond the release binaries submitted for signing.
 
-To check a download, run `Get-AuthenticodeSignature .\fnox.exe` in PowerShell, or open the file's Properties and its Digital Signatures tab. Trust the file only if the status is `Valid` and the signer is **SignPath Foundation**; a valid signature from any other publisher is not a fnox release.
+Once signed releases begin, check a download with `Get-AuthenticodeSignature .\fnox.exe` in PowerShell, or open the file's Properties and its Digital Signatures tab. Trust the file only if the status is `Valid` and the signer is **SignPath Foundation**; a valid signature from any other publisher is not a fnox release. Until then the status is `NotSigned` for every genuine release, so download `fnox.exe` only from the [GitHub releases page](https://github.com/jdx/fnox/releases) or install it with mise or Cargo.
 
 ## Verify
 
