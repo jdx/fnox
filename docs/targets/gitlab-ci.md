@@ -55,9 +55,9 @@ repo = "acme/api"
 hidden = true
 ```
 
-- GitLab only hides a variable when it is created. A variable that already exists stays visible, and the push still succeeds. To hide it, delete it (`glab variable delete`) and push again.
+- GitLab only hides a variable when it is created. A variable that already exists stays visible, and the push still succeeds. To hide it, delete it (`glab variable delete`) and push again. Deleting discards the variable's settings, so first set them on the target; without `protected = true`, a previously protected variable comes back unprotected.
 - A hidden variable is always masked: fnox passes `--masked=true`, so `masked = false` is rejected, and the value must meet GitLab's masking requirements.
-- Updating an existing visible variable with `hidden = true` also masks it.
+- Updating an existing visible variable with `hidden = true` also masks it, so the push fails if the value cannot be masked.
 - Requires GitLab 17.4 or later, and `glab` 1.64.0 or later (1.115.0 or later for group variables).
 
 ## Notes
