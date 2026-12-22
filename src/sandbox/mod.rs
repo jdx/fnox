@@ -182,6 +182,8 @@ pub struct PolicyInputs<'a> {
     /// backend cannot keep parts of it read-only, so it keeps all of it so.
     pub cwd_writable: bool,
     pub home: PathBuf,
+    /// The home in the user database, where macOS keeps keychains.
+    pub account_home: Option<PathBuf>,
     /// fnox's own configuration, state and data directories.
     pub fnox_dirs: Vec<PathBuf>,
     /// Configuration files and key files that live outside those directories.
@@ -199,6 +201,7 @@ impl SandboxPolicy {
             cwd,
             cwd_writable,
             home,
+            account_home,
             fnox_dirs,
             fnox_files,
             environment,
@@ -225,7 +228,7 @@ impl SandboxPolicy {
         // points.
         let keychains: Vec<PathBuf> = if cfg!(target_os = "macos") && !config.sandbox_allow_keychain
         {
-            account_home()
+            account_home
                 .into_iter()
                 .chain([home.clone()])
                 .map(|home| follow_links(&home.join(MACOS_KEYCHAIN_PATH)))
@@ -416,10 +419,20 @@ impl SandboxPolicy {
             system_paths.push(std::env::temp_dir());
         }
 
+        let account_home = account_home();
+        // Without it, the account's keychain files would stay readable.
+        if cfg!(target_os = "macos") && !proxy.sandbox_allow_keychain && account_home.is_none() {
+            return Err(FnoxError::Config(
+                "cannot look up your home directory, so the sandbox cannot hide your keychains"
+                    .to_string(),
+            ));
+        }
+
         let policy = Self::build(PolicyInputs {
             cwd: cwd.clone(),
             cwd_writable: !(cfg!(target_os = "linux") && backend == SandboxBackend::Landlock),
             home: env::HOME_DIR.clone(),
+            account_home,
             fnox_dirs: vec![
                 env::FNOX_CONFIG_DIR.clone(),
                 env::FNOX_STATE_DIR.clone(),
@@ -593,27 +606,36 @@ fn canonicalize_lossy(path: &Path) -> PathBuf {
 /// Like [`canonicalize_lossy`], but also follows links whose target does not
 /// exist yet. Seatbelt matches rules against the target's path.
 fn follow_links(path: &Path) -> PathBuf {
-    let mut path = canonicalize_lossy(path);
+    use std::path::Component;
+    // The components still to walk, with the next one last.
+    let split = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let mut pending = split(path);
+    let mut followed = PathBuf::new();
     // Bounded, as links can form a loop.
-    for _ in 0..40 {
-        let link = path
-            .ancestors()
-            .find_map(|at| Some((at, std::fs::read_link(at).ok()?)));
-        let Some((at, target)) = link else { break };
-        let rest = path.strip_prefix(at).unwrap_or(Path::new(""));
-        let mut next = at.parent().unwrap_or(Path::new("/")).to_path_buf();
-        for part in target.join(rest).components() {
-            match part {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    next.pop();
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        match part.components().next() {
+            Some(Component::CurDir) => {}
+            // Every link before this has been followed already.
+            Some(Component::ParentDir) => {
+                followed.pop();
+            }
+            _ => {
+                followed.push(&part);
+                if links < 40
+                    && let Ok(target) = std::fs::read_link(&followed)
+                {
+                    links += 1;
+                    followed.pop();
+                    pending.extend(split(&target));
                 }
-                part => next = canonicalize_lossy(&next.join(part)),
             }
         }
-        path = next;
     }
-    path
+    followed
 }
 
 /// What to mount over so that `path` cannot be created: the first ancestor
@@ -1264,6 +1286,7 @@ mod tests {
             cwd: std::fs::canonicalize(&cwd).unwrap(),
             cwd_writable: true,
             home: std::fs::canonicalize(&home).unwrap(),
+            account_home: None,
             fnox_dirs: vec![home.join(".config/fnox"), home.join("missing")],
             fnox_files: vec![cwd.join("fnox.toml"), home.join(".config/fnox/age.txt")],
             environment: Vec::new(),
@@ -1507,6 +1530,7 @@ mod tests {
             cwd: cwd.clone(),
             cwd_writable: true,
             home: std::fs::canonicalize(root.join("home")).unwrap(),
+            account_home: None,
             fnox_dirs: Vec::new(),
             fnox_files: fnox_files.iter().map(|file| cwd.join(file)).collect(),
             environment: Vec::new(),
@@ -1558,6 +1582,13 @@ mod tests {
             follow_links(&root.join("home/Library/Keychains")),
             root.join("volume/Keychains")
         );
+        // `..` after a link to nothing is relative to where that link leads.
+        symlink(root.join("volume/missing/deep"), root.join("bridge")).unwrap();
+        symlink("bridge/../vault", root.join("Keychains")).unwrap();
+        assert_eq!(
+            follow_links(&root.join("Keychains")),
+            root.join("volume/missing/vault")
+        );
         symlink("loop", root.join("loop")).unwrap();
         follow_links(&root.join("loop/Keychains"));
     }
@@ -1570,6 +1601,7 @@ mod tests {
             cwd: cwd.clone(),
             cwd_writable: true,
             home: PathBuf::from("/nonexistent-fnox-test/home"),
+            account_home: None,
             fnox_dirs: Vec::new(),
             fnox_files: vec![PathBuf::from("/nonexistent-fnox-test/fnox.toml")],
             environment: Vec::new(),
@@ -2022,10 +2054,20 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(hidden(policy_in(&root, &ProxyConfig::default())));
         std::fs::create_dir_all(&keychains).unwrap();
         assert!(hidden(policy_in(&root, &ProxyConfig::default())));
-        // The test's `HOME` is not the account's, which is hidden too.
-        let account = canonicalize_lossy(&account_home().unwrap().join(MACOS_KEYCHAIN_PATH));
-        let policy = policy_in(&root, &ProxyConfig::default());
-        assert!(policy.hide.iter().any(|h| account.starts_with(&h.path)));
+        // The account's home, when `HOME` is another one, is hidden too.
+        let policy = SandboxPolicy::build(PolicyInputs {
+            cwd: root.join("home"),
+            cwd_writable: true,
+            home: root.join("home"),
+            account_home: Some(root.join("account")),
+            fnox_dirs: Vec::new(),
+            fnox_files: Vec::new(),
+            environment: Vec::new(),
+            system_paths: Vec::new(),
+            config: &ProxyConfig::default(),
+        });
+        let account = root.join("account").join(MACOS_KEYCHAIN_PATH);
+        assert!(policy.hide.iter().any(|h| h.path == account && h.is_dir));
         let config = ProxyConfig {
             sandbox_allow_keychain: true,
             ..ProxyConfig::default()
