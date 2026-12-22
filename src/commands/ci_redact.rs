@@ -92,6 +92,16 @@ impl CiRedactCommand {
         )
         .await;
 
+        // Mask the credentials before the reads below can print anything, since
+        // they are in this process's environment now.
+        for (key, secret_config) in &credentials {
+            if secret_config.is_sensitive()
+                && let Ok(value) = crate::env::var(key)
+            {
+                mask_fn(key, &value);
+            }
+        }
+
         // Resolve and redact each secret
         for (key, secret_config) in &profile_secrets {
             match crate::daemon::resolve_one(

@@ -156,3 +156,24 @@ TOML
 	assert_output --partial "::add-mask::api-value"
 	assert_output --partial "::add-mask::good-token"
 }
+
+@test "ci-redact masks a provider token before reading other secrets" {
+	cat >fnox.toml <<CONFIG
+root = true
+
+[providers.bws]
+type = "bitwarden-sm"
+project_id = "test-project"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+API_KEY = { provider = "bws", value = "API_KEY" }
+FNOX_BWS_ACCESS_TOKEN = { provider = "plain", value = "good-token", env = false }
+CONFIG
+	export CI=true GITHUB_ACTIONS=true
+
+	assert_fnox_success ci-redact
+	assert_line --index 0 "::add-mask::good-token"
+}
