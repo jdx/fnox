@@ -762,11 +762,19 @@ pub(crate) fn port_socket(socket: &Path, port: u16) -> PathBuf {
     socket.with_file_name(format!("port-{port}.sock"))
 }
 
+/// Connections to forwarded ports that may be open at once.
+#[cfg(target_os = "linux")]
+const MAX_FORWARDED: usize = 128;
+
 /// Carries each allowed port of the host into the sandbox's own network
 /// namespace through a socket in `dir`, which `fnox sandbox-bridge` offers on
 /// the same port inside.
 #[cfg(target_os = "linux")]
 fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
+    // Each connection costs fnox two threads, outside the sandbox, so the
+    // command only gets so many at once. Every worker holds a clone of this.
+    let open = std::sync::Arc::new(());
+    let ports_len = ports.len();
     for &port in ports {
         // The sandbox's network namespace gives an unprivileged command no
         // ports below 1024.
@@ -782,15 +790,40 @@ fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
                     "failed to forward port {port} to the sandbox: {error}"
                 ))
             })?;
-        std::thread::spawn(move || {
-            for client in listener.incoming().flatten() {
-                std::thread::spawn(move || {
-                    if let Ok(service) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                        crate::commands::sandbox_bridge::relay(client, service);
+        let open = open.clone();
+        std::thread::Builder::new()
+            .spawn(move || {
+                for client in listener.incoming() {
+                    let client = match client {
+                        Ok(client) => client,
+                        Err(error) => {
+                            tracing::warn!("forwarding port {port} failed: {error}");
+                            // Errors such as EMFILE persist; back off instead of spinning.
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            continue;
+                        }
+                    };
+                    // Besides the workers, each port's listener holds one.
+                    if std::sync::Arc::strong_count(&open) >= ports_len + MAX_FORWARDED {
+                        continue;
                     }
-                });
-            }
-        });
+                    let slot = open.clone();
+                    let spawned = std::thread::Builder::new().spawn(move || {
+                        let _slot = slot;
+                        if let Ok(service) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                            crate::commands::sandbox_bridge::relay(client, service);
+                        }
+                    });
+                    if let Err(error) = spawned {
+                        tracing::warn!("forwarding port {port} failed: {error}");
+                    }
+                }
+            })
+            .map_err(|error| {
+                FnoxError::Config(format!(
+                    "failed to forward port {port} to the sandbox: {error}"
+                ))
+            })?;
     }
     Ok(())
 }

@@ -2710,7 +2710,7 @@
           "items": {
             "type": "integer",
             "format": "uint16",
-            "minimum": 0,
+            "minimum": 1,
             "maximum": 65535
           }
         }

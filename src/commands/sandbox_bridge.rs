@@ -11,6 +11,10 @@ use std::path::PathBuf;
 /// runs, then exits with the command's status.
 #[derive(Debug, usage_rs::Args)]
 pub struct SandboxBridgeCommand {
+    /// Also offer this port of the host, through the socket beside SOCKET
+    #[usage(long, value_name = "PORT")]
+    forward: Vec<u16>,
+
     /// Port to listen on at 127.0.0.1
     #[usage(long, value_name = "PORT")]
     port: u16,
@@ -18,10 +22,6 @@ pub struct SandboxBridgeCommand {
     /// Unix socket of the proxy
     #[usage(long, value_name = "PATH")]
     socket: PathBuf,
-
-    /// Also offer this port of the host, through the socket beside SOCKET
-    #[usage(long, value_name = "PORT")]
-    forward: Vec<u16>,
 
     /// Command to run, with its arguments
     #[usage(arg, double_dash = "automatic")]
@@ -94,10 +94,13 @@ pub(crate) fn relay(unix: std::os::unix::net::UnixStream, tcp: std::net::TcpStre
         return;
     };
     let (mut unix_reader, mut tcp_writer) = (unix, tcp);
-    let upload = std::thread::spawn(move || {
+    // With no thread to be had, give up on this connection rather than panic.
+    let Ok(upload) = std::thread::Builder::new().spawn(move || {
         let _ = std::io::copy(&mut tcp_reader, &mut unix_writer);
         let _ = unix_writer.shutdown(Shutdown::Write);
-    });
+    }) else {
+        return;
+    };
     let _ = std::io::copy(&mut unix_reader, &mut tcp_writer);
     let _ = tcp_writer.shutdown(Shutdown::Write);
     let _ = upload.join();

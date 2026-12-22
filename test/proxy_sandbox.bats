@@ -24,6 +24,10 @@ TOML
 }
 
 teardown() {
+	# A test that fails early must not leave its listener running.
+	if [[ -n "${LISTENER_PID:-}" ]]; then
+		kill "$LISTENER_PID" 2>/dev/null || true
+	fi
 	_common_teardown
 }
 
@@ -129,7 +133,7 @@ while True:
     conn, _ = socks[0].accept()
     conn.sendall(b"hello\n")
     conn.close()' >listener.port 3>&- &
-	local listener=$!
+	LISTENER_PID=$!
 	for _ in $(seq 1 50); do
 		[[ -s listener.port ]] && break
 		sleep 0.1
@@ -147,7 +151,6 @@ while True:
 			echo unlisted-blocked
 		fi
 	'
-	kill "$listener" 2>/dev/null || true
 	assert_success
 	assert_line "hello"
 	assert_line "unlisted-blocked"

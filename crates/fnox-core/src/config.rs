@@ -953,6 +953,7 @@ pub struct ProxyConfig {
     /// Ports of services on this machine's `127.0.0.1` that the sandboxed
     /// command may connect to directly, such as a local model server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(inner(range(min = 1)))]
     pub sandbox_allow_loopback_ports: Vec<u16>,
 }
 

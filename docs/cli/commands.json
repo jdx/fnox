@@ -4358,6 +4358,24 @@
         ],
         "flags": [
           {
+            "name": "forward",
+            "usage": "--forward <PORT>",
+            "help": "Also offer this port of the host, through the socket beside SOCKET",
+            "help_first_line": "Also offer this port of the host, through the socket beside SOCKET",
+            "short": [],
+            "long": ["forward"],
+            "var": true,
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "PORT",
+              "usage": "<PORT>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
             "name": "port",
             "usage": "--port <PORT>",
             "help": "Port to listen on at 127.0.0.1",
@@ -4388,24 +4406,6 @@
             "arg": {
               "name": "PATH",
               "usage": "<PATH>",
-              "required": true,
-              "double_dash": "Optional",
-              "hide": false
-            }
-          },
-          {
-            "name": "forward",
-            "usage": "--forward <PORT>",
-            "help": "Also offer this port of the host, through the socket beside SOCKET",
-            "help_first_line": "Also offer this port of the host, through the socket beside SOCKET",
-            "short": [],
-            "long": ["forward"],
-            "var": true,
-            "hide": false,
-            "global": false,
-            "arg": {
-              "name": "PORT",
-              "usage": "<PORT>",
               "required": true,
               "double_dash": "Optional",
               "hide": false
