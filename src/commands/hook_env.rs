@@ -267,6 +267,14 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         .filter(|(_, secret)| secret.env_mode().in_shell())
         .map(|(key, secret)| (key.clone(), secret.clone()))
         .collect();
+    // The session records a hash of the `FNOX_*` variables to tell when they
+    // change. A hidden one loaded here never reaches the shell, so it is put
+    // back before the hash is taken, or every prompt would look changed.
+    let hidden: Vec<_> = profile_secrets
+        .iter()
+        .filter(|(key, secret)| key.starts_with("FNOX_") && !secret.env_mode().in_shell())
+        .map(|(key, _)| (key.clone(), crate::env::var_os(key)))
+        .collect();
     crate::commands::provider_credentials::load_hidden(
         cli,
         &config,
@@ -277,7 +285,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     .await;
 
     // Use batch resolution for better performance.
-    let resolved = match crate::daemon::resolve_batch(
+    let resolved = crate::daemon::resolve_batch(
         cli,
         &config,
         profile_name,
@@ -285,8 +293,14 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         crate::daemon::Purpose::HookEnv,
         false,
     )
-    .await
-    {
+    .await;
+    for (key, value) in hidden {
+        match value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+    }
+    let resolved = match resolved {
         Ok(r) => r,
         Err(e) => {
             // Log error but don't fail the shell hook

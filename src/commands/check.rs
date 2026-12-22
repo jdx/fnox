@@ -148,7 +148,10 @@ impl CheckCommand {
                 )
                 .await;
                 // A checked credential reports its own failure below
-                provider_credentials::report(problems, &checked);
+                warnings.extend(
+                    provider_credentials::unsupplied(problems, &checked)
+                        .map(|problem| problem.message),
+                );
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source

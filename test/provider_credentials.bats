@@ -191,3 +191,95 @@ CONFIG
 	assert_fnox_success ci-redact
 	assert_line --index 0 "::add-mask::good-token"
 }
+
+# write_age CONFIG_LINES: the Bitwarden secret, the given secrets, and an age
+# provider whose values here cannot be decrypted
+write_age() {
+	write_config "$1"
+	cat >>fnox.toml <<'TOML'
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+TOML
+}
+
+@test "a token built from an unreadable secret does not replace the environment's" {
+	write_age 'BASE = { provider = "age", value = "nope", env = false }
+BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }'
+	export BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success get API_KEY
+	assert_output "api-value"
+}
+
+@test "the daemon does not cache a token built from an unreadable secret" {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	write_age 'BASE = { provider = "age", value = "nope", env = false }
+BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }'
+	cat >>fnox.toml <<'TOML'
+
+[daemon]
+enabled = true
+TOML
+	export BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success --non-interactive get API_KEY
+	run "$FNOX_BIN" --non-interactive get BWS_ACCESS_TOKEN
+	"$FNOX_BIN" daemon stop
+	assert_failure
+}
+
+@test "one token that cannot be post-processed does not discard the others" {
+	write_config "$token, env = false }
+INFISICAL_TOKEN = { provider = \"plain\", value = \"nope\", json_path = \"a\", env = false, if_missing = \"ignore\" }
+OTHER = { provider = \"inf\", value = \"OTHER\", if_missing = \"ignore\" }"
+	cat >>fnox.toml <<'TOML'
+
+[providers.inf]
+type = "infisical"
+TOML
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+}
+
+@test "check --strict counts a token it could not load" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.op]
+type = "1password"
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+
+[secrets]
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "age", value = "nope", env = false, if_missing = "warn" }
+API_KEY = { provider = "op", value = "op://vault/item/field", if_missing = "error" }
+TOML
+	printf '#!/usr/bin/env bash\necho api-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
+
+	run "$FNOX_BIN" check --strict
+	assert_failure
+	assert_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+	refute_output --partial "Configuration is healthy"
+}
+
+@test "hook-env exits early after loading a hidden token" {
+	write_config "$token, env = false }"
+	cat >"$TEST_TEMP_DIR/bin/bws" <<BWS
+#!/usr/bin/env bash
+echo call >>"$TEST_TEMP_DIR/bws.log"
+echo '[{"id":"1","key":"API_KEY","value":"api-value","note":""}]'
+BWS
+
+	eval "$("$FNOX_BIN" hook-env -s bash)"
+	"$FNOX_BIN" hook-env -s bash >/dev/null
+	run grep -c call "$TEST_TEMP_DIR/bws.log"
+	assert_output "1"
+}

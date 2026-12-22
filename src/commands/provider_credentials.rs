@@ -57,37 +57,69 @@ pub async fn load(
     if credentials.is_empty() {
         return Vec::new();
     }
+    let (loaded, mut problems) = read_into_env(cli, config, profile, credentials, purpose).await;
+    let Err(error) = loaded else {
+        return problems;
+    };
+    tracing::warn!("could not load provider credentials: {error}");
+    // One that cannot be post-processed fails the whole batch, so read each
+    // by itself to keep the others
+    if credentials.len() > 1 {
+        for (key, secret) in credentials {
+            let alone = secret_resolver::with_read_dependencies(
+                config,
+                profile,
+                &IndexMap::from([(key.clone(), secret.clone())]),
+                &|_| false,
+            );
+            let (loaded, more) = read_into_env(cli, config, profile, &alone, purpose).await;
+            if let Err(error) = loaded {
+                tracing::debug!("could not load provider credential '{key}': {error}");
+            }
+            problems.extend(more);
+        }
+    }
+    problems
+}
+
+async fn read_into_env(
+    cli: &Cli,
+    config: &Config,
+    profile: &[String],
+    credentials: &IndexMap<String, SecretConfig>,
+    purpose: Purpose,
+) -> (crate::error::Result<()>, Vec<ResolutionProblem>) {
     let (result, problems) = secret_resolver::collect_problems(
         true,
         crate::daemon::resolve_batch(cli, config, profile, credentials, purpose, true),
     )
     .await;
-    match result {
-        Ok(values) => {
-            for (key, value) in values {
-                if let Some(value) = value {
-                    fnox_core::env::set_var(key, value);
-                }
+    let result = result.map(|values| {
+        for (key, value) in values {
+            if let Some(value) = value {
+                fnox_core::env::set_var(key, value);
             }
         }
-        Err(e) => tracing::warn!("could not load provider credentials: {e}"),
-    }
-    problems
+    });
+    (result, problems)
 }
 
-/// Reports the failures from [`load`], leaving out the secrets in `reads`, which
-/// report their own, and credentials the environment already supplies.
-pub fn report(problems: Vec<ResolutionProblem>, reads: &IndexMap<String, SecretConfig>) {
-    for problem in problems {
+/// The failures from [`load`] worth reporting: not those of secrets in `reads`,
+/// which report their own, nor of credentials the environment already supplies.
+pub fn unsupplied(
+    problems: Vec<ResolutionProblem>,
+    reads: &IndexMap<String, SecretConfig>,
+) -> impl Iterator<Item = ResolutionProblem> {
+    problems.into_iter().filter(|problem| {
         if reads.contains_key(&problem.key) {
-            continue;
+            return false;
         }
-        if is_in_environment(&problem.key) {
+        let supplied = is_in_environment(&problem.key);
+        if supplied {
             tracing::debug!("using '{}' from the environment", problem.key);
-        } else {
-            secret_resolver::relay_problem(problem);
         }
-    }
+        !supplied
+    })
 }
 
 /// Whether a provider would find the credential `key` in the environment, under
@@ -116,5 +148,7 @@ pub async fn load_hidden(
         return;
     }
     let problems = load(cli, config, profile, &credentials, purpose).await;
-    report(problems, selected);
+    for problem in unsupplied(problems, selected) {
+        secret_resolver::relay_problem(problem);
+    }
 }

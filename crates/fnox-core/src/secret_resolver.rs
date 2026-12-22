@@ -1291,17 +1291,47 @@ async fn resolve_secrets_batch_in_scope(
         .collect();
 
     let resolve_in_order = async {
+        // Secrets a lenient resolution left unset though they are required.
+        // Nothing is built from them: an empty value would replace a working
+        // one in the environment, and could be cached as if it were whole.
+        let mut unreadable: HashSet<String> = HashSet::new();
+
         for ready in &levels {
+            let (blocked, ready): (Vec<String>, Vec<String>) =
+                ready.iter().cloned().partition(|key| {
+                    hard_default_deps
+                        .get(key)
+                        .is_some_and(|refs| refs.iter().any(|dep| unreadable.contains(dep)))
+                });
             let level_results = resolve_level(
                 config,
                 profile,
                 secrets,
                 &secret_provider,
                 &no_provider,
-                ready,
+                &ready,
                 &temp_results,
             )
             .await?;
+
+            if collecting_leniently() {
+                for (key, value) in &level_results {
+                    if value.is_none()
+                        && secrets.get(key).is_some_and(|secret| {
+                            matches!(
+                                resolve_if_missing_behavior(secret, config),
+                                IfMissing::Error
+                            )
+                        })
+                    {
+                        unreadable.insert(key.clone());
+                    }
+                }
+            }
+            for key in blocked {
+                temp_results.insert(key.clone(), None);
+                unreadable.insert(key);
+            }
 
             // Set resolved env vars so next level's providers can see them
             for (key, value) in &level_results {
