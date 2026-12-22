@@ -211,6 +211,10 @@ pub enum Response {
         /// the client's debug log. Absent from older daemons.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cache_misses: Vec<String>,
+        /// The secrets named by each `default` the daemon turned to while
+        /// resolving. Holds names only. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        default_inputs: Vec<String>,
     },
     ResolveInForeground {
         fingerprint: String,
@@ -365,11 +369,13 @@ impl fmt::Debug for Response {
                 values,
                 warnings,
                 cache_misses,
+                default_inputs,
             } => f
                 .debug_struct("Resolved")
                 .field("values", &KeysOf(values))
                 .field("warnings", warnings)
                 .field("cache_misses", cache_misses)
+                .field("default_inputs", default_inputs)
                 .finish(),
             Self::ResolveInForeground {
                 fingerprint,
@@ -640,6 +646,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resolved_default_inputs_are_optional_on_the_wire() {
+        round_trip_response(r#"{"status":"resolved","values":{"A":null},"default_inputs":["B"]}"#);
+    }
+
     // A full clear keeps the wire shape older daemons expect. A keyed clear uses
     // its own type so an older daemon rejects it instead of clearing everything.
     #[test]
@@ -822,6 +833,7 @@ mod tests {
                 Response::Resolved {
                     values: values(),
                     warnings: Vec::new(),
+                    default_inputs: Vec::new(),
                     cache_misses: Vec::new(),
                 }
             ),

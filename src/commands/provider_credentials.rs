@@ -5,7 +5,7 @@ use crate::config::{Config, SecretConfig};
 use crate::daemon::Purpose;
 use crate::secret_resolver::{self, ResolutionProblem};
 use indexmap::IndexMap;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The secrets that hold credentials for the providers reading `targets` calls,
 /// such as `BWS_ACCESS_TOKEN` kept as another secret, with whatever they need in
@@ -84,8 +84,19 @@ pub async fn load(
         return Problems::default();
     }
     let mut loaded = HashSet::new();
-    let (result, mut problems) =
-        read_into_env(cli, config, profile, credentials, purpose, &mut loaded).await;
+    // The secrets a `default` was read from, which the environment cannot
+    // stand in for
+    let mut inputs = BTreeSet::new();
+    let (result, mut problems) = read_into_env(
+        cli,
+        config,
+        profile,
+        credentials,
+        purpose,
+        &mut loaded,
+        &mut inputs,
+    )
+    .await;
     if let Err(error) = result {
         tracing::debug!("could not load provider credentials together: {error}");
         // One that cannot be post-processed fails the whole batch, so read each
@@ -97,6 +108,7 @@ pub async fn load(
             // The reads below report afresh. What failed in the batch may
             // succeed this time
             problems.clear();
+            inputs.clear();
             for (key, secret) in credentials {
                 let alone = secret_resolver::with_read_dependencies(
                     config,
@@ -104,8 +116,16 @@ pub async fn load(
                     &IndexMap::from([(key.clone(), secret.clone())]),
                     &|_| false,
                 );
-                let (result, more) =
-                    read_into_env(cli, config, profile, &alone, purpose, &mut loaded).await;
+                let (result, more) = read_into_env(
+                    cli,
+                    config,
+                    profile,
+                    &alone,
+                    purpose,
+                    &mut loaded,
+                    &mut inputs,
+                )
+                .await;
                 if let Err(error) = result {
                     problems.push(load_failure(key, &error));
                 }
@@ -114,7 +134,6 @@ pub async fn load(
         }
     }
 
-    let inputs = default_inputs(config, profile, credentials, &loaded, &problems);
     let mut seen = HashSet::new();
     let mut sorted = Problems::default();
     for problem in problems {
@@ -133,39 +152,6 @@ pub async fn load(
     sorted
 }
 
-/// The secrets these reads take from the config through a `${…}` reference, so
-/// that the environment cannot stand in for them.
-///
-/// A `default` counts when it is the secret's only source, or when the source it
-/// backs up failed, whether or not the environment also has the secret.
-fn default_inputs(
-    config: &Config,
-    profile: &[String],
-    credentials: &IndexMap<String, SecretConfig>,
-    loaded: &HashSet<String>,
-    problems: &[ResolutionProblem],
-) -> HashSet<String> {
-    let providers = config.get_providers(profile).unwrap_or_default();
-    let default_provider = config.get_default_provider(profile).ok().flatten();
-    credentials
-        .iter()
-        .filter(|(key, secret)| {
-            let provider = match &secret.sync {
-                Some(sync) => Some(sync.provider.as_str()),
-                None => secret
-                    .value()
-                    .and_then(|_| secret.provider().or(default_provider.as_deref())),
-            };
-            let is_only_source = !fnox_core::forward::forwards(config, key, secret)
-                && provider.is_none_or(|name| !providers.contains_key(name));
-            let source_failed =
-                !loaded.contains(*key) || problems.iter().any(|problem| problem.key == **key);
-            is_only_source || source_failed
-        })
-        .flat_map(|(key, secret)| secret_resolver::interpolated_references(profile, key, secret))
-        .collect()
-}
-
 /// The problem for a credential whose read failed outright, such as one that
 /// cannot be post-processed.
 fn load_failure(key: &str, error: &crate::error::FnoxError) -> ResolutionProblem {
@@ -177,7 +163,7 @@ fn load_failure(key: &str, error: &crate::error::FnoxError) -> ResolutionProblem
 }
 
 /// Resolves `credentials` into the environment, adding those that got a value to
-/// `loaded`.
+/// `loaded`, and the secrets any `default` was read from to `inputs`.
 async fn read_into_env(
     cli: &Cli,
     config: &Config,
@@ -185,12 +171,14 @@ async fn read_into_env(
     credentials: &IndexMap<String, SecretConfig>,
     purpose: Purpose,
     loaded: &mut HashSet<String>,
+    inputs: &mut BTreeSet<String>,
 ) -> (crate::error::Result<()>, Vec<ResolutionProblem>) {
-    let (result, problems) = secret_resolver::collect_problems(
+    let read = secret_resolver::collect_problems(
         true,
         crate::daemon::resolve_batch(cli, config, profile, credentials, purpose, true),
-    )
-    .await;
+    );
+    let ((result, problems), used) = secret_resolver::collect_default_inputs(read).await;
+    inputs.extend(used);
     let result = result.map(|values| {
         for (key, value) in values {
             if let Some(value) = value {

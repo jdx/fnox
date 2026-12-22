@@ -510,3 +510,26 @@ TOML
 	assert_success
 	refute_output --partial "Error resolving secret"
 }
+
+@test "a silent fallback does not hide a failed input of a token" {
+	write_input_config '{ provider = "missing", value = "item", default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false, if_missing = "ignore" }'
+	export OP_SERVICE_ACCOUNT_TOKEN="ambient-value"
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+	assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
+}
+
+@test "the daemon reports a failed input of a token's silent fallback" {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	write_input_config '{ provider = "missing", value = "item", default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false, if_missing = "ignore" }'
+	printf '\n[daemon]\nenabled = true\n' >>fnox.toml
+
+	# The daemon reads secrets itself only for a non-interactive caller
+	run "$FNOX_BIN" --non-interactive export
+	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+	assert_success
+	assert_output --partial "api-value"
+	assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
+}

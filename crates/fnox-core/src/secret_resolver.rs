@@ -9,7 +9,7 @@ use crate::suggest::{find_similar, format_suggestions};
 use indexmap::IndexMap;
 use miette::SourceSpan;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Extract a value from JSON using dot notation (e.g., "nested.path")
 /// Supports escaped dots: "foo\.bar" accesses the literal key "foo.bar"
@@ -452,6 +452,40 @@ pub async fn collect_problems<F: std::future::Future>(
     (output, problems)
 }
 
+tokio::task_local! {
+    static DEFAULT_INPUTS: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>>;
+}
+
+/// Runs `future`, also returning the secrets named by each `default` that
+/// resolution turned to, whether or not it could be rendered. A `default` that
+/// was never needed, or a value served from a cache, names none.
+pub async fn collect_default_inputs<F: std::future::Future>(
+    future: F,
+) -> (F::Output, BTreeSet<String>) {
+    let inputs = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    // Boxed: the daemon's resolution future is large enough that holding it
+    // inline overflows a worker's stack in debug builds
+    let output = DEFAULT_INPUTS.scope(inputs.clone(), Box::pin(future)).await;
+    let inputs = std::mem::take(&mut *inputs.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, inputs)
+}
+
+/// Records inputs for [`collect_default_inputs`], including those another
+/// process collected. Does nothing when collection is not active.
+pub fn note_default_inputs(names: impl IntoIterator<Item = String>) {
+    let _ = DEFAULT_INPUTS.try_with(|inputs| {
+        inputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(names);
+    });
+}
+
+/// Records that resolving `key` turned to its `default`.
+fn note_default_use(profile: &[String], key: &str, secret: &SecretConfig) {
+    note_default_inputs(interpolated_references(profile, key, secret));
+}
+
 /// Whether failures that `if_missing = "error"` makes fatal are collected instead.
 pub fn collecting_leniently() -> bool {
     PROBLEMS.try_with(|sink| sink.lenient).unwrap_or(false)
@@ -613,6 +647,9 @@ fn resolve_default_fallbacks(
         .filter(|key| secrets[*key].default.is_some())
         .cloned()
         .collect();
+    for key in &pending {
+        note_default_use(profile, key, &secrets[key]);
+    }
     let mut resolved = HashSet::new();
 
     while !pending.is_empty() {
@@ -791,6 +828,7 @@ async fn resolve_interpolated_default_value(
         return Ok(None);
     }
 
+    note_default_use(profile, key, secret_config);
     let secrets = config.get_secrets(profile)?;
     if !secrets.contains_key(key) {
         return Ok(None);
@@ -1064,6 +1102,7 @@ fn resolve_default_value(
     };
 
     tracing::debug!("Using default value for secret '{}'", key);
+    note_default_use(profile, key, secret_config);
     let default = rendered_default(profile, key, default)?;
     let value = if has_default_interpolation(&default) {
         render_default_template(key, &default, resolved_so_far)?
@@ -1303,6 +1342,9 @@ async fn resolve_secrets_batch_in_scope(
                         .get(key)
                         .is_some_and(|refs| refs.iter().any(|dep| unreadable.contains(dep)))
                 });
+            for key in &blocked {
+                note_default_use(profile, key, &secrets[key]);
+            }
             let level_results = resolve_level(
                 config,
                 profile,

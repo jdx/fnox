@@ -530,9 +530,11 @@ pub async fn resolve_batch_with_context(
             values,
             warnings,
             cache_misses,
+            default_inputs,
         } => {
             log_cache_misses(&cache_misses);
             relay_warnings(warnings);
+            crate::secret_resolver::note_default_inputs(default_inputs);
             Ok(values)
         }
         Response::ResolveInForeground {
@@ -712,9 +714,11 @@ pub async fn resolve_one_with_context(
             mut values,
             warnings,
             cache_misses,
+            default_inputs,
         } => {
             log_cache_misses(&cache_misses);
             relay_warnings(warnings);
+            crate::secret_resolver::note_default_inputs(default_inputs);
             Ok(values.swap_remove(key).flatten())
         }
         Response::ResolveInForeground {
@@ -1828,15 +1832,16 @@ async fn process_request(
                         cache_misses: foreground.cache_misses,
                     });
                 }
-                let (values, cached, warnings, cache_misses) = resolve_with_cache_tracking(
-                    &config,
-                    &req.profile,
-                    secrets.clone(),
-                    &req,
-                    state,
-                    ReadKind::Batch,
-                )
-                .await?;
+                let ((values, cached, warnings, cache_misses), default_inputs) =
+                    resolve_with_default_inputs(
+                        &config,
+                        &req.profile,
+                        secrets.clone(),
+                        &req,
+                        state,
+                        ReadKind::Batch,
+                    )
+                    .await?;
                 audit_reads(
                     &config,
                     &req.profile,
@@ -1850,6 +1855,7 @@ async fn process_request(
                     values,
                     warnings,
                     cache_misses,
+                    default_inputs,
                 })
             })
             .await
@@ -1875,6 +1881,7 @@ async fn process_request(
                         values: [(req.key, None)].into_iter().collect(),
                         warnings: Vec::new(),
                         cache_misses: Vec::new(),
+                        default_inputs: Vec::new(),
                     });
                 };
                 // StoreResolved keys the cache on `get_secrets()`, which applies the
@@ -1913,15 +1920,16 @@ async fn process_request(
                         cache_misses: foreground.cache_misses,
                     });
                 }
-                let (values, cached, warnings, cache_misses) = resolve_with_cache_tracking(
-                    &config,
-                    &batch_req.profile,
-                    secrets.clone(),
-                    &batch_req,
-                    state,
-                    ReadKind::Single,
-                )
-                .await?;
+                let ((values, cached, warnings, cache_misses), default_inputs) =
+                    resolve_with_default_inputs(
+                        &config,
+                        &batch_req.profile,
+                        secrets.clone(),
+                        &batch_req,
+                        state,
+                        ReadKind::Single,
+                    )
+                    .await?;
                 audit_reads(
                     &config,
                     &batch_req.profile,
@@ -1935,6 +1943,7 @@ async fn process_request(
                     values,
                     warnings,
                     cache_misses,
+                    default_inputs,
                 })
             })
             .await
@@ -2276,6 +2285,29 @@ enum ReadKind {
     Single,
 }
 
+/// [`resolve_with_cache_tracking`], also returning the names the client needs to
+/// know a `default` read.
+async fn resolve_with_default_inputs(
+    config: &Config,
+    profile: &[String],
+    secrets: IndexMap<String, SecretConfig>,
+    req: &ResolveBatchRequest,
+    state: std::sync::Arc<Mutex<DaemonState>>,
+    kind: ReadKind,
+) -> Result<(CacheTrackedValues, Vec<String>)> {
+    let resolve = resolve_with_cache_tracking(config, profile, secrets, req, state, kind);
+    let (resolved, inputs) = crate::secret_resolver::collect_default_inputs(resolve).await;
+    Ok((resolved?, inputs.into_iter().collect()))
+}
+
+/// Values, the names served from the cache, warnings and cache misses.
+type CacheTrackedValues = (
+    IndexMap<String, Option<String>>,
+    HashSet<String>,
+    Vec<ResolveWarning>,
+    Vec<String>,
+);
+
 /// As [`resolve_with_cache`], also returning the names served from the cache.
 async fn resolve_with_cache_tracking(
     config: &Config,
@@ -2284,12 +2316,7 @@ async fn resolve_with_cache_tracking(
     req: &ResolveBatchRequest,
     state: std::sync::Arc<Mutex<DaemonState>>,
     kind: ReadKind,
-) -> Result<(
-    IndexMap<String, Option<String>>,
-    HashSet<String>,
-    Vec<ResolveWarning>,
-    Vec<String>,
-)> {
+) -> Result<CacheTrackedValues> {
     let fingerprints = lookup_fingerprints(
         config,
         &req.env,
