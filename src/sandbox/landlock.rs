@@ -962,7 +962,10 @@ fn supervise(channel: OwnedFd, proxy: SocketAddrV4, ports: &[u16]) {
     };
     drop(channel);
     let listener = std::sync::Arc::new(listener);
-    let connecting = std::sync::Arc::new(AtomicUsize::new(0));
+    // Local services are counted apart from the proxy, so that one which
+    // stops answering cannot use up the proxy's share.
+    let to_proxy = std::sync::Arc::new(AtomicUsize::new(0));
+    let to_ports = std::sync::Arc::new(AtomicUsize::new(0));
     while wait_readable(listener.as_raw_fd(), -1) {
         match answer(listener.as_raw_fd(), proxy, ports) {
             Ok(Answer::Allowed(pending)) => {
@@ -970,13 +973,18 @@ fn supervise(channel: OwnedFd, proxy: SocketAddrV4, ports: &[u16]) {
                 // its own while the other notifications are answered. When
                 // too many are under way, or no thread can be made, the call
                 // fails with EAGAIN rather than wait here.
+                let connecting = if pending.target == proxy {
+                    &to_proxy
+                } else {
+                    &to_ports
+                };
                 if connecting.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTING {
                     connecting.fetch_sub(1, Ordering::AcqRel);
                     respond(listener.as_raw_fd(), pending.id, libc::EAGAIN);
                     continue;
                 }
                 let shared = std::sync::Arc::clone(&listener);
-                let count = std::sync::Arc::clone(&connecting);
+                let count = std::sync::Arc::clone(connecting);
                 let spawned = std::thread::Builder::new()
                     .name("fnox-sandbox-connect".to_string())
                     .spawn(move || {

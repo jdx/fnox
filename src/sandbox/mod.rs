@@ -766,15 +766,39 @@ pub(crate) fn port_socket(socket: &Path, port: u16) -> PathBuf {
 #[cfg(target_os = "linux")]
 const MAX_FORWARDED: usize = 128;
 
+/// One of the [`MAX_FORWARDED`] connections, given back when dropped.
+#[cfg(target_os = "linux")]
+struct Slot(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(target_os = "linux")]
+impl Slot {
+    /// Takes a slot if one is free. The listeners of several ports share the
+    /// count, so checking and counting are one step.
+    fn take(open: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        if open.fetch_add(1, Ordering::AcqRel) >= MAX_FORWARDED {
+            open.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self(open.clone()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// Carries each allowed port of the host into the sandbox's own network
 /// namespace through a socket in `dir`, which `fnox sandbox-bridge` offers on
 /// the same port inside.
 #[cfg(target_os = "linux")]
 fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
     // Each connection costs fnox two threads, outside the sandbox, so the
-    // command only gets so many at once. Every worker holds a clone of this.
-    let open = std::sync::Arc::new(());
-    let ports_len = ports.len();
+    // command only gets so many at once, over all the ports together.
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for &port in ports {
         // The sandbox's network namespace gives an unprivileged command no
         // ports below 1024.
@@ -791,39 +815,19 @@ fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
                 ))
             })?;
         let open = open.clone();
-        std::thread::Builder::new()
-            .spawn(move || {
-                for client in listener.incoming() {
-                    let client = match client {
-                        Ok(client) => client,
-                        Err(error) => {
-                            tracing::warn!("forwarding port {port} failed: {error}");
-                            // Errors such as EMFILE persist; back off instead of spinning.
-                            std::thread::sleep(std::time::Duration::from_millis(50));
-                            continue;
-                        }
-                    };
-                    // Besides the workers, each port's listener holds one.
-                    if std::sync::Arc::strong_count(&open) >= ports_len + MAX_FORWARDED {
-                        continue;
+        crate::commands::sandbox_bridge::accept_each(
+            port,
+            move || listener.accept(),
+            move |(client, _)| {
+                let slot = Slot::take(&open)?;
+                Some(move || {
+                    let _slot = slot;
+                    if let Ok(service) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        crate::commands::sandbox_bridge::relay(client, service);
                     }
-                    let slot = open.clone();
-                    let spawned = std::thread::Builder::new().spawn(move || {
-                        let _slot = slot;
-                        if let Ok(service) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                            crate::commands::sandbox_bridge::relay(client, service);
-                        }
-                    });
-                    if let Err(error) = spawned {
-                        tracing::warn!("forwarding port {port} failed: {error}");
-                    }
-                }
-            })
-            .map_err(|error| {
-                FnoxError::Config(format!(
-                    "failed to forward port {port} to the sandbox: {error}"
-                ))
-            })?;
+                })
+            },
+        )?;
     }
     Ok(())
 }
@@ -1805,6 +1809,18 @@ key_file = { secret = "AGE_KEY_PATH" }
         // Inside a bound path the mask is still needed.
         let config = project.join("fnox.toml").to_string_lossy().to_string();
         assert!(position(&args, &["--ro-bind", "/dev/null", &config]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forwarding_slots_run_out_and_come_back() {
+        let open = Default::default();
+        let mut slots: Vec<_> = std::iter::from_fn(|| Slot::take(&open))
+            .take(MAX_FORWARDED + 1)
+            .collect();
+        assert_eq!(slots.len(), MAX_FORWARDED);
+        slots.pop();
+        assert!(Slot::take(&open).is_some());
     }
 
     #[test]

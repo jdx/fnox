@@ -72,17 +72,54 @@ impl SandboxBridgeCommand {
 fn offer(port: u16, socket: PathBuf) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|error| FnoxError::Config(format!("failed to listen on port {port}: {error}")))?;
-    std::thread::spawn(move || {
-        for client in listener.incoming().flatten() {
+    accept_each(
+        port,
+        move || listener.accept(),
+        move |(client, _)| {
             let socket = socket.clone();
-            std::thread::spawn(move || {
+            Some(move || {
                 if let Ok(upstream) = std::os::unix::net::UnixStream::connect(socket) {
                     relay(upstream, client);
                 }
-            });
+            })
+        },
+    )
+}
+
+/// Accepts connections on a thread of its own, running what `worker` returns
+/// for each on another. A connection is dropped when `worker` returns nothing
+/// or no thread can be made, and the listener carries on.
+#[cfg(unix)]
+pub(crate) fn accept_each<C, W>(
+    port: u16,
+    mut accept: impl FnMut() -> std::io::Result<C> + Send + 'static,
+    mut worker: impl FnMut(C) -> Option<W> + Send + 'static,
+) -> Result<()>
+where
+    W: FnOnce() + Send + 'static,
+{
+    let serve = move || {
+        loop {
+            let client = match accept() {
+                Ok(client) => client,
+                Err(error) => {
+                    tracing::warn!("forwarding port {port} failed: {error}");
+                    // Errors such as EMFILE persist; back off instead of spinning.
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+            };
+            if let Some(work) = worker(client)
+                && let Err(error) = std::thread::Builder::new().spawn(work)
+            {
+                tracing::warn!("forwarding port {port} failed: {error}");
+            }
         }
-    });
-    Ok(())
+    };
+    std::thread::Builder::new()
+        .spawn(serve)
+        .map(drop)
+        .map_err(|error| FnoxError::Config(format!("failed to forward port {port}: {error}")))
 }
 
 /// Copies both ways between `unix` and `tcp` until both directions end.
