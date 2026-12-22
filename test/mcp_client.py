@@ -14,6 +14,11 @@ between tool calls, in the same session, and prints {"ran": <exit code>}.
 Prints one JSON line per call result, then {"page": <status or null>}.
 If BEFORE_SUBMIT is set, it runs as a shell command just before the page is
 submitted. MCP_CLIENT_FNOX_ARGS adds global flags before `mcp`.
+
+MCP_CLIENT_PROTOCOL=2026-07-28 skips `initialize`, sends the capabilities in
+each request's `_meta`, and answers an InputRequiredResult by calling the tool
+again. MCP_CLIENT_RETRY=after-page makes that call only once the page has been
+submitted.
 """
 
 import json
@@ -42,6 +47,9 @@ page_status = []
 page_threads = []
 page_reloads = []
 tool_returned = threading.Event()
+stateless = os.environ.get("MCP_CLIENT_PROTOCOL") == "2026-07-28"
+capabilities = {"elicitation": {"url": {}}} if elicit == "url" else {}
+client_info = {"name": "fnox-test", "version": "0"}
 
 
 def send(message):
@@ -52,6 +60,13 @@ def send(message):
 def request(method, params):
     global next_id
     next_id += 1
+    if stateless:
+        meta = {
+            "protocolVersion": "2026-07-28",
+            "clientCapabilities": capabilities,
+            "clientInfo": client_info,
+        }
+        params = {**params, "_meta": {f"io.modelcontextprotocol/{k}": v for k, v in meta.items()}}
     send({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params})
     return next_id
 
@@ -85,6 +100,33 @@ def fill_page(url):
         page_status.append(error.code)
 
 
+def open_page(url):
+    thread = threading.Thread(target=fill_page, args=(url,))
+    thread.start()
+    page_threads.append(thread)
+
+
+def call_tool(name, arguments):
+    params = {"name": name, "arguments": arguments}
+    response = wait_for(request("tools/call", params))
+    result = response.get("result")
+    if not result or result.get("resultType") != "input_required":
+        return response
+    action = os.environ.get("MCP_CLIENT_ELICIT_ACTION", "accept")
+    responses = {}
+    for key, asked in result["inputRequests"].items():
+        assert asked["method"] == "elicitation/create", asked
+        assert asked["params"]["mode"] == "url", asked
+        responses[key] = {"action": action}
+        if action == "accept":
+            open_page(asked["params"]["url"])
+    if os.environ.get("MCP_CLIENT_RETRY") == "after-page":
+        for thread in page_threads:
+            thread.join()
+    retry = {**params, "inputResponses": responses, "requestState": result["requestState"]}
+    return wait_for(request("tools/call", retry))
+
+
 def wait_for(request_id):
     for line in proc.stdout:
         message = json.loads(line)
@@ -98,26 +140,26 @@ def wait_for(request_id):
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"action": action}})
             if action != "accept":
                 continue
-            thread = threading.Thread(target=fill_page, args=(params["url"],))
-            thread.start()
-            page_threads.append(thread)
+            open_page(params["url"])
         elif message.get("id") == request_id:
             return message
     raise SystemExit("fnox mcp exited early")
 
 
-capabilities = {"elicitation": {"url": {}}} if elicit == "url" else {}
-wait_for(
-    request(
-        "initialize",
-        {
-            "protocolVersion": "2025-11-25",
-            "capabilities": capabilities,
-            "clientInfo": {"name": "fnox-test", "version": "0"},
-        },
+if stateless:
+    wait_for(request("server/discover", {}))
+else:
+    wait_for(
+        request(
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": capabilities,
+                "clientInfo": client_info,
+            },
+        )
     )
-)
-send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
 if calls == "list":
     result = wait_for(request("tools/list", {}))
@@ -128,7 +170,7 @@ else:
             ran = subprocess.run(arguments, stdout=subprocess.DEVNULL)
             print(json.dumps({"ran": ran.returncode}))
             continue
-        response = wait_for(request("tools/call", {"name": name, "arguments": arguments}))
+        response = call_tool(name, arguments)
         tool_returned.set()
         print(json.dumps(response.get("result") or response.get("error")))
 

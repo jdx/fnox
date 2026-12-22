@@ -117,6 +117,46 @@ mcp_client() {
 	assert_output dummy-value
 }
 
+@test "request_secret returns the page as input required on protocol 2026-07-28" {
+	export MCP_CLIENT_PROTOCOL=2026-07-28
+	mcp_client url save:tskey-auth-12345 \
+		'[["request_secret", {"name": "API_TOKEN"}], ["exec", {"command": ["printenv", "API_TOKEN"]}]]'
+	assert_success
+	assert_line --index 0 --partial "fnox stored it with provider 'age'"
+	assert_line --index 1 --partial '[REDACTED]'
+	assert_line --index 2 '{"page": 200}'
+	refute_output --partial "tskey-auth-12345"
+	run "$FNOX_BIN" get API_TOKEN
+	assert_success
+	assert_output "tskey-auth-12345"
+}
+
+@test "request_secret confirms the page before a 2026-07-28 client retries" {
+	export MCP_CLIENT_PROTOCOL=2026-07-28 MCP_CLIENT_RETRY=after-page
+	mcp_client url save:dummy-value '[["request_secret", {"name": "API_TOKEN"}]]'
+	assert_success
+	assert_line --index 0 --partial "fnox stored it with provider 'age'"
+	refute_output --partial "already has a value"
+	assert_line --index 1 '{"page": 200}'
+}
+
+@test "request_secret closes the page when a 2026-07-28 client declines to open it" {
+	export MCP_CLIENT_PROTOCOL=2026-07-28 MCP_CLIENT_ELICIT_ACTION=decline
+	mcp_client url none '[["request_secret", {"name": "API_TOKEN"}]]'
+	assert_success
+	assert_line --index 0 --partial "MCP client returned 'decline'"
+	assert_line --index 1 '{"page": null}'
+	run "$FNOX_BIN" list
+	refute_output --partial API_TOKEN
+}
+
+@test "request_secret falls back to fnox set for a 2026-07-28 client without URL elicitation" {
+	export MCP_CLIENT_PROTOCOL=2026-07-28
+	mcp_client none none '[["request_secret", {"name": "API_TOKEN"}]]'
+	assert_success
+	assert_line --index 0 --partial "fnox set API_TOKEN"
+}
+
 @test "request_secret falls back to fnox set when the client lacks URL elicitation" {
 	mcp_client none none '[["request_secret", {"name": "API_TOKEN"}]]'
 	assert_success

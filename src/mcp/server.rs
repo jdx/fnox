@@ -6,6 +6,7 @@ use rmcp::model::*;
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 
+use super::request_secret::PendingPages;
 use crate::config::{McpConfig, McpTool, SecretConfig};
 use crate::proxy::ProxyHandle;
 use crate::secret_session::SecretSession;
@@ -23,6 +24,8 @@ pub struct FnoxMcpServer {
     /// out placeholders and the proxy injects real values
     pub(super) proxy: Option<ProxyHandle>,
     pub(super) tool_router: ToolRouter<FnoxMcpServer>,
+    /// request_secret pages waiting for the client to call again
+    pub(super) pending_pages: Arc<PendingPages>,
 }
 
 impl FnoxMcpServer {
@@ -32,6 +35,7 @@ impl FnoxMcpServer {
             mcp_config: Arc::new(mcp_config),
             proxy: None,
             tool_router: Self::secret_tools() + Self::request_secret_tools(),
+            pending_pages: Arc::default(),
         }
     }
 
