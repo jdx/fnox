@@ -1316,14 +1316,23 @@ async fn resolve_secrets_batch_in_scope(
 
             if collecting_leniently() {
                 for (key, value) in &level_results {
-                    if value.is_none()
-                        && secrets.get(key).is_some_and(|secret| {
+                    let is_required = || {
+                        secrets.get(key).is_some_and(|secret| {
                             matches!(
                                 resolve_if_missing_behavior(secret, config),
                                 IfMissing::Error
                             )
                         })
-                    {
+                    };
+                    // Optional or not, one whose fallback was passed over is
+                    // unreadable too: a secret built from it must not see it
+                    // as empty
+                    let lost_its_fallback = || {
+                        default_deps
+                            .get(key)
+                            .is_some_and(|refs| refs.iter().any(|dep| unreadable.contains(dep)))
+                    };
+                    if value.is_none() && (is_required() || lost_its_fallback()) {
                         unreadable.insert(key.clone());
                     }
                 }

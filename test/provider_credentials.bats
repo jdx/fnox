@@ -411,3 +411,13 @@ TOML
 	assert_output --partial "INFISICAL_TOKEN"
 	refute_output --partial "Falling back to default value for secret 'OP_SERVICE_ACCOUNT_TOKEN'"
 }
+
+@test "an optional secret between a token and an unreadable one is not read as empty" {
+	write_fallback_config
+	# the second token makes BASE part of the read
+	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = "x-${MID}", env = false }\nMID = { provider = "age", value = "nope", default = "${BASE}", env = false, if_missing = "warn" }\nBASE = { provider = "age", value = "nope", env = false, if_missing = "error" }\nFNOX_BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }/' fnox.toml
+	export BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+}
