@@ -2705,7 +2705,7 @@
           "type": "boolean"
         },
         "sandbox_allow_loopback_ports": {
-          "description": "Ports of services on this machine's `127.0.0.1` that the sandboxed\ncommand may connect to directly, such as a local model server.",
+          "description": "Ports of services on this machine's `127.0.0.1` that the sandboxed\ncommand may connect to directly, such as a local model server. On\nmacOS this opens each port on all of this machine's addresses.",
           "type": "array",
           "items": {
             "type": "integer",

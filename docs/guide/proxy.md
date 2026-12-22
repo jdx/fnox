@@ -288,7 +288,7 @@ sandbox_allow_loopback = true
 sandbox_allow_loopback_ports = [11434]
 ```
 
-`sandbox_allow_loopback_ports` lets the command connect directly to those ports on `127.0.0.1`, without the proxy, so no `allow_domains` or `allow_private` entry is needed. `NO_PROXY` already names `127.0.0.1` and `localhost`. Whatever the service can do, the command can ask it to: a local forward proxy or a tunnel listed here gives it a way to the internet. With `bwrap`, fnox carries at most 128 of these connections at once and closes further ones.
+`sandbox_allow_loopback_ports` lets the command connect directly to services on those ports of this machine, without the proxy (on `127.0.0.1` on Linux; macOS also allows the machine's other addresses), so no `allow_domains` or `allow_private` entry is needed. `NO_PROXY` already names `127.0.0.1` and `localhost`. Whatever the service can do, the command can ask it to: a local forward proxy or a tunnel listed here gives it a way to the internet. With `bwrap`, fnox carries at most 128 of these connections at once and closes further ones.
 
 What the settings do differs by sandbox:
 

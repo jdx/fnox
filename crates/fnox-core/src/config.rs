@@ -951,7 +951,8 @@ pub struct ProxyConfig {
     pub sandbox_allow_loopback: bool,
 
     /// Ports of services on this machine's `127.0.0.1` that the sandboxed
-    /// command may connect to directly, such as a local model server.
+    /// command may connect to directly, such as a local model server. On
+    /// macOS this opens each port on all of this machine's addresses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(inner(range(min = 1)))]
     pub sandbox_allow_loopback_ports: Vec<u16>,
