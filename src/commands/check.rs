@@ -149,7 +149,8 @@ impl CheckCommand {
                 .await;
                 // A checked credential reports its own failure below
                 warnings.extend(
-                    provider_credentials::unsupplied(problems, &checked)
+                    problems
+                        .unless_read(&checked)
                         .map(|problem| problem.message),
                 );
 

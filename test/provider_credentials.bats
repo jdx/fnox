@@ -283,3 +283,48 @@ BWS
 	run grep -c call "$TEST_TEMP_DIR/bws.log"
 	assert_output "1"
 }
+
+# A token whose provider fails, so that its `default` supplies it
+write_fallback_config() {
+	write_config 'BWS_ACCESS_TOKEN = { provider = "age", value = "nope", default = "good-token", env = false, if_missing = "warn" }'
+	cat >>fnox.toml <<'TOML'
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+TOML
+}
+
+@test "export reports a token that fell back to its default" {
+	write_fallback_config
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+	assert_output --partial "Falling back to default value for secret 'BWS_ACCESS_TOKEN'"
+}
+
+@test "check counts a token that fell back to its default" {
+	write_fallback_config
+
+	run "$FNOX_BIN" check --strict
+	assert_failure
+	assert_output --partial "Falling back to default value for secret 'BWS_ACCESS_TOKEN'"
+}
+
+@test "get reports a token that fell back to its default" {
+	write_fallback_config
+
+	assert_fnox_success get API_KEY
+	assert_output --partial "api-value"
+	assert_output --partial "Falling back to default value for secret 'BWS_ACCESS_TOKEN'"
+}
+
+@test "an environment variable does not hide a failed input of a token" {
+	write_fallback_config
+	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }\nBASE = { provider = "age", value = "nope", env = false }/' fnox.toml
+	export BASE="unrelated" BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+	assert_output --partial "Error resolving secret 'BASE'"
+}

@@ -156,8 +156,9 @@ impl GetCommand {
             &credentials,
             crate::daemon::Purpose::Get,
         );
-        // These matter only if the read then fails: it may not need the
-        // credential, or find it in the environment
+        // A `default` standing in is always reported. The rest matter only if the
+        // read then fails: it may not need the credential, or find it in the
+        // environment
         let load_problems = crate::secret_resolver::on_behalf_of(self.key(), names, load).await;
 
         let resolved = crate::daemon::resolve_one(
@@ -169,10 +170,13 @@ impl GetCommand {
             crate::daemon::Purpose::Get,
         )
         .await;
+        let mut relayed = load_problems.fallbacks;
         if !matches!(resolved, Ok(Some(_))) {
-            for problem in load_problems {
-                crate::secret_resolver::relay_problem(problem);
-            }
+            relayed.extend(load_problems.unloaded);
+            relayed.extend(load_problems.supplied);
+        }
+        for problem in relayed {
+            crate::secret_resolver::relay_problem(problem);
         }
         match resolved {
             Ok(Some(value)) => self.print_value(value, secret_config.as_file),
