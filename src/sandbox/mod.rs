@@ -242,7 +242,12 @@ impl SandboxPolicy {
         for path in candidates {
             let path = canonicalize_lossy(&path);
             let metadata = std::fs::metadata(&path).ok();
-            if allowed.iter().any(|allow| path.starts_with(allow)) {
+            // The Keychain paths have links to missing targets followed, so
+            // the entries that could name them must too.
+            let keychain = keychains.contains(&path);
+            if allowed.iter().any(|allow| {
+                path.starts_with(allow) || (keychain && path.starts_with(follow_links(allow)))
+            }) {
                 // Readable, but a mask also stopped writes, and the command
                 // must not be able to rewrite its own configuration.
                 // A path that does not exist yet is kept from being created.
@@ -254,7 +259,7 @@ impl SandboxPolicy {
             match metadata {
                 // Hidden even when missing: something outside the sandbox
                 // could create it while the command runs.
-                None if keychains.contains(&path) => hide.push(HiddenPath { path, is_dir: true }),
+                None if keychain => hide.push(HiddenPath { path, is_dir: true }),
                 Some(metadata) => hide.push(HiddenPath {
                     path,
                     is_dir: metadata.is_dir(),
@@ -2026,6 +2031,20 @@ key_file = { secret = "AGE_KEY_PATH" }
             ..ProxyConfig::default()
         };
         assert!(!hidden(policy_in(&root, &config)));
+
+        // A read exception naming a link to nothing covers its target.
+        std::fs::remove_dir(&keychains).unwrap();
+        std::os::unix::fs::symlink(root.join("volume"), &keychains).unwrap();
+        let hides_target = |config: &ProxyConfig| {
+            let policy = policy_in(&root, config);
+            policy.hide.iter().any(|h| h.path == root.join("volume"))
+        };
+        assert!(hides_target(&ProxyConfig::default()));
+        let config = ProxyConfig {
+            sandbox_allow_read: vec!["~/Library/Keychains".to_string()],
+            ..ProxyConfig::default()
+        };
+        assert!(!hides_target(&config));
     }
 
     #[test]
