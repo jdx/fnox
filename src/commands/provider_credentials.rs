@@ -114,24 +114,16 @@ pub async fn load(
         }
     }
 
+    let inputs = default_inputs(config, profile, credentials, &loaded);
     let mut seen = HashSet::new();
     let mut sorted = Problems::default();
     for problem in problems {
         if !seen.insert(problem.message.clone()) {
             continue;
         }
-        // The environment cannot stand in for a `${…}` input of a `default`,
-        // which is taken from the config
-        let reference = format!("${{{}}}", problem.key);
-        let is_input = credentials.values().any(|secret| {
-            secret
-                .default
-                .as_deref()
-                .is_some_and(|default| default.contains(&reference))
-        });
         if loaded.contains(&problem.key) {
             sorted.fallbacks.push(problem);
-        } else if !is_input && is_in_environment(&problem.key) {
+        } else if !inputs.contains(&problem.key) && is_in_environment(&problem.key) {
             tracing::debug!("using '{}' from the environment", problem.key);
             sorted.supplied.push(problem);
         } else {
@@ -139,6 +131,35 @@ pub async fn load(
         }
     }
     sorted
+}
+
+/// The secrets these reads take from the config through a `${…}` reference, so
+/// that the environment cannot stand in for them.
+///
+/// A `default` counts when it is the secret's only source, or when it backs up a
+/// provider that failed and the environment does not supply the secret either.
+fn default_inputs(
+    config: &Config,
+    profile: &[String],
+    credentials: &IndexMap<String, SecretConfig>,
+    loaded: &HashSet<String>,
+) -> HashSet<String> {
+    let providers = config.get_providers(profile).unwrap_or_default();
+    let default_provider = config.get_default_provider(profile).ok().flatten();
+    credentials
+        .iter()
+        .filter(|(key, secret)| {
+            let provider = match &secret.sync {
+                Some(sync) => Some(sync.provider.as_str()),
+                None => secret
+                    .value()
+                    .and_then(|_| secret.provider().or(default_provider.as_deref())),
+            };
+            let is_only_source = provider.is_none_or(|name| !providers.contains_key(name));
+            is_only_source || (!loaded.contains(*key) && !is_in_environment(key))
+        })
+        .flat_map(|(key, secret)| secret_resolver::interpolated_references(profile, key, secret))
+        .collect()
 }
 
 /// The problem for a credential whose read failed outright, such as one that

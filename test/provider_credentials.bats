@@ -421,3 +421,33 @@ TOML
 	assert_fnox_success export
 	assert_output --partial "api-value"
 }
+
+@test "an environment variable does not hide a failed input named by a template" {
+	write_fallback_config
+	sed -i "s/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = \"\${B{{ 'ASE' }}}\", env = false }\\nBASE = { provider = \"age\", value = \"nope\", env = false }/" fnox.toml
+	export BASE="unrelated" BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success export
+	assert_output --partial "Error resolving secret 'BASE'"
+}
+
+@test "an unused fallback does not make an ambient token count as failed" {
+	write_config 'BWS_ACCESS_TOKEN = { provider = "plain", value = "good-token", default = "${OP_SERVICE_ACCOUNT_TOKEN}", env = false }
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "age", value = "nope", env = false, if_missing = "warn" }
+OTHER = { provider = "op", value = "op://vault/item/field", if_missing = "error" }'
+	cat >>fnox.toml <<'TOML'
+
+[providers.op]
+type = "1password"
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+TOML
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	export OP_SERVICE_ACCOUNT_TOKEN="ambient"
+
+	assert_fnox_success check --strict
+	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+}
