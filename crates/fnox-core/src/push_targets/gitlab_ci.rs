@@ -77,9 +77,16 @@ impl GitlabCi {
         if command == "set" && self.hidden == Some(true) {
             args.push("--hidden".to_string());
         }
+        // Before 1.124.0, `glab variable update` sends `masked=false` when
+        // the flag is absent, which GitLab rejects for a hidden variable
+        let masked = if self.hidden == Some(true) {
+            Some(true)
+        } else {
+            self.masked
+        };
         // Pass booleans explicitly so an update also turns them off
         for (flag, value) in [
-            ("--masked", self.masked),
+            ("--masked", masked),
             ("--protected", self.protected),
             ("--raw", self.raw),
         ] {
@@ -177,8 +184,14 @@ mod tests {
     #[test]
     fn hidden_is_passed_only_to_set() {
         let t = parse("hidden = true");
-        assert_eq!(t.args("set", "KEY"), ["variable", "set", "KEY", "--hidden"]);
-        assert_eq!(t.args("update", "KEY"), ["variable", "update", "KEY"]);
+        assert_eq!(
+            t.args("set", "KEY"),
+            ["variable", "set", "KEY", "--hidden", "--masked=true"]
+        );
+        assert_eq!(
+            t.args("update", "KEY"),
+            ["variable", "update", "KEY", "--masked=true"]
+        );
         assert_eq!(
             parse("hidden = false").args("set", "KEY"),
             ["variable", "set", "KEY"]

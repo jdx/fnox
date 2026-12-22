@@ -42,7 +42,7 @@ Without `repo` or `group`, `glab` uses the project of the current directory.
 | `variable_type` | `"env_var"`      | `"env_var"` for the value itself, `"file"` for the path of a file holding it.        |
 | `description`   | none             | Description shown in GitLab.                                                         |
 
-`masked`, `protected`, and `raw` are passed only when set, so on an update an unset field keeps its current value in GitLab.
+`masked`, `protected`, and `raw` are passed only when set, so on an update an unset field keeps its current value in GitLab. This needs `glab` 1.124.0 or later; older versions reset an unset field to `false` on update.
 
 ## Hidden variables
 
@@ -56,7 +56,8 @@ hidden = true
 ```
 
 - GitLab only hides a variable when it is created. A variable that already exists stays visible, and the push still succeeds. To hide it, delete it (`glab variable delete`) and push again.
-- A hidden variable is always masked, so `masked = false` is rejected, and the value must meet GitLab's masking requirements.
+- A hidden variable is always masked: fnox passes `--masked=true`, so `masked = false` is rejected, and the value must meet GitLab's masking requirements.
+- Updating an existing visible variable with `hidden = true` also masks it.
 - Requires GitLab 17.4 or later, and `glab` 1.64.0 or later (1.115.0 or later for group variables).
 
 ## Notes
