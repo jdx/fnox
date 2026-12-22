@@ -335,3 +335,34 @@ TOML
 	assert_line "written"
 	assert_line "environ-denied"
 }
+
+@test "landlock sandbox reaches the listed host ports and refuses sandbox_allow_loopback" {
+	python3 -c 'import socket, time
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+print(s.getsockname()[1], flush=True)
+while True:
+    conn, _ = s.accept()
+    conn.sendall(b"hello\n")
+    conn.close()' >out/listener.port 3>&- &
+	local listener=$!
+	for _ in $(seq 1 50); do
+		[[ -s out/listener.port ]] && break
+		sleep 0.1
+	done
+	local port
+	port="$(cat out/listener.port)"
+
+	awk -v port="$port" '{print} /^\[proxy\]$/ {print "sandbox_allow_loopback_ports = [" port "]"}' \
+		fnox.toml >fnox.toml.new && mv fnox.toml.new fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox-backend landlock -- bash -c "exec 3<>/dev/tcp/127.0.0.1/$port && head -n1 <&3"
+	kill "$listener" 2>/dev/null || true
+	assert_success
+	assert_line "hello"
+
+	awk '{print} /^\[proxy\]$/ {print "sandbox_allow_loopback = true"}' fnox.toml >fnox.toml.new && mv fnox.toml.new fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox-backend landlock -- true
+	assert_failure
+	assert_output --partial "sandbox_allow_loopback"
+}

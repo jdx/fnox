@@ -19,6 +19,10 @@ pub struct SandboxBridgeCommand {
     #[usage(long, value_name = "PATH")]
     socket: PathBuf,
 
+    /// Also offer this port of the host, through the socket beside SOCKET
+    #[usage(long, value_name = "PORT")]
+    forward: Vec<u16>,
+
     /// Command to run, with its arguments
     #[usage(arg, double_dash = "automatic")]
     command: Vec<String>,
@@ -33,16 +37,10 @@ impl SandboxBridgeCommand {
             if self.command.is_empty() {
                 return Err(FnoxError::CommandNotSpecified);
             }
-            let listener = TcpListener::bind(("127.0.0.1", self.port)).map_err(|error| {
-                FnoxError::Config(format!("failed to listen on port {}: {error}", self.port))
-            })?;
-            let socket = self.socket.clone();
-            std::thread::spawn(move || {
-                for client in listener.incoming().flatten() {
-                    let socket = socket.clone();
-                    std::thread::spawn(move || forward(client, &socket));
-                }
-            });
+            offer(self.port, self.socket.clone())?;
+            for &port in &self.forward {
+                offer(port, crate::sandbox::port_socket(&self.socket, port))?;
+            }
 
             let status = std::process::Command::new(&self.command[0])
                 .args(&self.command[1..])
@@ -60,7 +58,7 @@ impl SandboxBridgeCommand {
         }
         #[cfg(not(unix))]
         {
-            let _ = (&self.port, &self.socket, &self.command);
+            let _ = (&self.port, &self.socket, &self.forward, &self.command);
             Err(FnoxError::Config(
                 "sandbox-bridge is only available on Unix".to_string(),
             ))
@@ -68,25 +66,39 @@ impl SandboxBridgeCommand {
     }
 }
 
+/// Forwards `127.0.0.1:port` to the Unix socket for as long as the process
+/// runs.
 #[cfg(unix)]
-fn forward(client: std::net::TcpStream, socket: &std::path::Path) {
-    use std::net::Shutdown;
-    use std::os::unix::net::UnixStream;
-
-    let Ok(upstream) = UnixStream::connect(socket) else {
-        return;
-    };
-    let (Ok(mut client_reader), Ok(mut upstream_writer)) =
-        (client.try_clone(), upstream.try_clone())
-    else {
-        return;
-    };
-    let (mut upstream_reader, mut client_writer) = (upstream, client);
-    let upload = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut client_reader, &mut upstream_writer);
-        let _ = upstream_writer.shutdown(Shutdown::Write);
+fn offer(port: u16, socket: PathBuf) -> Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|error| FnoxError::Config(format!("failed to listen on port {port}: {error}")))?;
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let socket = socket.clone();
+            std::thread::spawn(move || {
+                if let Ok(upstream) = std::os::unix::net::UnixStream::connect(socket) {
+                    relay(upstream, client);
+                }
+            });
+        }
     });
-    let _ = std::io::copy(&mut upstream_reader, &mut client_writer);
-    let _ = client_writer.shutdown(Shutdown::Write);
+    Ok(())
+}
+
+/// Copies both ways between `unix` and `tcp` until both directions end.
+#[cfg(unix)]
+pub(crate) fn relay(unix: std::os::unix::net::UnixStream, tcp: std::net::TcpStream) {
+    use std::net::Shutdown;
+
+    let (Ok(mut tcp_reader), Ok(mut unix_writer)) = (tcp.try_clone(), unix.try_clone()) else {
+        return;
+    };
+    let (mut unix_reader, mut tcp_writer) = (unix, tcp);
+    let upload = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut tcp_reader, &mut unix_writer);
+        let _ = unix_writer.shutdown(Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut unix_reader, &mut tcp_writer);
+    let _ = tcp_writer.shutdown(Shutdown::Write);
     let _ = upload.join();
 }
