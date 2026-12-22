@@ -130,6 +130,8 @@ def call_tool(name, arguments):
 def wait_for(request_id):
     for line in proc.stdout:
         message = json.loads(line)
+        # 2026-07-28 forbids server-to-client requests
+        assert not (stateless and "method" in message and "id" in message), message
         if message.get("method") == "elicitation/create":
             params = message["params"]
             assert params["mode"] == "url", params
