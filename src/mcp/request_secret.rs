@@ -232,12 +232,6 @@ impl FnoxMcpServer {
                     submission.ok().flatten()
                 }
             };
-            // The connection may have closed since the select looked
-            if *closed.borrow() {
-                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                    page_open_outcome(&request.name, &ElicitationAction::Cancel),
-                )]));
-            }
             server.store_submission(&request, submission).await
         });
 
@@ -338,6 +332,15 @@ impl FnoxMcpServer {
                 };
                 // The config may have changed while the page was open
                 let saved = match self.recheck(name, &value, replace, provider).await {
+                    // Last look before writing: the connection may have closed
+                    // while this waited its turn
+                    Ok(_) if *self.connection_closed.borrow() => {
+                        let message = "the MCP connection closed, so fnox stored nothing";
+                        let _ = reply.send(Err(message.to_string()));
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                            "Failed to store '{name}': {message}."
+                        ))]));
+                    }
                     Ok(config) => self.session.save(config, name, value, target).await,
                     Err(e) => Err(e),
                 };
