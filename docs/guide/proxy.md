@@ -281,7 +281,7 @@ On macOS, many tools keep their tokens in the Keychain rather than in a file, in
 
 This also affects commands you want to use the Keychain:
 
-- A tool that signs in with a Keychain item, such as a coding agent with a subscription login or `git` with `credential.helper = osxkeychain`, appears signed out. Where possible, give it a placeholder through a [proxy rule](#rules) instead.
+- A tool that signs in with a Keychain item, such as a coding agent with a subscription login or `git` with `credential.helper = osxkeychain`, appears signed out. Where possible, give it a placeholder through a [proxy rule](#write-rules) instead.
 - A command that tries to save to the Keychain can stop and wait on a macOS keychain prompt.
 - Code signing with `codesign` can't use identities in your keychains.
 - A program that lists the system's trusted root certificates itself gets an error. Verifying HTTPS certificates still works, as do the CA variables fnox sets.

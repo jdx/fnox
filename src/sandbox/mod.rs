@@ -221,9 +221,9 @@ impl SandboxPolicy {
         candidates.extend(fnox_files);
         candidates.extend(environment);
         candidates.extend(CREDENTIAL_PATHS.iter().map(|path| home.join(path)));
-        if cfg!(target_os = "macos") && !config.sandbox_allow_keychain {
-            candidates.push(home.join(MACOS_KEYCHAIN_PATH));
-        }
+        let keychains = (cfg!(target_os = "macos") && !config.sandbox_allow_keychain)
+            .then(|| canonicalize_lossy(&home.join(MACOS_KEYCHAIN_PATH)));
+        candidates.extend(keychains.clone());
         candidates.extend(config.sandbox_deny_read.iter().map(resolve));
 
         let allowed: Vec<PathBuf> = config.sandbox_allow_read.iter().map(resolve).collect();
@@ -242,6 +242,11 @@ impl SandboxPolicy {
                 continue;
             }
             match metadata {
+                // Hidden even when missing: something outside the sandbox
+                // could create it while the command runs.
+                None if keychains.as_ref() == Some(&path) => {
+                    hide.push(HiddenPath { path, is_dir: true })
+                }
                 Some(metadata) => hide.push(HiddenPath {
                     path,
                     is_dir: metadata.is_dir(),
@@ -1219,10 +1224,13 @@ mod tests {
         })
     }
 
+    /// The names of the hidden paths, without the macOS Keychain directory,
+    /// which is hidden there even when missing and has its own test.
     fn hidden(policy: &SandboxPolicy) -> Vec<String> {
         policy
             .hide
             .iter()
+            .filter(|hidden| !hidden.path.ends_with(MACOS_KEYCHAIN_PATH))
             .map(|hidden| {
                 hidden
                     .path
@@ -1444,7 +1452,7 @@ mod tests {
         std::fs::create_dir_all(root.join("project")).unwrap();
         std::fs::create_dir_all(root.join("home")).unwrap();
         let cwd = std::fs::canonicalize(root.join("project")).unwrap();
-        SandboxPolicy::build(PolicyInputs {
+        let mut policy = SandboxPolicy::build(PolicyInputs {
             cwd: cwd.clone(),
             cwd_writable: true,
             home: std::fs::canonicalize(root.join("home")).unwrap(),
@@ -1453,7 +1461,12 @@ mod tests {
             environment: Vec::new(),
             system_paths: Vec::new(),
             config,
-        })
+        });
+        // Not part of what these tests check, and bubblewrap never sees it.
+        policy
+            .hide
+            .retain(|hidden| !hidden.path.ends_with(MACOS_KEYCHAIN_PATH));
+        policy
     }
 
     #[test]
@@ -1494,7 +1507,7 @@ mod tests {
             system_paths: Vec::new(),
             config: &ProxyConfig::default(),
         });
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
     }
 
     #[test]
@@ -1524,7 +1537,7 @@ mod tests {
             ..ProxyConfig::default()
         };
         let policy = project(root.path(), &["fnox.toml"], &config);
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
         assert_eq!(policy.read_only, [policy.cwd.join("fnox.toml")]);
     }
 
@@ -1540,7 +1553,7 @@ mod tests {
             ..ProxyConfig::default()
         };
         let policy = project(root.path(), &["real.toml"], &config);
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
     }
 
     #[test]
@@ -1597,7 +1610,7 @@ identities_file = "keys/passage"
             ..ProxyConfig::default()
         };
         let policy = project(root.path(), &["fnox.local.toml"], &config);
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
         assert_eq!(policy.read_only, [policy.cwd.join("fnox.local.toml")]);
         let local = policy
             .cwd
@@ -1932,9 +1945,13 @@ key_file = { secret = "AGE_KEY_PATH" }
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let keychains = root.join("home").join(MACOS_KEYCHAIN_PATH);
-        std::fs::create_dir_all(&keychains).unwrap();
-        let hidden = |policy: SandboxPolicy| policy.hide.iter().any(|h| h.path == keychains);
+        let hidden =
+            |policy: SandboxPolicy| policy.hide.iter().any(|h| h.path == keychains && h.is_dir);
 
+        // Also before it exists, as something else could create it.
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        assert!(hidden(policy_in(&root, &ProxyConfig::default())));
+        std::fs::create_dir_all(&keychains).unwrap();
         assert!(hidden(policy_in(&root, &ProxyConfig::default())));
         let config = ProxyConfig {
             sandbox_allow_keychain: true,
