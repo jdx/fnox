@@ -2713,6 +2713,10 @@
             "minimum": 1,
             "maximum": 65535
           }
+        },
+        "sandbox_allow_keychain": {
+          "description": "Let the sandboxed command use the macOS Keychain. By default the\nsandbox blocks the services that serve keychain items and hides\n`~/Library/Keychains`, so the command can't read tokens that other\ntools keep there. Linux ignores this setting.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

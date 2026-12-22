@@ -12,6 +12,8 @@
 //!   credential directories are hidden.
 //! - **Sockets**: on Linux the whole `/run` tree is hidden, which takes the
 //!   fnox daemon, D-Bus, gpg-agent and the Docker socket with it.
+//! - **Keychain**: on macOS the services that serve keychain items are
+//!   blocked, unless `sandbox_allow_keychain` is set.
 //!
 //! Linux uses `bwrap` (bubblewrap) by default. The proxy listens on a Unix
 //! socket that is bind-mounted into the sandbox, and `fnox sandbox-bridge` runs
@@ -71,6 +73,15 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".vault-token",
     ".terraform.d/credentials.tfrc.json",
 ];
+
+/// The user's keychain files, under the home directory. Item names and
+/// accounts in them are not encrypted.
+const MACOS_KEYCHAIN_PATH: &str = "Library/Keychains";
+
+/// The Mach services that serve keychain items: `SecurityServer` for the
+/// file keychains, and `securityd.xpc` for the data protection keychain.
+/// TLS certificate verification goes through `trustd` and keeps working.
+const KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com.apple.securityd.xpc"];
 
 /// Directories that programs need to run, which stay readable when
 /// `sandbox_readable` limits what the command may read. Temporary files,
@@ -133,6 +144,8 @@ pub struct SandboxPolicy {
     pub loopback: bool,
     /// Ports on this machine's `127.0.0.1` that the command may connect to.
     pub loopback_ports: Vec<u16>,
+    /// Whether the command may use the macOS Keychain.
+    pub keychain: bool,
 }
 
 impl SandboxPolicy {
@@ -208,6 +221,9 @@ impl SandboxPolicy {
         candidates.extend(fnox_files);
         candidates.extend(environment);
         candidates.extend(CREDENTIAL_PATHS.iter().map(|path| home.join(path)));
+        if cfg!(target_os = "macos") && !config.sandbox_allow_keychain {
+            candidates.push(home.join(MACOS_KEYCHAIN_PATH));
+        }
         candidates.extend(config.sandbox_deny_read.iter().map(resolve));
 
         let allowed: Vec<PathBuf> = config.sandbox_allow_read.iter().map(resolve).collect();
@@ -324,6 +340,7 @@ impl SandboxPolicy {
             links,
             loopback: config.sandbox_allow_loopback,
             loopback_ports,
+            keychain: config.sandbox_allow_keychain,
         }
     }
 
@@ -835,9 +852,10 @@ fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
 /// The seatbelt profile for `sandbox-exec`: everything is allowed except
 /// network access (other than to `proxy_port` and what `policy` allows on this machine), writes
 /// outside `policy.writable` and temporary directories, reads of hidden
-/// paths (and, with `policy.readable`, of anything outside it), and launching
+/// paths (and, with `policy.readable`, of anything outside it), launching
 /// apps through Launch Services (`open`), which would start them outside the
-/// sandbox.
+/// sandbox, and, unless `policy.keychain`, the services that hand out
+/// keychain items.
 pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     let quote = |path: &Path| {
         let text = path.to_string_lossy();
@@ -845,6 +863,11 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     };
     let mut profile =
         String::from("(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n");
+    if !policy.keychain {
+        for service in KEYCHAIN_SERVICES {
+            profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
+        }
+    }
     profile.push_str(&format!(
         "(allow network-outbound (remote ip \"localhost:{proxy_port}\"))\n"
     ));
@@ -1696,6 +1719,7 @@ key_file = { secret = "AGE_KEY_PATH" }
                 (PathBuf::from("/bin"), PathBuf::from("usr/bin")),
                 (PathBuf::from("/dev/fd"), PathBuf::from("self/fd")),
             ],
+            keychain: false,
         };
         let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/", "/"]).is_none());
@@ -1733,6 +1757,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
+            keychain: false,
         };
         assert!(!policy.exposes(Path::new("/dev/zero")));
         assert!(!policy.exposes(Path::new("/proc/cpuinfo")));
@@ -1762,6 +1787,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             // The policy drops readable paths inside hidden ones.
             readable: Some(vec![PathBuf::from("/usr")]),
             links: Vec::new(),
+            keychain: false,
         };
         let args = argv(&policy);
         let work = work.to_string_lossy().to_string();
@@ -1803,6 +1829,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: Vec::new(),
             readable: None,
             links: Vec::new(),
+            keychain: false,
         };
         let args = argv(&policy);
         assert!(position(&args, &["--tmpfs", "/run/user/1000"]).is_none());
@@ -1863,10 +1890,13 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: vec![PathBuf::from("/work/.git/hooks")],
             readable: None,
             links: Vec::new(),
+            keychain: false,
         };
         let profile = seatbelt_profile(&policy, 4242);
         assert!(profile.contains("(deny network*)"));
         assert!(profile.contains("(deny lsopen)"));
+        assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))"));
+        assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.securityd.xpc\"))"));
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4242\"))"));
         assert!(profile.contains("(subpath \"/work\")"));
         assert!(profile.contains("(subpath \"/odd\\\"dir\")"));
@@ -1878,6 +1908,39 @@ key_file = { secret = "AGE_KEY_PATH" }
             profile.find("(allow file-write*").unwrap() < profile.find("(deny file-read*").unwrap()
         );
         assert!(!profile.contains("(allow file-read-metadata)"));
+    }
+
+    #[test]
+    fn seatbelt_profile_leaves_the_keychain_open_when_allowed() {
+        let policy = SandboxPolicy {
+            cwd: PathBuf::from("/work"),
+            hide: Vec::new(),
+            writable: Vec::new(),
+            read_only: Vec::new(),
+            readable: None,
+            links: Vec::new(),
+            keychain: true,
+            loopback: false,
+            loopback_ports: Vec::new(),
+        };
+        assert!(!seatbelt_profile(&policy, 4242).contains("mach-lookup"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_files_are_hidden_unless_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let keychains = root.join("home").join(MACOS_KEYCHAIN_PATH);
+        std::fs::create_dir_all(&keychains).unwrap();
+        let hidden = |policy: SandboxPolicy| policy.hide.iter().any(|h| h.path == keychains);
+
+        assert!(hidden(policy_in(&root, &ProxyConfig::default())));
+        let config = ProxyConfig {
+            sandbox_allow_keychain: true,
+            ..ProxyConfig::default()
+        };
+        assert!(!hidden(policy_in(&root, &config)));
     }
 
     #[test]
@@ -1894,6 +1957,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
+            keychain: false,
         };
         let profile = seatbelt_profile(&policy, 4242);
         let deny_all = profile.find("(deny file-read*)\n").unwrap();

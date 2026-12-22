@@ -312,3 +312,24 @@ PLIST
 	assert_output --partial "-54"
 	assert_file_not_exists "$marker"
 }
+
+@test "proxy run --sandbox blocks the keychain on macOS unless allowed" {
+	[ "$(uname)" = "Darwin" ] || skip "the Keychain is macOS-only"
+	_require_sandbox
+	# A keychain of its own, so the test never touches the user's items.
+	local keychain="$PWD/probe.keychain-db"
+	security create-keychain -p pw "$keychain" || skip "cannot create a keychain here"
+	security add-generic-password -s fnox-sandbox-probe -a me -w dummy "$keychain"
+	local find=(security find-generic-password -s fnox-sandbox-probe -a me -w "$keychain")
+
+	run "$FNOX_BIN" proxy run --sandbox -- "${find[@]}"
+	local blocked_status="$status" blocked_output="$output"
+
+	sed 's/^\[proxy\]$/[proxy]\nsandbox_allow_keychain = true/' fnox.toml >allowed.toml
+	run "$FNOX_BIN" -c allowed.toml proxy run --sandbox -- "${find[@]}"
+	security delete-keychain "$keychain"
+
+	assert_success
+	assert_line "dummy"
+	[ "$blocked_status" -ne 0 ] || fail "the sandbox read the item: $blocked_output"
+}

@@ -956,6 +956,13 @@ pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(inner(range(min = 1)))]
     pub sandbox_allow_loopback_ports: Vec<u16>,
+
+    /// Let the sandboxed command use the macOS Keychain. By default the
+    /// sandbox blocks the services that serve keychain items and hides
+    /// `~/Library/Keychains`, so the command can't read tokens that other
+    /// tools keep there. Linux ignores this setting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox_allow_keychain: bool,
 }
 
 impl Default for ProxyConfig {
@@ -975,6 +982,7 @@ impl Default for ProxyConfig {
             sandbox_readable: None,
             sandbox_allow_loopback: false,
             sandbox_allow_loopback_ports: Vec::new(),
+            sandbox_allow_keychain: false,
         }
     }
 }
