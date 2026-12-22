@@ -2127,6 +2127,10 @@
               "description": "Hide the value in job logs",
               "type": ["boolean", "null"]
             },
+            "hidden": {
+              "description": "Create the variable as masked and hidden, so its value cannot be read\nback in GitLab. Has no effect on a variable that already exists",
+              "type": ["boolean", "null"]
+            },
             "protected": {
               "description": "Expose the variable only to protected branches and tags",
               "type": ["boolean", "null"]
