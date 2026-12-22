@@ -124,3 +124,25 @@ TOML
 	assert_output --partial "INFISICAL_TOKEN"
 	refute_output --partial "API_KEY"
 }
+
+@test "an unused fallback that cannot be read does not block export or hook-env" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+
+[secrets]
+BACKUP = { provider = "age", value = "nope", env = false, if_missing = "error" }
+API_KEY = { provider = "plain", value = "api-value", default = "${BACKUP}" }
+TOML
+
+	assert_fnox_success export
+	assert_output --partial "API_KEY=api-value"
+	assert_fnox_success hook-env -s bash
+	assert_output --partial "api-value"
+}

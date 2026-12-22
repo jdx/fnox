@@ -1,4 +1,4 @@
-use crate::commands::Cli;
+use crate::commands::{Cli, provider_credentials};
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 use crate::shell;
@@ -7,7 +7,6 @@ use crate::temp_file_secrets::create_persistent_secret_file;
 use console;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use strum::{Display, EnumString, VariantNames};
 
@@ -127,9 +126,7 @@ impl ExportCommand {
         // Export is a shell-injection surface, so exclude secrets not meant for
         // the shell unless --all is passed. Filtering before resolution avoids
         // auth prompts for hidden secrets.
-        // The secrets to output. Resolving also needs the ones they depend on,
-        // which are read but not exported.
-        let selected: Vec<String> = if !self.key.is_empty() {
+        if !self.key.is_empty() {
             // Naming a key is explicit opt-in, so it bypasses the env filter.
             for key in &self.key {
                 if !profile_secrets.contains_key(key) {
@@ -144,23 +141,28 @@ impl ExportCommand {
                     });
                 }
             }
-            self.key.clone()
+            // Resolve the named secrets plus whatever they interpolate or need
+            // for provider auth, as `fnox exec` does; only the named ones are
+            // exported below.
+            profile_secrets = crate::secret_resolver::dependency_closure(
+                &config,
+                &profile,
+                &profile_secrets,
+                &self.key,
+            )?;
         } else {
-            profile_secrets
-                .iter()
-                .filter(|(_, sc)| self.all || sc.env_mode().in_shell())
-                .map(|(key, _)| key.clone())
-                .collect()
-        };
-        // Resolve those plus whatever they interpolate or need for provider
-        // auth, as `fnox exec` does
-        profile_secrets = crate::secret_resolver::dependency_closure(
-            &config,
-            &profile,
-            &profile_secrets,
-            &selected,
-        )?;
-        let selected: HashSet<String> = selected.into_iter().collect();
+            if !self.all {
+                profile_secrets.retain(|_, sc| sc.env_mode().in_shell());
+            }
+            provider_credentials::load_hidden(
+                cli,
+                &config,
+                &profile,
+                &profile_secrets,
+                crate::daemon::Purpose::Export,
+            )
+            .await;
+        }
 
         let resolved_secrets = crate::daemon::resolve_batch(
             cli,
@@ -176,7 +178,7 @@ impl ExportCommand {
         // For file-based secrets, create persistent temp files
         let mut secrets = IndexMap::new();
         for (key, value_opt) in resolved_secrets {
-            if !selected.contains(&key) {
+            if !self.key.is_empty() && !self.key.contains(&key) {
                 continue;
             }
             if let Some(value) = value_opt {

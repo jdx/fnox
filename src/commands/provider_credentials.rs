@@ -74,3 +74,27 @@ pub async fn load(
     }
     problems
 }
+
+/// Loads the credentials for reading `selected` when some are not among them,
+/// such as an `env = false` token. Resolving `selected` reads the rest itself.
+///
+/// Only credentials are read ahead: other hidden secrets, such as a fallback
+/// named in `default`, must not block a value that resolves without them.
+pub async fn load_hidden(
+    cli: &Cli,
+    config: &Config,
+    profile: &[String],
+    selected: &IndexMap<String, SecretConfig>,
+    purpose: Purpose,
+) {
+    let credentials = secrets(config, profile, selected);
+    if credentials.keys().all(|key| selected.contains_key(key)) {
+        return;
+    }
+    for problem in load(cli, config, profile, &credentials, purpose).await {
+        // A selected secret reports its own failure when it is resolved
+        if !selected.contains_key(&problem.key) {
+            secret_resolver::relay_problem(problem);
+        }
+    }
+}
