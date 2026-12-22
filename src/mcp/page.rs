@@ -268,7 +268,7 @@ async fn route(request: &HttpRequest, state: &PageState) -> (u16, String) {
                         200,
                         message_page(
                             "Declined",
-                            "fnox told the agent that you declined. You can close this tab.",
+                            "You declined, so fnox stored nothing. You can close this tab.",
                         ),
                     ));
                     redirect()

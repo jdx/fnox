@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::handler::server::tool::{InputResponses, RequestState};
@@ -101,7 +101,7 @@ impl FnoxMcpServer {
         // value may already be stored, which is not an "already has a value".
         if let Some(state) = request_state {
             return self
-                .resume_secret_page(&state, &name, input_responses)
+                .resume_secret_page(&state, &name, params.replace, input_responses)
                 .await
                 .map(Into::into);
         }
@@ -211,14 +211,19 @@ impl FnoxMcpServer {
         let (abandon, abandoned) = oneshot::channel();
         let name = request.name.clone();
         let deadline = request.deadline;
-        let server = self.clone();
+        // The task mustn't keep the map that holds its own `abandon` sender:
+        // the sender drops with the connection's server, which closes the page
+        let mut server = self.clone();
+        server.pending_pages = Arc::default();
         let outcome = tokio::spawn(async move {
             let submission = tokio::select! {
                 biased;
                 submission = tokio::time::timeout_at(request.deadline, page.next()) => {
                     submission.ok().flatten()
                 }
-                Ok(action) = abandoned => {
+                action = abandoned => {
+                    // No action means the client's connection closed
+                    let action = action.unwrap_or(ElicitationAction::Cancel);
                     return Ok(CallToolResult::error(vec![ContentBlock::text(
                         page_open_outcome(&request.name, &action),
                     )]));
@@ -251,6 +256,7 @@ impl FnoxMcpServer {
         &self,
         state: &str,
         name: &str,
+        replace: bool,
         responses: Option<rmcp::model::InputResponses>,
     ) -> Result<CallToolResult, McpError> {
         let page = {
@@ -262,8 +268,15 @@ impl FnoxMcpServer {
             }
         };
         let Some(page) = page else {
+            // A replaced secret had a value either way, so its presence says
+            // nothing about this page
+            let next = if replace {
+                "fnox can't tell whether the new value was stored; ask the user what the page showed."
+            } else {
+                "Call request_secret again without replace; it reports whether the value was stored."
+            };
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "The secret page request for '{name}' is no longer open. Call request_secret again without replace; it reports whether the value was stored."
+                "The secret page request for '{name}' is no longer open. {next}"
             ))]));
         };
         let action = responses
@@ -608,6 +621,40 @@ fn page_open_outcome(name: &str, action: &ElicitationAction) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_deferred_page_closes_with_its_connection() {
+        let server = crate::mcp::server::test_server(vec!["default".into()], None);
+        let page = SecretPage::start(PageDetails {
+            name: "TOKEN".into(),
+            reason: None,
+            provider: "age".into(),
+            target: "fnox.toml".into(),
+            profile: "default".into(),
+        })
+        .await
+        .unwrap();
+        let address = page.url().socket_addrs(|| None).unwrap()[0];
+        let request = PageRequest {
+            name: "TOKEN".into(),
+            provider: "age".into(),
+            target: "fnox.toml".into(),
+            replace: false,
+            deadline: tokio::time::Instant::now() + REQUEST_SECRET_TIMEOUT,
+        };
+        server.defer_secret_page(request, page);
+        assert!(tokio::net::TcpStream::connect(address).await.is_ok());
+
+        drop(server);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while tokio::net::TcpStream::connect(address).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the page stayed open");
+    }
     use crate::mcp::server::test_server;
     use rmcp::ServiceExt;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

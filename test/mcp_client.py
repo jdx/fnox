@@ -47,6 +47,7 @@ page_status = []
 page_threads = []
 page_reloads = []
 tool_returned = threading.Event()
+page_submitted = threading.Event()
 stateless = os.environ.get("MCP_CLIENT_PROTOCOL") == "2026-07-28"
 capabilities = {"elicitation": {"url": {}}} if elicit == "url" else {}
 client_info = {"name": "fnox-test", "version": "0"}
@@ -89,6 +90,7 @@ def fill_page(url):
     try:
         with opener.open(req, timeout=60) as response:
             page_status.append(response.status)
+            page_submitted.set()
             if os.environ.get("MCP_CLIENT_PAGE_RELOADS"):
                 assert "<h1>Saved</h1>" in response.read().decode()
                 assert tool_returned.wait(timeout=60), "tools/call did not return"
@@ -121,8 +123,8 @@ def call_tool(name, arguments):
         if action == "accept":
             open_page(asked["params"]["url"])
     if os.environ.get("MCP_CLIENT_RETRY") == "after-page":
-        for thread in page_threads:
-            thread.join()
+        # Not the thread: with page reloads it stays until the tool returns
+        assert not page_threads or page_submitted.wait(timeout=60), "page not submitted"
     retry = {**params, "inputResponses": responses, "requestState": result["requestState"]}
     return wait_for(request("tools/call", retry))
 

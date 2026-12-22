@@ -111,6 +111,7 @@ mcp_client() {
 	assert_line --index 0 --partial "fnox stored it with provider 'age'"
 	assert_line --index 1 '{"page": 200}'
 	assert_line --index 2 '{"reloads": [200, 200]}'
+	assert_line --index 2 '{"reloads": [200, 200]}'
 	refute_output --partial dummy-value
 	run "$FNOX_BIN" get API_TOKEN
 	assert_success
@@ -131,8 +132,8 @@ mcp_client() {
 	assert_output "tskey-auth-12345"
 }
 
-@test "request_secret confirms the page before a 2026-07-28 client retries" {
-	export MCP_CLIENT_PROTOCOL=2026-07-28 MCP_CLIENT_RETRY=after-page
+@test "request_secret confirms the page before a 2026-07-28 client retries, even after reloads" {
+	export MCP_CLIENT_PROTOCOL=2026-07-28 MCP_CLIENT_RETRY=after-page MCP_CLIENT_PAGE_RELOADS=2
 	mcp_client url save:dummy-value '[["request_secret", {"name": "API_TOKEN"}]]'
 	assert_success
 	assert_line --index 0 --partial "fnox stored it with provider 'age'"
