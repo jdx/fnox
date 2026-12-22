@@ -279,6 +279,8 @@ How unlisted paths look differs by sandbox:
 
 On macOS, many tools keep their tokens in the Keychain rather than in a file, including `gh` and `glab`. The sandbox blocks it: the command can't read or save items, and can't read the files in `~/Library/Keychains`. fnox resolves secrets outside the sandbox, so the [`keychain` provider](/providers/keychain) still works.
 
+A `sandbox_allow_read` entry that covers `~/Library/Keychains`, such as `~/Library`, makes those files readable again, including item names and accounts. It does not let the command read the items' secrets.
+
 This also affects commands you want to use the Keychain:
 
 - A tool that signs in with a Keychain item, such as a coding agent with a subscription login or `git` with `credential.helper = osxkeychain`, appears signed out. Where possible, give it a placeholder through a [proxy rule](#write-rules) instead.

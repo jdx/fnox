@@ -228,7 +228,7 @@ impl SandboxPolicy {
             account_home()
                 .into_iter()
                 .chain([home.clone()])
-                .map(|home| canonicalize_lossy(&home.join(MACOS_KEYCHAIN_PATH)))
+                .map(|home| follow_links(&home.join(MACOS_KEYCHAIN_PATH)))
                 .collect()
         } else {
             Vec::new()
@@ -583,6 +583,32 @@ fn canonicalize_lossy(path: &Path) -> PathBuf {
         (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
         _ => path.to_path_buf(),
     }
+}
+
+/// Like [`canonicalize_lossy`], but also follows links whose target does not
+/// exist yet. Seatbelt matches rules against the target's path.
+fn follow_links(path: &Path) -> PathBuf {
+    let mut path = canonicalize_lossy(path);
+    // Bounded, as links can form a loop.
+    for _ in 0..40 {
+        let link = path
+            .ancestors()
+            .find_map(|at| Some((at, std::fs::read_link(at).ok()?)));
+        let Some((at, target)) = link else { break };
+        let rest = path.strip_prefix(at).unwrap_or(Path::new(""));
+        let mut next = at.parent().unwrap_or(Path::new("/")).to_path_buf();
+        for part in target.join(rest).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    next.pop();
+                }
+                part => next = canonicalize_lossy(&next.join(part)),
+            }
+        }
+        path = next;
+    }
+    path
 }
 
 /// What to mount over so that `path` cannot be created: the first ancestor
@@ -1511,6 +1537,24 @@ mod tests {
         let pending = pending_mount_points(&policy);
         assert_eq!(pending.len(), 2);
         assert!(pending.contains(&policy.cwd.join(".config")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_missing_targets_are_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        // An ancestor that is a relative link to a link to nothing.
+        symlink("../moved", root.join("home/Library")).unwrap();
+        symlink(root.join("volume"), root.join("moved")).unwrap();
+        assert_eq!(
+            follow_links(&root.join("home/Library/Keychains")),
+            root.join("volume/Keychains")
+        );
+        symlink("loop", root.join("loop")).unwrap();
+        follow_links(&root.join("loop/Keychains"));
     }
 
     #[test]
