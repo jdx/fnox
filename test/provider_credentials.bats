@@ -96,6 +96,20 @@ token='FNOX_BWS_ACCESS_TOKEN = { provider = "plain", value = "good-token"'
 	assert_output "api-value"
 }
 
+@test "get is silent when the environment stands in for an unreadable token" {
+	write_config 'BWS_ACCESS_TOKEN = { provider = "age", value = "nope", env = false }'
+	cat >>fnox.toml <<'TOML'
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+TOML
+	export FNOX_BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success get API_KEY
+	assert_output "api-value"
+}
+
 @test "the daemon keeps the credentials that resolve when a required one does not" {
 	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
 	mkdir -p "$XDG_RUNTIME_DIR"

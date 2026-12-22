@@ -75,6 +75,30 @@ pub async fn load(
     problems
 }
 
+/// Reports the failures from [`load`], leaving out the secrets in `reads`, which
+/// report their own, and credentials the environment already supplies.
+pub fn report(problems: Vec<ResolutionProblem>, reads: &IndexMap<String, SecretConfig>) {
+    for problem in problems {
+        if reads.contains_key(&problem.key) {
+            continue;
+        }
+        if is_in_environment(&problem.key) {
+            tracing::debug!("using '{}' from the environment", problem.key);
+        } else {
+            secret_resolver::relay_problem(problem);
+        }
+    }
+}
+
+/// Whether a provider would find the credential `key` in the environment, under
+/// that name or its `FNOX_` form.
+fn is_in_environment(key: &str) -> bool {
+    let name = key.strip_prefix("FNOX_").unwrap_or(key);
+    [name.to_string(), format!("FNOX_{name}")]
+        .iter()
+        .any(|name| fnox_core::env::var_os(name).is_some())
+}
+
 /// Loads the credentials for reading `selected` when some are not among them,
 /// such as an `env = false` token. Resolving `selected` reads the rest itself.
 ///
@@ -91,10 +115,6 @@ pub async fn load_hidden(
     if credentials.keys().all(|key| selected.contains_key(key)) {
         return;
     }
-    for problem in load(cli, config, profile, &credentials, purpose).await {
-        // A selected secret reports its own failure when it is resolved
-        if !selected.contains_key(&problem.key) {
-            secret_resolver::relay_problem(problem);
-        }
-    }
+    let problems = load(cli, config, profile, &credentials, purpose).await;
+    report(problems, selected);
 }

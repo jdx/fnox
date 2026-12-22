@@ -156,9 +156,9 @@ impl GetCommand {
             &credentials,
             crate::daemon::Purpose::Get,
         );
-        for problem in crate::secret_resolver::on_behalf_of(self.key(), names, load).await {
-            crate::secret_resolver::relay_problem(problem);
-        }
+        // These matter only if the read then fails: it may not need the
+        // credential, or find it in the environment
+        let load_problems = crate::secret_resolver::on_behalf_of(self.key(), names, load).await;
 
         let resolved = crate::daemon::resolve_one(
             cli,
@@ -169,6 +169,11 @@ impl GetCommand {
             crate::daemon::Purpose::Get,
         )
         .await;
+        if !matches!(resolved, Ok(Some(_))) {
+            for problem in load_problems {
+                crate::secret_resolver::relay_problem(problem);
+            }
+        }
         match resolved {
             Ok(Some(value)) => self.print_value(value, secret_config.as_file),
             Ok(None) => {

@@ -139,20 +139,16 @@ impl CheckCommand {
                     .map(|(name, secret_config)| (name.clone(), secret_config.clone()))
                     .collect();
                 let credentials = provider_credentials::secrets(&config, &profile, &checked);
-                for problem in provider_credentials::load(
+                let problems = provider_credentials::load(
                     cli,
                     &config,
                     &profile,
                     &credentials,
                     crate::daemon::Purpose::Check,
                 )
-                .await
-                {
-                    // A checked credential reports its own failure below
-                    if !checked.contains_key(&problem.key) {
-                        secret_resolver::relay_problem(problem);
-                    }
-                }
+                .await;
+                // A checked credential reports its own failure below
+                provider_credentials::report(problems, &checked);
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
