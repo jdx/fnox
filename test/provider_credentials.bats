@@ -365,3 +365,49 @@ TOML
 	assert_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
 	refute_output --partial "Configuration is healthy"
 }
+
+@test "a provider listing a name does not hide a failed input of that name" {
+	write_fallback_config
+	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = "${OP_SERVICE_ACCOUNT_TOKEN}", env = false }\nOP_SERVICE_ACCOUNT_TOKEN = { provider = "age", value = "nope", env = false }/' fnox.toml
+	printf '\n[providers.unused]\ntype = "1password"\n' >>fnox.toml
+	export OP_SERVICE_ACCOUNT_TOKEN="unrelated" BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+	assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
+}
+
+@test "a failure that a retry gets past is not reported as a fallback" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.bws]
+type = "bitwarden-sm"
+project_id = "test-project"
+
+[providers.plain]
+type = "plain"
+
+[providers.op]
+type = "1password"
+
+[providers.inf]
+type = "infisical"
+
+[secrets]
+BWS_ACCESS_TOKEN = { provider = "plain", value = "good-token", env = false }
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "bws", value = "API_KEY", default = "unused", env = false }
+INFISICAL_TOKEN = { default = "${OP_SERVICE_ACCOUNT_TOKEN}", json_path = "a", env = false, if_missing = "warn" }
+API_KEY = { provider = "op", value = "op://vault/item/field", if_missing = "ignore" }
+OTHER = { provider = "inf", value = "OTHER", if_missing = "ignore" }
+TOML
+	# fails the first time it is called
+	sed -i "2i [ -e '$TEST_TEMP_DIR/called' ] || { touch '$TEST_TEMP_DIR/called'; exit 1; }" "$TEST_TEMP_DIR/bin/bws"
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN INFISICAL_TOKEN FNOX_INFISICAL_TOKEN
+
+	assert_fnox_success export
+	assert_output --partial "INFISICAL_TOKEN"
+	refute_output --partial "Falling back to default value for secret 'OP_SERVICE_ACCOUNT_TOKEN'"
+}

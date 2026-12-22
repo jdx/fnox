@@ -94,6 +94,9 @@ pub async fn load(
             let key = credentials.keys().next().expect("one credential");
             problems.push(load_failure(key, &error));
         } else {
+            // The reads below report afresh. What failed in the batch may
+            // succeed this time
+            problems.clear();
             for (key, secret) in credentials {
                 let alone = secret_resolver::with_read_dependencies(
                     config,
@@ -111,21 +114,24 @@ pub async fn load(
         }
     }
 
-    let providers = config.get_providers(profile).unwrap_or_default();
     let mut seen = HashSet::new();
     let mut sorted = Problems::default();
     for problem in problems {
         if !seen.insert(problem.message.clone()) {
             continue;
         }
-        // Only a variable a provider reads can stand in: an input to another
-        // secret's `default` is taken from the config
-        let is_read_by_a_provider = providers
-            .values()
-            .any(|provider| provider.env_dependencies().contains(&problem.key.as_str()));
+        // The environment cannot stand in for a `${…}` input of a `default`,
+        // which is taken from the config
+        let reference = format!("${{{}}}", problem.key);
+        let is_input = credentials.values().any(|secret| {
+            secret
+                .default
+                .as_deref()
+                .is_some_and(|default| default.contains(&reference))
+        });
         if loaded.contains(&problem.key) {
             sorted.fallbacks.push(problem);
-        } else if is_read_by_a_provider && is_in_environment(&problem.key) {
+        } else if !is_input && is_in_environment(&problem.key) {
             tracing::debug!("using '{}' from the environment", problem.key);
             sorted.supplied.push(problem);
         } else {
