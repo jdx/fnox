@@ -232,6 +232,12 @@ impl FnoxMcpServer {
                     submission.ok().flatten()
                 }
             };
+            // The connection may have closed since the select looked
+            if *closed.borrow() {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    page_open_outcome(&request.name, &ElicitationAction::Cancel),
+                )]));
+            }
             server.store_submission(&request, submission).await
         });
 
@@ -276,7 +282,7 @@ impl FnoxMcpServer {
             let next = if replace {
                 "fnox can't tell whether the new value was stored; ask the user what the page showed."
             } else {
-                "Call request_secret again without replace; it reports whether the secret has a value now, which may not be the one entered on this page."
+                "Calling request_secret again without replace uses the value the secret has now, which may not be the one entered on this page, or asks the user again if it has none."
             };
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "The secret page request for '{name}' is no longer open. {next}"

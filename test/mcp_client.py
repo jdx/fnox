@@ -117,15 +117,18 @@ def call_tool(name, arguments):
         return response
     action = os.environ.get("MCP_CLIENT_ELICIT_ACTION", "accept")
     responses = {}
+    page_submitted.clear()
+    opened = False
     for key, asked in result["inputRequests"].items():
         assert asked["method"] == "elicitation/create", asked
         assert asked["params"]["mode"] == "url", asked
         responses[key] = {"action": action}
         if action == "accept":
+            opened = True
             open_page(asked["params"]["url"])
     if os.environ.get("MCP_CLIENT_RETRY") == "after-page":
         # Not the thread: with page reloads it stays until the tool returns
-        assert not page_threads or page_submitted.wait(timeout=60), "page not submitted"
+        assert not opened or page_submitted.wait(timeout=60), "page not submitted"
     retry = {**params, "inputResponses": responses, "requestState": result["requestState"]}
     return wait_for(request("tools/call", retry))
 
