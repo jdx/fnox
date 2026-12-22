@@ -261,14 +261,29 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         .get_secrets(profile_name)
         .map_err(|e| anyhow::anyhow!("Failed to get secrets: {}", e))?;
 
+    // Resolve the shell's secrets plus whatever they interpolate or need for
+    // provider auth, as `fnox exec` does. The extras are not exported below.
+    let in_shell: Vec<String> = profile_secrets
+        .iter()
+        .filter(|(_, secret)| secret.env_mode().in_shell())
+        .map(|(key, _)| key.clone())
+        .collect();
+    let to_resolve = crate::secret_resolver::dependency_closure(
+        &config,
+        profile_name,
+        &profile_secrets,
+        &in_shell,
+    )
+    .map_err(|e| anyhow::anyhow!("Failed to get secret dependencies: {}", e))?;
+
     // Use batch resolution for better performance.
     let resolved = match crate::daemon::resolve_batch(
         cli,
         &config,
         profile_name,
-        &profile_secrets,
+        &to_resolve,
         crate::daemon::Purpose::HookEnv,
-        false,
+        true,
     )
     .await
     {

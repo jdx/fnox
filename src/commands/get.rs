@@ -3,7 +3,10 @@ use crate::error::{FnoxError, Result};
 use crate::lease::{self, LeaseLedger};
 use crate::suggest::{find_similar, format_suggestions};
 use crate::temp_file_secrets::create_persistent_secret_file;
-use crate::{commands::Cli, config::Config};
+use crate::{
+    commands::{Cli, provider_credentials},
+    config::Config,
+};
 use indexmap::IndexMap;
 use std::io::Write;
 
@@ -124,153 +127,48 @@ impl GetCommand {
             }
         })?;
 
-        // Resolve the secret together with the secrets its provider needs to
-        // authenticate (such as an access token kept as another secret). Unused
-        // `default` references are followed only where the default is the source
-        // (no provider), so an unused fallback can't block a read.
-        let closure = crate::secret_resolver::with_read_dependencies(
-            &config,
-            &profile,
-            &IndexMap::from([(self.key().to_string(), secret_config.clone())]),
-            &|_| false,
-        );
-
         if self.refresh {
+            // Refresh the secrets this read depends on too. Unused `default`
+            // references are left out, so an unused fallback is not read.
+            let closure = crate::secret_resolver::with_read_dependencies(
+                &config,
+                &profile,
+                &IndexMap::from([(self.key().to_string(), secret_config.clone())]),
+                &|_| false,
+            );
             let keys: Vec<String> = closure.keys().cloned().collect();
             crate::daemon::refresh(cli, &config, &keys).await?;
         }
-        // Resolve the requested secret on its own first. Only when that fails or finds nothing, and
-        // its provider may need other secrets to authenticate (such as an access
-        // token kept as another secret), resolve those, expose them as environment
-        // variables for the provider, and try once more.
-        // Its warnings wait: when the retry runs, they describe an attempt that was
-        // expected to miss, and only the retry's warnings matter.
-        let (mut resolved, first_attempt_warnings) = crate::secret_resolver::collect_problems(
-            false,
-            crate::daemon::resolve_one(
-                cli,
-                &config,
-                &profile,
-                self.key(),
-                secret_config,
-                crate::daemon::Purpose::Get,
-            ),
+        // Load the credentials the providers need that are kept as config
+        // secrets (such as an access token), so they take the same precedence
+        // here as under `fnox exec`.
+        let mut credentials = provider_credentials::secrets(
+            &config,
+            &profile,
+            &IndexMap::from([(self.key().to_string(), secret_config.clone())]),
+        );
+        credentials.shift_remove(self.key());
+        let names = credentials.keys().cloned();
+        let load = provider_credentials::load(
+            cli,
+            &config,
+            &profile,
+            &credentials,
+            crate::daemon::Purpose::Get,
+        );
+        for problem in crate::secret_resolver::on_behalf_of(self.key(), names, load).await {
+            crate::secret_resolver::relay_problem(problem);
+        }
+
+        let resolved = crate::daemon::resolve_one(
+            cli,
+            &config,
+            &profile,
+            self.key(),
+            secret_config,
+            crate::daemon::Purpose::Get,
         )
         .await;
-        let mut retry_replaced_first = false;
-        if !matches!(resolved, Ok(Some(_))) && closure.len() > 1 {
-            // Credentials the user already supplied are never replaced by the retry.
-            // `FNOX_X` and `X` name the same credential, so either one counts.
-            let base = |key: &str| key.strip_prefix("FNOX_").unwrap_or(key).to_string();
-            // The provider the read goes through: the sync target when synced
-            let provider_name = match &secret_config.sync {
-                Some(sync) => Some(sync.provider.clone()),
-                None if secret_config.value().is_some() => secret_config
-                    .provider()
-                    .map(str::to_string)
-                    .or_else(|| config.get_default_provider(&profile).ok().flatten()),
-                None => None,
-            };
-            let provider = provider_name.and_then(|name| {
-                config
-                    .get_providers(&profile)
-                    .ok()
-                    .and_then(|providers| providers.get(&name).cloned())
-            });
-            let mut dependencies: IndexMap<String, SecretConfig> = match provider {
-                // Resolve each credential the user has not supplied, with whatever
-                // it references; a supplied one is left out whole
-                Some(provider) => {
-                    let mut wanted = IndexMap::new();
-                    for name in provider.env_dependencies() {
-                        let supplied = provider.env_dependencies().iter().any(|other| {
-                            base(other) == base(name) && fnox_core::env::var(other).is_ok()
-                        });
-                        if let Some(dep) = profile_secrets.get(*name).filter(|_| !supplied) {
-                            wanted.extend(crate::secret_resolver::with_read_dependencies(
-                                &config,
-                                &profile,
-                                &IndexMap::from([(name.to_string(), dep.clone())]),
-                                &|_| false,
-                            ));
-                        }
-                    }
-                    wanted
-                }
-                None => closure.clone(),
-            };
-            dependencies.shift_remove(self.key());
-            let supplied: Vec<(String, String)> = dependencies
-                .keys()
-                .filter_map(|key| Some((key.clone(), fnox_core::env::var(key).ok()?)))
-                .collect();
-            let supplied_names: std::collections::HashSet<String> =
-                supplied.iter().map(|(key, _)| base(key)).collect();
-            // A failure here must not hide the outcome of the first read
-            let values = if dependencies.is_empty() {
-                Default::default()
-            } else {
-                let read = crate::daemon::resolve_batch(
-                    cli,
-                    &config,
-                    &profile,
-                    &dependencies,
-                    crate::daemon::Purpose::Get,
-                    true,
-                );
-                let names = dependencies.keys().cloned();
-                crate::secret_resolver::on_behalf_of(self.key(), names, read)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::debug!("could not resolve dependencies of {}: {e}", self.key());
-                        Default::default()
-                    })
-            };
-            // Resolving may have overwritten supplied variables in this process
-            for (key, value) in &supplied {
-                fnox_core::env::set_var(key, value);
-            }
-            let mut exposed = false;
-            for (key, value) in values {
-                if let Some(value) = value
-                    && !supplied_names.contains(&base(&key))
-                {
-                    fnox_core::env::set_var(key, value);
-                    exposed = true;
-                }
-            }
-            if exposed {
-                let retried = crate::daemon::resolve_one(
-                    cli,
-                    &config,
-                    &profile,
-                    self.key(),
-                    secret_config,
-                    crate::daemon::Purpose::Get,
-                )
-                .await;
-                // Keep an allowed missing result if the retry only fails to reach the
-                // provider; errors reading the returned value still surface
-                let provider_unavailable = matches!(
-                    &retried,
-                    Err(FnoxError::Provider(_)
-                        | FnoxError::ProviderAuthFailed { .. }
-                        | FnoxError::ProviderSecretNotFound { .. }
-                        | FnoxError::ProviderCliFailed { .. }
-                        | FnoxError::ProviderApiError { .. }
-                        | FnoxError::TimedOut { .. })
-                );
-                if resolved.is_err() || !provider_unavailable {
-                    resolved = retried;
-                    retry_replaced_first = true;
-                }
-            }
-        }
-        if !retry_replaced_first {
-            for problem in first_attempt_warnings {
-                crate::secret_resolver::relay_problem(problem);
-            }
-        }
         match resolved {
             Ok(Some(value)) => self.print_value(value, secret_config.as_file),
             Ok(None) => {

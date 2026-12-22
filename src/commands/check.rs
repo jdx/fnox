@@ -4,7 +4,7 @@ use crate::secret_resolver;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
-use crate::commands::Cli;
+use crate::commands::{Cli, provider_credentials};
 
 /// Verify that the active profile's secrets resolve, without printing them
 ///
@@ -119,6 +119,38 @@ impl CheckCommand {
                         issues.push(message);
                     } else {
                         warnings.push(message);
+                    }
+                }
+
+                // Providers may authenticate with a credential kept as another
+                // secret, which `fnox exec` loads first, so load it here too
+                let checked: IndexMap<String, SecretConfig> = secrets
+                    .iter()
+                    .filter(|(_, secret_config)| {
+                        self.all
+                            || matches!(
+                                secret_resolver::resolve_if_missing_behavior(
+                                    secret_config,
+                                    &config
+                                ),
+                                crate::config::IfMissing::Error
+                            )
+                    })
+                    .map(|(name, secret_config)| (name.clone(), secret_config.clone()))
+                    .collect();
+                let credentials = provider_credentials::secrets(&config, &profile, &checked);
+                for problem in provider_credentials::load(
+                    cli,
+                    &config,
+                    &profile,
+                    &credentials,
+                    crate::daemon::Purpose::Check,
+                )
+                .await
+                {
+                    // A checked credential reports its own failure below
+                    if !checked.contains_key(&problem.key) {
+                        secret_resolver::relay_problem(problem);
                     }
                 }
 

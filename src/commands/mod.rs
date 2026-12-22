@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod plugin;
 pub mod profiles;
 pub mod provider;
+pub mod provider_credentials;
 pub mod proxy;
 pub mod push;
 pub mod reencrypt;
