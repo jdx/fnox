@@ -286,6 +286,7 @@ fn mcp_service(
     std::sync::Arc::new(move |stream| {
         let server = crate::mcp::FnoxMcpServer::new(session.clone(), mcp_config.clone())
             .under_proxy(proxy.clone());
+        let closed = server.connection_closer();
         Box::pin(async move {
             match rmcp::ServiceExt::serve(server, stream).await {
                 Ok(running) => {
@@ -293,6 +294,7 @@ fn mcp_service(
                 }
                 Err(error) => tracing::debug!("MCP session over the proxy failed: {error}"),
             }
+            closed.send_replace(true);
         })
     })
 }
