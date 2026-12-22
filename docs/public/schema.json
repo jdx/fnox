@@ -2699,6 +2699,20 @@
           "items": {
             "type": "string"
           }
+        },
+        "sandbox_allow_loopback": {
+          "description": "Let the sandboxed command listen on a port and connect to it, as a\nlocal development server needs. The `bwrap` sandbox always allows\nthis on a loopback interface of its own. On macOS it also lets the\ncommand connect to every service on this machine, and `sandbox-exec`\ncannot stop other machines from connecting to what it listens on. The\n`landlock` sandbox does not support it.",
+          "type": "boolean"
+        },
+        "sandbox_allow_loopback_ports": {
+          "description": "Ports of services on this machine's `127.0.0.1` that the sandboxed\ncommand may connect to directly, such as a local model server. On\nmacOS this opens each port on all of this machine's addresses.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 1,
+            "maximum": 65535
+          }
         }
       },
       "additionalProperties": false

@@ -940,6 +940,22 @@ pub struct ProxyConfig {
     /// Paths the sandbox hides stay hidden inside these.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_readable: Option<Vec<String>>,
+
+    /// Let the sandboxed command listen on a port and connect to it, as a
+    /// local development server needs. The `bwrap` sandbox always allows
+    /// this on a loopback interface of its own. On macOS it also lets the
+    /// command connect to every service on this machine, and `sandbox-exec`
+    /// cannot stop other machines from connecting to what it listens on. The
+    /// `landlock` sandbox does not support it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox_allow_loopback: bool,
+
+    /// Ports of services on this machine's `127.0.0.1` that the sandboxed
+    /// command may connect to directly, such as a local model server. On
+    /// macOS this opens each port on all of this machine's addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(inner(range(min = 1)))]
+    pub sandbox_allow_loopback_ports: Vec<u16>,
 }
 
 impl Default for ProxyConfig {
@@ -957,6 +973,8 @@ impl Default for ProxyConfig {
             sandbox_deny_read: Vec::new(),
             sandbox_allow_read: Vec::new(),
             sandbox_readable: None,
+            sandbox_allow_loopback: false,
+            sandbox_allow_loopback_ports: Vec::new(),
         }
     }
 }

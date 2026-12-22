@@ -52,6 +52,11 @@ pub fn validate_config(config: &ProxyConfig) -> Result<()> {
     for entry in &config.allow_private {
         parse_allowed(entry)?;
     }
+    if config.sandbox_allow_loopback_ports.contains(&0) {
+        return Err(proxy_error(
+            "sandbox_allow_loopback_ports cannot include port 0",
+        ));
+    }
     if config.max_body_bytes == Some(0) {
         return Err(proxy_error("max_body_bytes must be greater than zero"));
     }

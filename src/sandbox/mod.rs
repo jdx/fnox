@@ -5,7 +5,8 @@
 //! configuration, or ask another credential store. The sandbox closes those
 //! routes:
 //!
-//! - **Network**: the child can reach nothing but the proxy.
+//! - **Network**: the child can reach nothing but the proxy, plus any
+//!   local ports the `[proxy]` settings open.
 //! - **Files**: the filesystem is read-only except for the working directory
 //!   and temporary files, and fnox's configuration, keys, state and common
 //!   credential directories are hidden.
@@ -128,6 +129,10 @@ pub struct SandboxPolicy {
     /// system, and their targets. `readable` holds the resolved paths; a
     /// sandbox that only mounts those recreates these links.
     pub links: Vec<(PathBuf, PathBuf)>,
+    /// Whether the command may listen on a port and connect to it.
+    pub loopback: bool,
+    /// Ports on this machine's `127.0.0.1` that the command may connect to.
+    pub loopback_ports: Vec<u16>,
 }
 
 impl SandboxPolicy {
@@ -306,6 +311,10 @@ impl SandboxPolicy {
         links.sort();
         links.dedup_by(|b, a| a.0 == b.0);
 
+        let mut loopback_ports = config.sandbox_allow_loopback_ports.clone();
+        loopback_ports.sort_unstable();
+        loopback_ports.dedup();
+
         Self {
             cwd,
             hide,
@@ -313,6 +322,8 @@ impl SandboxPolicy {
             read_only,
             readable,
             links,
+            loopback: config.sandbox_allow_loopback,
+            loopback_ports,
         }
     }
 
@@ -697,6 +708,13 @@ pub fn bwrap_args(
     push(&[s("--ro-bind"), exe.as_os_str(), bridge_exe.as_os_str()]);
     push(&[s("--bind"), socket.as_os_str(), bridge_socket.as_os_str()]);
     push(&[s("--ro-bind"), ca.as_os_str(), bridge_ca.as_os_str()]);
+    for &port in &policy.loopback_ports {
+        push(&[
+            s("--bind"),
+            port_socket(socket, port).as_os_str(),
+            port_socket(&bridge_socket, port).as_os_str(),
+        ]);
+    }
     for hidden in &policy.hide {
         // Nothing to hide where nothing is mounted.
         if hidden_by_tmpfs(&hidden.path, policy)
@@ -729,13 +747,93 @@ pub fn bwrap_args(
         .map(OsString::from),
     );
     args.push(bridge_socket.into_os_string());
+    for port in &policy.loopback_ports {
+        args.push("--forward".into());
+        args.push(port.to_string().into());
+    }
     args.push("--".into());
     args.extend(command.iter().map(OsString::from));
     args
 }
 
+/// The Unix socket that carries connections to the host's `port`, beside the
+/// proxy's `socket`.
+pub(crate) fn port_socket(socket: &Path, port: u16) -> PathBuf {
+    socket.with_file_name(format!("port-{port}.sock"))
+}
+
+/// Connections to forwarded ports that may be open at once.
+#[cfg(target_os = "linux")]
+const MAX_FORWARDED: usize = 128;
+
+/// One of the [`MAX_FORWARDED`] connections, given back when dropped.
+#[cfg(target_os = "linux")]
+struct Slot(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(target_os = "linux")]
+impl Slot {
+    /// Takes a slot if one is free. The listeners of several ports share the
+    /// count, so checking and counting are one step.
+    fn take(open: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        if open.fetch_add(1, Ordering::AcqRel) >= MAX_FORWARDED {
+            open.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self(open.clone()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Carries each allowed port of the host into the sandbox's own network
+/// namespace through a socket in `dir`, which `fnox sandbox-bridge` offers on
+/// the same port inside.
+#[cfg(target_os = "linux")]
+fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
+    // Each connection costs fnox two threads, outside the sandbox, so the
+    // command only gets so many at once, over all the ports together.
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for &port in ports {
+        // The sandbox's network namespace gives an unprivileged command no
+        // ports below 1024.
+        if port < 1024 || port == BRIDGE_PORT {
+            return Err(FnoxError::Config(format!(
+                "the bwrap sandbox cannot forward port {port}; sandbox_allow_loopback_ports \
+                 takes ports from 1024, except {BRIDGE_PORT}"
+            )));
+        }
+        let listener =
+            std::os::unix::net::UnixListener::bind(port_socket(socket, port)).map_err(|error| {
+                FnoxError::Config(format!(
+                    "failed to forward port {port} to the sandbox: {error}"
+                ))
+            })?;
+        let open = open.clone();
+        crate::commands::sandbox_bridge::accept_each(
+            port,
+            move || listener.accept(),
+            move |(client, _)| {
+                let slot = Slot::take(&open)?;
+                Some(move || {
+                    let _slot = slot;
+                    if let Ok(service) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        crate::commands::sandbox_bridge::relay(client, service);
+                    }
+                })
+            },
+        )?;
+    }
+    Ok(())
+}
+
 /// The seatbelt profile for `sandbox-exec`: everything is allowed except
-/// network access (other than to `proxy_port` on this machine), writes
+/// network access (other than to `proxy_port` and what `policy` allows on this machine), writes
 /// outside `policy.writable` and temporary directories, reads of hidden
 /// paths (and, with `policy.readable`, of anything outside it), and launching
 /// apps through Launch Services (`open`), which would start them outside the
@@ -750,6 +848,22 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     profile.push_str(&format!(
         "(allow network-outbound (remote ip \"localhost:{proxy_port}\"))\n"
     ));
+    if policy.loopback {
+        // `sandbox-exec` cannot tell the command's own servers from others,
+        // and checks who may connect only when it starts listening, against
+        // its own address, where "localhost" covers every address of this
+        // machine.
+        profile.push_str(
+            "(allow network-bind network-inbound (local ip \"localhost:*\"))\n\
+             (allow network-outbound (remote ip \"localhost:*\"))\n",
+        );
+    } else {
+        for port in &policy.loopback_ports {
+            profile.push_str(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+            ));
+        }
+    }
     profile.push_str("(deny file-write*)\n(allow file-write*\n");
     profile.push_str(
         "  (regex #\"^/dev/(null|zero|tty|ttys[0-9]+|dtracehelper|random|urandom|fd/[0-9]+)$\")\n",
@@ -840,6 +954,10 @@ impl Sandbox {
                                 "failed to create the sandbox directory: {error}"
                             ))
                         })?;
+                    forward_ports(
+                        &policy.loopback_ports,
+                        &socket_dir.path().join("proxy.sock"),
+                    )?;
                     Backend::Bwrap { socket_dir }
                 }
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1559,6 +1677,8 @@ key_file = { secret = "AGE_KEY_PATH" }
     #[test]
     fn bwrap_mounts_only_readable_paths_when_they_are_listed() {
         let policy = SandboxPolicy {
+            loopback: false,
+            loopback_ports: Vec::new(),
             cwd: PathBuf::from("/work"),
             hide: vec![HiddenPath {
                 path: PathBuf::from("/home/me/.ssh"),
@@ -1596,6 +1716,8 @@ key_file = { secret = "AGE_KEY_PATH" }
         // Nothing in /dev or /proc is readable, but bwrap mounts both fresh
         // whatever is, so the masks are still needed.
         let policy = SandboxPolicy {
+            loopback: false,
+            loopback_ports: Vec::new(),
             cwd: PathBuf::from("/work"),
             hide: vec![
                 HiddenPath {
@@ -1628,6 +1750,8 @@ key_file = { secret = "AGE_KEY_PATH" }
         let root = tempfile::tempdir().unwrap();
         let work = std::fs::canonicalize(root.path()).unwrap();
         let policy = SandboxPolicy {
+            loopback: false,
+            loopback_ports: Vec::new(),
             cwd: work.clone(),
             hide: vec![HiddenPath {
                 path: work.clone(),
@@ -1662,6 +1786,8 @@ key_file = { secret = "AGE_KEY_PATH" }
         std::fs::create_dir(&project).unwrap();
         std::fs::write(project.join("fnox.toml"), "").unwrap();
         let policy = SandboxPolicy {
+            loopback: false,
+            loopback_ports: Vec::new(),
             cwd: PathBuf::from("/work"),
             hide: vec![
                 HiddenPath {
@@ -1685,9 +1811,43 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(position(&args, &["--ro-bind", "/dev/null", &config]).is_some());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forwarding_slots_run_out_and_come_back() {
+        let open = Default::default();
+        let mut slots: Vec<_> = std::iter::from_fn(|| Slot::take(&open))
+            .take(MAX_FORWARDED + 1)
+            .collect();
+        assert_eq!(slots.len(), MAX_FORWARDED);
+        slots.pop();
+        assert!(Slot::take(&open).is_some());
+    }
+
+    #[test]
+    fn seatbelt_profile_opens_only_the_listed_loopback_ports() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = ProxyConfig {
+            sandbox_allow_loopback_ports: vec![11434, 8888, 8888],
+            ..ProxyConfig::default()
+        };
+        let profile = seatbelt_profile(&policy_in(root.path(), &config), 4000);
+        for port in [4000, 8888, 11434] {
+            assert!(profile.contains(&format!("(remote ip \"localhost:{port}\")")));
+        }
+        assert!(!profile.contains("localhost:*"));
+        assert!(!profile.contains("network-bind"));
+
+        config.sandbox_allow_loopback = true;
+        let profile = seatbelt_profile(&policy_in(root.path(), &config), 4000);
+        assert!(profile.contains("network-bind network-inbound (local ip \"localhost:*\")"));
+        assert!(profile.contains("network-outbound (remote ip \"localhost:*\")"));
+    }
+
     #[test]
     fn seatbelt_profile_limits_network_writes_and_reads() {
         let policy = SandboxPolicy {
+            loopback: false,
+            loopback_ports: Vec::new(),
             cwd: PathBuf::from("/work"),
             hide: vec![
                 HiddenPath {
@@ -1723,6 +1883,8 @@ key_file = { secret = "AGE_KEY_PATH" }
     #[test]
     fn seatbelt_profile_limits_reads_to_readable_paths() {
         let policy = SandboxPolicy {
+            loopback: false,
+            loopback_ports: Vec::new(),
             cwd: PathBuf::from("/work"),
             hide: vec![HiddenPath {
                 path: PathBuf::from("/work/fnox.toml"),

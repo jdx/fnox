@@ -1292,6 +1292,9 @@ Offer the proxy's Unix socket on a local port and run a command (internal)
 
 `fnox proxy run` starts this inside its sandbox, where the only network is an empty loopback interface. Most HTTP clients cannot use a proxy on a Unix socket, so this forwards `127.0.0.1:PORT` to SOCKET for as long as COMMAND runs, then exits with the command's status.
 """#
+    flag --forward help="Also offer this port of the host, through the socket beside SOCKET" var=#true {
+        arg <PORT>
+    }
     flag --port help="Port to listen on at 127.0.0.1" required=#true {
         arg <PORT>
     }

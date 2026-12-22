@@ -15,8 +15,9 @@
 //!   an error.
 //! - **Network**: every `connect()` stops in a seccomp user notification, and
 //!   fnox answers it. A connection to the proxy is made by fnox on a socket of
-//!   its own, which then replaces the command's socket; anything else is
-//!   refused. fnox never lets the command's own `connect()` run, so the command
+//!   its own, which then replaces the command's socket. The ports in
+//!   `sandbox_allow_loopback_ports` are connected the same way; anything
+//!   else is refused. fnox never lets the command's own `connect()` run, so the command
 //!   cannot change the address after fnox checks it. Datagram, raw and other
 //!   kinds of sockets cannot be created, nothing can listen, and io_uring,
 //!   which would skip the filter, is unavailable.
@@ -75,6 +76,8 @@ pub struct Confinement {
     dir: tempfile::TempDir,
     ruleset: OwnedFd,
     filter: Vec<libc::sock_filter>,
+    /// Ports on 127.0.0.1 the command may connect to besides the proxy's.
+    ports: Vec<u16>,
 }
 
 impl Confinement {
@@ -83,6 +86,14 @@ impl Confinement {
     /// sandbox fails before any secret is resolved.
     pub fn prepare(policy: &SandboxPolicy) -> Result<Self> {
         check_abi()?;
+        if policy.loopback {
+            return Err(FnoxError::Config(
+                "the landlock sandbox does not support sandbox_allow_loopback; use \
+                 sandbox_backend = \"bwrap\", or list the ports of services outside the \
+                 sandbox in sandbox_allow_loopback_ports"
+                    .to_string(),
+            ));
+        }
         check_writable(policy)?;
         let dir = tempfile::Builder::new()
             .prefix("fnox-sandbox-")
@@ -98,6 +109,7 @@ impl Confinement {
             dir,
             ruleset,
             filter: filter(),
+            ports: policy.loopback_ports.clone(),
         };
         confinement.check()?;
         Ok(confinement)
@@ -128,7 +140,8 @@ impl Confinement {
     }
 
     /// Confines `command` when it is spawned, and answers its connections
-    /// from a thread that lets through only those to `proxy`.
+    /// from a thread that lets through only those to `proxy` and the listed
+    /// local ports.
     pub fn apply(&self, command: &mut tokio::process::Command, proxy: SocketAddrV4) -> Result<()> {
         // A process the command leaves behind is handed to fnox rather than
         // to init, so fnox can still read its connect() address (which Yama
@@ -143,9 +156,10 @@ impl Confinement {
         let (ours, theirs) = channel()?;
         let ruleset = self.ruleset.as_raw_fd();
         let filter = self.filter.clone();
+        let ports = self.ports.clone();
         std::thread::Builder::new()
             .name("fnox-sandbox".to_string())
-            .spawn(move || supervise(ours, proxy))
+            .spawn(move || supervise(ours, proxy, &ports))
             .map_err(|error| {
                 FnoxError::Config(format!("failed to start the sandbox supervisor: {error}"))
             })?;
@@ -215,7 +229,7 @@ impl Confinement {
             if !wait_readable(listener.as_raw_fd(), 5000) {
                 return Err("the test process did not connect".to_string());
             }
-            match answer(listener.as_raw_fd(), "127.0.0.1:1".parse().unwrap()) {
+            match answer(listener.as_raw_fd(), "127.0.0.1:1".parse().unwrap(), &[]) {
                 Ok(Answer::Refused) => Ok(()),
                 Ok(Answer::Unreadable(error)) => Err(format!(
                     "fnox cannot read the sandboxed process's memory ({error}); \
@@ -942,31 +956,39 @@ fn wait_readable(fd: RawFd, timeout: i32) -> bool {
 
 /// Answers the command's connections until every process that has the
 /// filter is gone, at which point the listener hangs up.
-fn supervise(channel: OwnedFd, proxy: SocketAddrV4) {
+fn supervise(channel: OwnedFd, proxy: SocketAddrV4, ports: &[u16]) {
     let Received::Listener(listener) = receive(&channel) else {
         return;
     };
     drop(channel);
     let listener = std::sync::Arc::new(listener);
-    let connecting = std::sync::Arc::new(AtomicUsize::new(0));
+    // Local services are counted apart from the proxy, so that one which
+    // stops answering cannot use up the proxy's share.
+    let to_proxy = std::sync::Arc::new(AtomicUsize::new(0));
+    let to_ports = std::sync::Arc::new(AtomicUsize::new(0));
     while wait_readable(listener.as_raw_fd(), -1) {
-        match answer(listener.as_raw_fd(), proxy) {
-            Ok(Answer::ToProxy(pending)) => {
+        match answer(listener.as_raw_fd(), proxy, ports) {
+            Ok(Answer::Allowed(pending)) => {
                 // Connecting waits on the proxy, so it happens on a thread of
                 // its own while the other notifications are answered. When
                 // too many are under way, or no thread can be made, the call
                 // fails with EAGAIN rather than wait here.
+                let connecting = if pending.target == proxy {
+                    &to_proxy
+                } else {
+                    &to_ports
+                };
                 if connecting.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTING {
                     connecting.fetch_sub(1, Ordering::AcqRel);
                     respond(listener.as_raw_fd(), pending.id, libc::EAGAIN);
                     continue;
                 }
                 let shared = std::sync::Arc::clone(&listener);
-                let count = std::sync::Arc::clone(&connecting);
+                let count = std::sync::Arc::clone(connecting);
                 let spawned = std::thread::Builder::new()
                     .name("fnox-sandbox-connect".to_string())
                     .spawn(move || {
-                        pending.finish(shared.as_raw_fd(), proxy);
+                        pending.finish(shared.as_raw_fd());
                         count.fetch_sub(1, Ordering::AcqRel);
                     });
                 if spawned.is_err() {
@@ -988,8 +1010,8 @@ fn supervise(channel: OwnedFd, proxy: SocketAddrV4) {
 
 #[derive(Debug)]
 enum Answer {
-    /// The destination is the proxy; [`PendingConnect::finish`] connects it.
-    ToProxy(PendingConnect),
+    /// The destination is allowed; [`PendingConnect::finish`] connects it.
+    Allowed(PendingConnect),
     Refused,
     /// Refused, because fnox could not read the address.
     Unreadable(io::Error),
@@ -997,7 +1019,7 @@ enum Answer {
     Gone,
 }
 
-/// Which socket fnox connects to the proxy in place of the command's.
+/// Which socket fnox connects in place of the command's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Destination {
     V4,
@@ -1005,14 +1027,19 @@ enum Destination {
     MappedV4,
 }
 
-/// Whether the `sockaddr` the command passed to `connect()` is the proxy.
-fn destination(address: &[u8], proxy: SocketAddrV4) -> Option<Destination> {
+/// Whether the `sockaddr` the command passed to `connect()` is the proxy or
+/// one of the allowed `ports` beside it, and if so which address that is.
+fn destination(
+    address: &[u8],
+    proxy: SocketAddrV4,
+    ports: &[u16],
+) -> Option<(Destination, SocketAddrV4)> {
     let family = u16::from_ne_bytes(address.get(..2)?.try_into().ok()?);
     let port = u16::from_be_bytes(address.get(2..4)?.try_into().ok()?);
-    if port != proxy.port() {
+    if port != proxy.port() && !ports.contains(&port) {
         return None;
     }
-    match i32::from(family) {
+    let destination = match i32::from(family) {
         libc::AF_INET if address.len() >= size_of::<libc::sockaddr_in>() => {
             let ip: [u8; 4] = address[4..8].try_into().ok()?;
             (std::net::Ipv4Addr::from(ip) == *proxy.ip()).then_some(Destination::V4)
@@ -1023,28 +1050,30 @@ fn destination(address: &[u8], proxy: SocketAddrV4) -> Option<Destination> {
                 .then_some(Destination::MappedV4)
         }
         _ => None,
-    }
+    };
+    destination.map(|destination| (destination, SocketAddrV4::new(*proxy.ip(), port)))
 }
 
-/// A `connect()` to the proxy that fnox has checked but not yet answered.
+/// A `connect()` that fnox has checked but not yet answered.
 #[derive(Debug, Clone, Copy)]
 struct PendingConnect {
     id: u64,
     tid: libc::pid_t,
     fd: RawFd,
     destination: Destination,
+    target: SocketAddrV4,
 }
 
 impl PendingConnect {
-    /// Connects the command's socket to the proxy and answers the call.
-    fn finish(self, listener: RawFd, proxy: SocketAddrV4) {
+    /// Connects the command's socket to its destination and answers the call.
+    fn finish(self, listener: RawFd) {
         match connect_in_place(
             listener,
             self.id,
             self.tid,
             self.fd,
             self.destination,
-            proxy,
+            self.target,
         ) {
             Ok(()) => respond(listener, self.id, 0),
             Err(error) => respond(
@@ -1084,9 +1113,9 @@ fn respond(listener: RawFd, id: u64, error: i32) {
     }
 }
 
-/// Receives one `connect()` notification and answers it, unless it goes to
-/// the proxy.
-fn answer(listener: RawFd, proxy: SocketAddrV4) -> io::Result<Answer> {
+/// Receives one `connect()` notification and refuses it, unless it goes
+/// somewhere allowed.
+fn answer(listener: RawFd, proxy: SocketAddrV4, ports: &[u16]) -> io::Result<Answer> {
     // SAFETY: the kernel fills a zeroed notification and reads back the
     // response and addfd structures it defines.
     unsafe {
@@ -1128,15 +1157,17 @@ fn answer(listener: RawFd, proxy: SocketAddrV4) -> io::Result<Answer> {
         if libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &raw mut id) < 0 {
             return Ok(Answer::Gone);
         }
-        let Some(destination) = destination(&address[..read as usize], proxy) else {
+        let Some((destination, target)) = destination(&address[..read as usize], proxy, ports)
+        else {
             respond(libc::EACCES);
             return Ok(Answer::Refused);
         };
-        Ok(Answer::ToProxy(PendingConnect {
+        Ok(Answer::Allowed(PendingConnect {
             id: request.id,
             tid,
             fd,
             destination,
+            target,
         }))
     }
 }
@@ -1482,6 +1513,7 @@ mod tests {
                 dir,
                 ruleset,
                 filter: filter(),
+                ports: Vec::new(),
             };
             let error = confinement.check().unwrap_err().to_string();
             assert!(
@@ -1615,28 +1647,56 @@ mod tests {
     fn only_the_proxy_is_a_destination() {
         let proxy: SocketAddrV4 = "127.0.0.1:4242".parse().unwrap();
         assert_eq!(
-            destination(&sockaddr_in([127, 0, 0, 1], 4242), proxy),
-            Some(Destination::V4)
+            destination(&sockaddr_in([127, 0, 0, 1], 4242), proxy, &[]),
+            Some((Destination::V4, proxy))
         );
         let mapped = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
         assert_eq!(
-            destination(&sockaddr_in6(mapped, 4242), proxy),
-            Some(Destination::MappedV4)
+            destination(&sockaddr_in6(mapped, 4242), proxy, &[]),
+            Some((Destination::MappedV4, proxy))
         );
-        assert_eq!(destination(&sockaddr_in([127, 0, 0, 1], 80), proxy), None);
-        assert_eq!(destination(&sockaddr_in([1, 1, 1, 1], 4242), proxy), None);
         assert_eq!(
-            destination(&sockaddr_in6(std::net::Ipv6Addr::LOCALHOST, 4242), proxy),
+            destination(&sockaddr_in([127, 0, 0, 1], 80), proxy, &[]),
+            None
+        );
+        assert_eq!(
+            destination(&sockaddr_in([1, 1, 1, 1], 4242), proxy, &[]),
+            None
+        );
+        assert_eq!(
+            destination(
+                &sockaddr_in6(std::net::Ipv6Addr::LOCALHOST, 4242),
+                proxy,
+                &[]
+            ),
             None
         );
         // Truncated, or another family.
         assert_eq!(
-            destination(&sockaddr_in([127, 0, 0, 1], 4242)[..6], proxy),
+            destination(&sockaddr_in([127, 0, 0, 1], 4242)[..6], proxy, &[]),
             None
         );
         let mut unix = sockaddr_in([127, 0, 0, 1], 4242);
         unix[..2].copy_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
-        assert_eq!(destination(&unix, proxy), None);
+        assert_eq!(destination(&unix, proxy, &[]), None);
+    }
+
+    #[test]
+    fn a_listed_port_is_a_destination_on_loopback_alone() {
+        let proxy: SocketAddrV4 = "127.0.0.1:4242".parse().unwrap();
+        let listed = "127.0.0.1:8888".parse().unwrap();
+        assert_eq!(
+            destination(&sockaddr_in([127, 0, 0, 1], 8888), proxy, &[8888]),
+            Some((Destination::V4, listed))
+        );
+        assert_eq!(
+            destination(&sockaddr_in([1, 1, 1, 1], 8888), proxy, &[8888]),
+            None
+        );
+        assert_eq!(
+            destination(&sockaddr_in([127, 0, 0, 1], 8889), proxy, &[8888]),
+            None
+        );
     }
 
     #[test]

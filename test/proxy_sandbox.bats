@@ -24,6 +24,10 @@ TOML
 }
 
 teardown() {
+	# A test that fails early must not leave its listener running.
+	if [[ -n "${LISTENER_PID:-}" ]]; then
+		kill "$LISTENER_PID" 2>/dev/null || true
+	fi
 	_common_teardown
 }
 
@@ -113,6 +117,59 @@ time.sleep(60)' >listener.port &
 	assert_success
 	assert_line "direct-blocked"
 	assert_line "proxy-reached"
+}
+
+@test "sandbox_allow_loopback_ports reaches only the listed host ports" {
+	_require_sandbox
+	command -v python3 >/dev/null 2>&1 || skip "python3 is needed to open local ports"
+
+	python3 -c 'import socket, time
+socks = [socket.socket(), socket.socket()]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+print(*[s.getsockname()[1] for s in socks], flush=True)
+while True:
+    conn, _ = socks[0].accept()
+    conn.sendall(b"hello\n")
+    conn.close()' >listener.port 3>&- &
+	LISTENER_PID=$!
+	for _ in $(seq 1 50); do
+		[[ -s listener.port ]] && break
+		sleep 0.1
+	done
+	read -r LISTED UNLISTED <listener.port
+	export LISTED UNLISTED
+
+	awk -v port="$LISTED" '{print} /^\[proxy\]$/ {print "sandbox_allow_loopback_ports = [" port "]"}' \
+		fnox.toml >fnox.toml.new && mv fnox.toml.new fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox -- bash -c '
+		exec 3<>/dev/tcp/127.0.0.1/"$LISTED" && head -n1 <&3
+		if (exec 4<>/dev/tcp/127.0.0.1/"$UNLISTED") 2>/dev/null; then
+			echo unlisted-open
+		else
+			echo unlisted-blocked
+		fi
+	'
+	assert_success
+	assert_line "hello"
+	assert_line "unlisted-blocked"
+}
+
+@test "sandbox_allow_loopback lets the command serve and reach its own port" {
+	_require_sandbox
+	command -v python3 >/dev/null 2>&1 || skip "python3 is needed to run a server"
+
+	awk '{print} /^\[proxy\]$/ {print "sandbox_allow_loopback = true"}' fnox.toml >fnox.toml.new && mv fnox.toml.new fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox -- python3 -c 'import socket
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen(1)
+client = socket.create_connection(server.getsockname(), timeout=5)
+server.accept()
+print("served")'
+	assert_success
+	assert_line "served"
 }
 
 @test "proxy run --sandbox passes placeholders and the exit status through" {

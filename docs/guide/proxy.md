@@ -232,7 +232,7 @@ Set `sandbox = true` under `[proxy]` to make it the default for a project, and p
 
 Inside the sandbox the command:
 
-- **Can reach only the proxy.** Every other connection fails, including ones from clients that ignore `HTTPS_PROXY`. Local sockets are unreachable too: on Linux the sandbox has no `/run`, which takes the fnox daemon, D-Bus, gpg-agent, and the Docker socket with it, and `SSH_AUTH_SOCK` and `XDG_RUNTIME_DIR` are unset.
+- **Can reach only the proxy,** unless you open [local ports](#local-ports). Every other connection fails, including ones from clients that ignore `HTTPS_PROXY`. Local sockets are unreachable too: on Linux the sandbox has no `/run`, which takes the fnox daemon, D-Bus, gpg-agent, and the Docker socket with it, and `SSH_AUTH_SOCK` and `XDG_RUNTIME_DIR` are unset.
 - **Cannot read fnox's files or common credential directories.** Hidden: your fnox config directory, state and data directories, every `fnox.toml` (and `fnox.local.toml`, profile files, and imports) that applies to the working directory, age key files, and `~/.ssh`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.gnupg`, `~/.password-store`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/op`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`, and a few similar paths. Config files that apply but don't exist yet, such as `fnox.local.toml`, can't be created by the command either, because fnox or git would read them later outside the sandbox. On Linux that makes bwrap leave an empty placeholder file, which fnox removes when the command exits.
 - **Can write only the working directory and temporary files.** Everything else is read-only. `.git/hooks` and `.git/config` in the working directory are read-only as well, so the command can't plant code that git runs outside the sandbox. They are protected even if they don't exist yet; a repository that the command creates itself with `git init` is not.
 - **Hides the files of inherited profiles and each provider's `key_file`,** such as an age identity, along with the other config files above. A `key_file` that isn't a literal path, such as a secret reference, is an error because the sandbox can't tell which file to hide. `sandbox_allow_read` leaves a path readable but still read-only.
@@ -275,14 +275,39 @@ How unlisted paths look differs by sandbox:
 - **`bwrap`** builds a filesystem out of the readable paths alone, so everything else doesn't exist. A path that only reaches a listed one through an unlisted directory, such as `unlisted/../listed`, doesn't resolve either.
 - **`landlock`** and **macOS** leave unlisted paths in place but deny reading or listing them. The command can still find out whether a path exists.
 
+### Local ports
+
+Local development often needs connections the sandbox refuses: an agent or test runner that starts its own server, or a plain-HTTP service on this machine such as Ollama. Both settings are off by default:
+
+```toml
+[proxy]
+sandbox = true
+# the command may start its own servers and connect to them
+sandbox_allow_loopback = true
+# the command may connect to these services outside the sandbox
+sandbox_allow_loopback_ports = [11434]
+```
+
+`sandbox_allow_loopback_ports` lets the command connect directly to services on those ports of this machine, without the proxy (on `127.0.0.1` on Linux; macOS also allows the machine's other addresses), so no `allow_domains` or `allow_private` entry is needed. `NO_PROXY` already names `127.0.0.1` and `localhost`. Whatever the service can do, the command can ask it to: a local forward proxy or a tunnel listed here gives it a way to the internet. With `bwrap`, fnox carries at most 128 of these connections at once and closes further ones.
+
+What the settings do differs by sandbox:
+
+| Sandbox    | `sandbox_allow_loopback`                                                                                             | `sandbox_allow_loopback_ports`                                                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bwrap`    | Has no effect: the command already has a loopback interface of its own, which nothing outside the sandbox can reach. | fnox forwards each port into the sandbox. Ports below 1024 and `18099`, which the proxy uses there, are refused, and the command can't listen on a forwarded port. |
+| macOS      | The command can listen on any port, and **connect to every service on this machine**.                                | The command can connect to those ports on any of this machine's addresses.                                                                                         |
+| `landlock` | Not supported: fnox exits with an error.                                                                             | The command can connect to those ports on `127.0.0.1`.                                                                                                             |
+
+On macOS, `sandbox-exec` can't tell the command's own servers from anyone else's, so allowing one allows all. It also can't limit who connects to the command: **other machines on your network can connect to a port the command listens on** and exchange data with it, unless a firewall stops them. Turn `sandbox_allow_loopback` on there only if you accept both.
+
 ### Requirements
 
-| Platform                              | Needs                                                                   | How it works                                                                                                                                             |
-| ------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux                                 | [`bwrap`](https://github.com/containers/bubblewrap) and user namespaces | The command runs in new network, PID, and IPC namespaces. A small forwarder, `fnox sandbox-bridge`, exposes the proxy on `127.0.0.1` inside the sandbox. |
-| Linux, `sandbox_backend = "landlock"` | Linux 6.12 or later on x86_64 or aarch64                                | Landlock limits files, and a seccomp filter hands every connection to fnox. See [without user namespaces](#without-user-namespaces).                     |
-| macOS                                 | `/usr/bin/sandbox-exec`                                                 | A generated seatbelt profile allows network access only to the proxy's loopback port and blocks launching apps with `open`.                              |
-| Windows                               | not supported                                                           | `--sandbox` is an error.                                                                                                                                 |
+| Platform                              | Needs                                                                   | How it works                                                                                                                                                     |
+| ------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux                                 | [`bwrap`](https://github.com/containers/bubblewrap) and user namespaces | The command runs in new network, PID, and IPC namespaces. A small forwarder, `fnox sandbox-bridge`, exposes the proxy on `127.0.0.1` inside the sandbox.         |
+| Linux, `sandbox_backend = "landlock"` | Linux 6.12 or later on x86_64 or aarch64                                | Landlock limits files, and a seccomp filter hands every connection to fnox. See [without user namespaces](#without-user-namespaces).                             |
+| macOS                                 | `/usr/bin/sandbox-exec`                                                 | A generated seatbelt profile allows network access only to the proxy's loopback port and any [local ports](#local-ports), and blocks launching apps with `open`. |
+| Windows                               | not supported                                                           | `--sandbox` is an error.                                                                                                                                         |
 
 fnox never falls back to running unsandboxed: if the tool is missing or the machine forbids user namespaces, `fnox proxy run` exits before it resolves any secret. Some distributions restrict unprivileged user namespaces (Ubuntu 24.04 does by default through AppArmor); allow `bwrap` there, relax the restriction, or use the `landlock` backend.
 
@@ -301,7 +326,7 @@ Or for one run: `fnox proxy run --sandbox-backend landlock -- node agent.js`. It
 Instead of namespaces, the command is confined with two kernel features any process may use:
 
 - **Landlock** limits its files to the same hidden and read-only paths as above. `/tmp` and `/run` are hidden too, apart from a working directory inside them that `sandbox_deny_read` doesn't cover, and so is `/dev`, apart from standard devices such as `/dev/null` and `/dev/urandom` and the terminal the command was started in. The command gets a private temporary directory through `TMPDIR`, `TMP`, and `TEMP`.
-- **A seccomp filter** stops every `connect()` and asks fnox. fnox makes a connection to the proxy itself and gives the command that socket; every other destination, including other local ports and Unix sockets, fails with `EACCES`. The command can't create UDP, raw, or packet sockets, can't listen on a port, and can't use io_uring.
+- **A seccomp filter** stops every `connect()` and asks fnox. fnox makes a connection to the proxy itself and gives the command that socket; every other destination, including Unix sockets and local ports not in `sandbox_allow_loopback_ports`, fails with `EACCES`. The command can't create UDP, raw, or packet sockets, can't listen on a port, and can't use io_uring.
 
 It differs from `bwrap` in a few ways:
 
