@@ -453,7 +453,7 @@ pub async fn collect_problems<F: std::future::Future>(
 }
 
 /// Whether failures that `if_missing = "error"` makes fatal are collected instead.
-fn collecting_leniently() -> bool {
+pub fn collecting_leniently() -> bool {
     PROBLEMS.try_with(|sink| sink.lenient).unwrap_or(false)
 }
 

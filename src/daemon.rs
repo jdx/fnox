@@ -504,6 +504,7 @@ pub async fn resolve_batch_with_context(
         include_all_modes,
         env: crate::env::utf8_vars().collect(),
         timeout_ms: timeout_ms(),
+        lenient: crate::secret_resolver::collecting_leniently(),
     };
 
     // The daemon applies the deadline to the reads it makes itself, which
@@ -748,6 +749,7 @@ pub async fn resolve_one_with_context(
                 include_all_modes: true,
                 env: one_request.env,
                 timeout_ms: one_request.timeout_ms,
+                lenient: false,
             };
             // A `default` used because the read timed out is not cached
             if !fnox_core::read_timeout::fired()
@@ -1891,6 +1893,7 @@ async fn process_request(
                     include_all_modes: true,
                     env: req.env,
                     timeout_ms: req.timeout_ms,
+                    lenient: false,
                 };
                 let secrets = [(req.key, secret_config)].into_iter().collect();
                 if let Some(foreground) = foreground_resolution_if_needed(
@@ -2360,7 +2363,8 @@ async fn resolve_with_cache_tracking(
                 }
             }
         };
-        let (resolved, problems) = crate::secret_resolver::collect_problems(false, resolve).await;
+        let (resolved, problems) =
+            crate::secret_resolver::collect_problems(req.lenient, resolve).await;
         let resolved = match resolved {
             Ok(resolved) => resolved,
             // The client gets only the error's text, so it carries the
@@ -3908,6 +3912,7 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             include_all_modes: true,
             env: Vec::new(),
             timeout_ms: None,
+            lenient: false,
         }
     }
 

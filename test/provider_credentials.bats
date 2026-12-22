@@ -95,3 +95,32 @@ token='FNOX_BWS_ACCESS_TOKEN = { provider = "plain", value = "good-token"'
 	assert_fnox_success get API_KEY
 	assert_output "api-value"
 }
+
+@test "the daemon keeps the credentials that resolve when a required one does not" {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	unset INFISICAL_TOKEN FNOX_INFISICAL_TOKEN
+	# INFISICAL_TOKEN is required and cannot be decrypted
+	write_config "$token, env = false }
+INFISICAL_TOKEN = { provider = \"age\", value = \"nope\", env = false }
+OTHER = { provider = \"inf\", value = \"OTHER\" }"
+	cat >>fnox.toml <<'TOML'
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+
+[providers.inf]
+type = "infisical"
+
+[daemon]
+enabled = true
+TOML
+
+	# The daemon reads secrets itself only for a non-interactive caller
+	run "$FNOX_BIN" --non-interactive check
+	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+	assert_failure
+	assert_output --partial "INFISICAL_TOKEN"
+	refute_output --partial "API_KEY"
+}

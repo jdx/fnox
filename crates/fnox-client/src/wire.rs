@@ -102,6 +102,11 @@ pub struct ResolveBatchRequest {
     /// without a timeout and ignored by older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// When true, a secret whose `if_missing` is `error` is reported as a
+    /// warning and left without a value instead of failing the batch. Ignored
+    /// by older daemons, which fail it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lenient: bool,
 }
 
 /// One cached secret as `Status` reports it. Never carries the value.
@@ -283,6 +288,7 @@ impl fmt::Debug for ResolveBatchRequest {
             .field("keys", &self.keys)
             .field("include_all_modes", &self.include_all_modes)
             .field("timeout_ms", &self.timeout_ms)
+            .field("lenient", &self.lenient)
             .field("env", &Vars(&self.env))
             .finish()
     }
@@ -585,6 +591,7 @@ mod tests {
             keys: vec!["API_KEY".to_string()],
             include_all_modes: true,
             timeout_ms: None,
+            lenient: false,
             env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
         }
     }
