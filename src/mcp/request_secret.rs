@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rmcp::handler::server::tool::{InputResponses, RequestState};
@@ -211,22 +211,25 @@ impl FnoxMcpServer {
         let (abandon, abandoned) = oneshot::channel();
         let name = request.name.clone();
         let deadline = request.deadline;
-        // The task mustn't keep the map that holds its own `abandon` sender:
-        // the sender drops with the connection's server, which closes the page
-        let mut server = self.clone();
-        server.pending_pages = Arc::default();
+        let server = self.clone();
+        let mut closed = self.connection_closed.subscribe();
         let outcome = tokio::spawn(async move {
+            // In this order: a refusal or a closed connection beats a
+            // submission that hasn't been taken yet
             let submission = tokio::select! {
                 biased;
-                submission = tokio::time::timeout_at(request.deadline, page.next()) => {
-                    submission.ok().flatten()
+                _ = closed.wait_for(|closed| *closed) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(
+                        page_open_outcome(&request.name, &ElicitationAction::Cancel),
+                    )]));
                 }
-                action = abandoned => {
-                    // No action means the client's connection closed
-                    let action = action.unwrap_or(ElicitationAction::Cancel);
+                Ok(action) = abandoned => {
                     return Ok(CallToolResult::error(vec![ContentBlock::text(
                         page_open_outcome(&request.name, &action),
                     )]));
+                }
+                submission = tokio::time::timeout_at(request.deadline, page.next()) => {
+                    submission.ok().flatten()
                 }
             };
             server.store_submission(&request, submission).await
@@ -273,7 +276,7 @@ impl FnoxMcpServer {
             let next = if replace {
                 "fnox can't tell whether the new value was stored; ask the user what the page showed."
             } else {
-                "Call request_secret again without replace; it reports whether the value was stored."
+                "Call request_secret again without replace; it reports whether the secret has a value now, which may not be the one entered on this page."
             };
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "The secret page request for '{name}' is no longer open. {next}"
@@ -642,10 +645,12 @@ mod tests {
             replace: false,
             deadline: tokio::time::Instant::now() + REQUEST_SECRET_TIMEOUT,
         };
+        let closer = server.connection_closer();
         server.defer_secret_page(request, page);
         assert!(tokio::net::TcpStream::connect(address).await.is_ok());
 
-        drop(server);
+        // The server is still alive, as under a request that's still running
+        closer.send_replace(true);
 
         tokio::time::timeout(Duration::from_secs(5), async {
             while tokio::net::TcpStream::connect(address).await.is_ok() {

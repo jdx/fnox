@@ -111,7 +111,6 @@ mcp_client() {
 	assert_line --index 0 --partial "fnox stored it with provider 'age'"
 	assert_line --index 1 '{"page": 200}'
 	assert_line --index 2 '{"reloads": [200, 200]}'
-	assert_line --index 2 '{"reloads": [200, 200]}'
 	refute_output --partial dummy-value
 	run "$FNOX_BIN" get API_TOKEN
 	assert_success
@@ -139,6 +138,7 @@ mcp_client() {
 	assert_line --index 0 --partial "fnox stored it with provider 'age'"
 	refute_output --partial "already has a value"
 	assert_line --index 1 '{"page": 200}'
+	assert_line --index 2 '{"reloads": [200, 200]}'
 }
 
 @test "request_secret closes the page when a 2026-07-28 client declines to open it" {

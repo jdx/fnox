@@ -100,6 +100,7 @@ def fill_page(url):
                         page_reloads.append(reloaded.status)
     except urllib.error.HTTPError as error:
         page_status.append(error.code)
+        page_submitted.set()
 
 
 def open_page(url):

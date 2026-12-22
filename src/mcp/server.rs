@@ -10,6 +10,7 @@ use super::request_secret::PendingPages;
 use crate::config::{McpConfig, McpTool, SecretConfig};
 use crate::proxy::ProxyHandle;
 use crate::secret_session::SecretSession;
+use tokio::sync::watch;
 
 /// The fnox MCP server — acts as a session-scoped secret broker.
 ///
@@ -26,6 +27,8 @@ pub struct FnoxMcpServer {
     pub(super) tool_router: ToolRouter<FnoxMcpServer>,
     /// request_secret pages waiting for the client to call again
     pub(super) pending_pages: Arc<PendingPages>,
+    /// Set once the connection this server serves has closed
+    pub(super) connection_closed: Arc<watch::Sender<bool>>,
 }
 
 impl FnoxMcpServer {
@@ -36,6 +39,7 @@ impl FnoxMcpServer {
             proxy: None,
             tool_router: Self::secret_tools() + Self::request_secret_tools(),
             pending_pages: Arc::default(),
+            connection_closed: Arc::new(watch::Sender::new(false)),
         }
     }
 
@@ -45,6 +49,13 @@ impl FnoxMcpServer {
     pub fn under_proxy(mut self, proxy: ProxyHandle) -> Self {
         self.proxy = Some(proxy);
         self
+    }
+
+    /// Send `true` here when the connection closes, which closes its
+    /// unsubmitted pages. Dropping the server isn't enough: rmcp's detached
+    /// request handlers keep it alive.
+    pub fn connection_closer(&self) -> Arc<watch::Sender<bool>> {
+        self.connection_closed.clone()
     }
 
     /// A tool as this server describes it: under the proxy, the tools hand
