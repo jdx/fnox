@@ -146,3 +146,13 @@ TOML
 	assert_fnox_success hook-env -s bash
 	assert_output --partial "api-value"
 }
+
+@test "ci-redact loads a configured provider token" {
+	write_config "$token, env = false }"
+	export CI=true GITHUB_ACTIONS=true
+	export BWS_ACCESS_TOKEN="other-account-token"
+
+	assert_fnox_success ci-redact
+	assert_output --partial "::add-mask::api-value"
+	assert_output --partial "::add-mask::good-token"
+}
