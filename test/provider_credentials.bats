@@ -451,3 +451,62 @@ TOML
 	assert_fnox_success check --strict
 	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
 }
+
+# A 1Password token that cannot be read, named by the BWS token's `default`
+write_input_config() {
+	write_config "BWS_ACCESS_TOKEN = $1
+OP_SERVICE_ACCOUNT_TOKEN = { provider = \"age\", value = \"nope\", env = false, if_missing = \"warn\" }
+OTHER = { provider = \"op\", value = \"op://vault/item/field\", if_missing = \"error\" }"
+	cat >>fnox.toml <<'TOML'
+
+[providers.op]
+type = "1password"
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+TOML
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	export OP_SERVICE_ACCOUNT_TOKEN="ambient"
+}
+
+@test "an ambient token does not hide a failed input of a fallback that was needed" {
+	write_input_config '{ provider = "age", value = "nope", default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false, if_missing = "warn" }'
+	export BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success export
+	assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
+}
+
+@test "the unused default of a forwarded token has no inputs" {
+	write_input_config '{ value = "item", default = "${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
+	printf '\n[forward]\nsecrets = ["BWS_ACCESS_TOKEN"]\n' >>fnox.toml
+	mkdir laptop
+	cat >laptop/fnox.toml <<'TOML'
+root = true
+
+[forward]
+secrets = ["BWS_ACCESS_TOKEN"]
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+BWS_ACCESS_TOKEN = { provider = "plain", value = "good-token" }
+TOML
+	local dir
+	dir="$(mktemp -d /tmp/fnox-fwd.XXXXXX)"
+	(cd laptop && exec "$FNOX_BIN" forward serve --socket "$dir/s" >"$TEST_TEMP_DIR/server.log" 2>&1 3>&-) &
+	local server=$!
+	for _ in $(seq 100); do
+		[[ -S "$dir/s" ]] && break
+		sleep 0.1
+	done
+
+	FNOX_FORWARD_SOCK="$dir/s" run "$FNOX_BIN" check --strict
+	kill "$server"
+	rm -rf "$dir"
+	assert_success
+	refute_output --partial "Error resolving secret"
+}

@@ -114,7 +114,7 @@ pub async fn load(
         }
     }
 
-    let inputs = default_inputs(config, profile, credentials, &loaded);
+    let inputs = default_inputs(config, profile, credentials, &loaded, &problems);
     let mut seen = HashSet::new();
     let mut sorted = Problems::default();
     for problem in problems {
@@ -136,13 +136,14 @@ pub async fn load(
 /// The secrets these reads take from the config through a `${…}` reference, so
 /// that the environment cannot stand in for them.
 ///
-/// A `default` counts when it is the secret's only source, or when it backs up a
-/// provider that failed and the environment does not supply the secret either.
+/// A `default` counts when it is the secret's only source, or when the source it
+/// backs up failed, whether or not the environment also has the secret.
 fn default_inputs(
     config: &Config,
     profile: &[String],
     credentials: &IndexMap<String, SecretConfig>,
     loaded: &HashSet<String>,
+    problems: &[ResolutionProblem],
 ) -> HashSet<String> {
     let providers = config.get_providers(profile).unwrap_or_default();
     let default_provider = config.get_default_provider(profile).ok().flatten();
@@ -155,8 +156,11 @@ fn default_inputs(
                     .value()
                     .and_then(|_| secret.provider().or(default_provider.as_deref())),
             };
-            let is_only_source = provider.is_none_or(|name| !providers.contains_key(name));
-            is_only_source || (!loaded.contains(*key) && !is_in_environment(key))
+            let is_only_source = !fnox_core::forward::forwards(config, key, secret)
+                && provider.is_none_or(|name| !providers.contains_key(name));
+            let source_failed =
+                !loaded.contains(*key) || problems.iter().any(|problem| problem.key == **key);
+            is_only_source || source_failed
         })
         .flat_map(|(key, secret)| secret_resolver::interpolated_references(profile, key, secret))
         .collect()
