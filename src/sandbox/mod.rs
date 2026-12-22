@@ -221,9 +221,19 @@ impl SandboxPolicy {
         candidates.extend(fnox_files);
         candidates.extend(environment);
         candidates.extend(CREDENTIAL_PATHS.iter().map(|path| home.join(path)));
-        let keychains = (cfg!(target_os = "macos") && !config.sandbox_allow_keychain)
-            .then(|| canonicalize_lossy(&home.join(MACOS_KEYCHAIN_PATH)));
-        candidates.extend(keychains.clone());
+        // The system keeps keychains in the account's home, wherever `HOME`
+        // points.
+        let keychains: Vec<PathBuf> = if cfg!(target_os = "macos") && !config.sandbox_allow_keychain
+        {
+            account_home()
+                .into_iter()
+                .chain([home.clone()])
+                .map(|home| canonicalize_lossy(&home.join(MACOS_KEYCHAIN_PATH)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        candidates.extend(keychains.iter().cloned());
         candidates.extend(config.sandbox_deny_read.iter().map(resolve));
 
         let allowed: Vec<PathBuf> = config.sandbox_allow_read.iter().map(resolve).collect();
@@ -244,9 +254,7 @@ impl SandboxPolicy {
             match metadata {
                 // Hidden even when missing: something outside the sandbox
                 // could create it while the command runs.
-                None if keychains.as_ref() == Some(&path) => {
-                    hide.push(HiddenPath { path, is_dir: true })
-                }
+                None if keychains.contains(&path) => hide.push(HiddenPath { path, is_dir: true }),
                 Some(metadata) => hide.push(HiddenPath {
                     path,
                     is_dir: metadata.is_dir(),
@@ -553,6 +561,18 @@ fn symlinks_along(path: &Path) -> Vec<(PathBuf, PathBuf)> {
         }
     }
     links
+}
+
+/// The home directory in the user database, which `HOME` can differ from.
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current());
+    user.ok().flatten().map(|user| user.dir)
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    None
 }
 
 fn canonicalize_lossy(path: &Path) -> PathBuf {
@@ -1953,6 +1973,10 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert!(hidden(policy_in(&root, &ProxyConfig::default())));
         std::fs::create_dir_all(&keychains).unwrap();
         assert!(hidden(policy_in(&root, &ProxyConfig::default())));
+        // The test's `HOME` is not the account's, which is hidden too.
+        let account = canonicalize_lossy(&account_home().unwrap().join(MACOS_KEYCHAIN_PATH));
+        let policy = policy_in(&root, &ProxyConfig::default());
+        assert!(policy.hide.iter().any(|h| account.starts_with(&h.path)));
         let config = ProxyConfig {
             sandbox_allow_keychain: true,
             ..ProxyConfig::default()

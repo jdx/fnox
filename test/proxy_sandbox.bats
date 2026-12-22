@@ -325,7 +325,7 @@ PLIST
 	run "$FNOX_BIN" proxy run --sandbox -- "${find[@]}"
 	local blocked_status="$status" blocked_output="$output"
 
-	sed 's/^\[proxy\]$/[proxy]\nsandbox_allow_keychain = true/' fnox.toml >allowed.toml
+	awk '{print} /^\[proxy\]$/ {print "sandbox_allow_keychain = true"}' fnox.toml >allowed.toml
 	run "$FNOX_BIN" -c allowed.toml proxy run --sandbox -- "${find[@]}"
 	security delete-keychain "$keychain"
 
