@@ -87,10 +87,13 @@ pub async fn load(
     let (result, mut problems) =
         read_into_env(cli, config, profile, credentials, purpose, &mut loaded).await;
     if let Err(error) = result {
-        tracing::warn!("could not load provider credentials: {error}");
+        tracing::debug!("could not load provider credentials together: {error}");
         // One that cannot be post-processed fails the whole batch, so read each
-        // by itself to keep the others
-        if credentials.len() > 1 {
+        // by itself to keep the others and to name the ones that fail
+        if credentials.len() == 1 {
+            let key = credentials.keys().next().expect("one credential");
+            problems.push(load_failure(key, &error));
+        } else {
             for (key, secret) in credentials {
                 let alone = secret_resolver::with_read_dependencies(
                     config,
@@ -101,7 +104,7 @@ pub async fn load(
                 let (result, more) =
                     read_into_env(cli, config, profile, &alone, purpose, &mut loaded).await;
                 if let Err(error) = result {
-                    tracing::debug!("could not load provider credential '{key}': {error}");
+                    problems.push(load_failure(key, &error));
                 }
                 problems.extend(more);
             }
@@ -130,6 +133,16 @@ pub async fn load(
         }
     }
     sorted
+}
+
+/// The problem for a credential whose read failed outright, such as one that
+/// cannot be post-processed.
+fn load_failure(key: &str, error: &crate::error::FnoxError) -> ResolutionProblem {
+    ResolutionProblem {
+        key: key.to_string(),
+        detail: error.to_string(),
+        message: format!("Error resolving secret '{key}': {error}"),
+    }
 }
 
 /// Resolves `credentials` into the environment, adding those that got a value to

@@ -328,3 +328,40 @@ TOML
 	assert_output --partial "api-value"
 	assert_output --partial "Error resolving secret 'BASE'"
 }
+
+@test "a fallback default does not build a token from an unreadable secret" {
+	write_fallback_config
+	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { provider = "age", value = "nope", default = "pre-${BASE}", env = false, if_missing = "warn" }\nBASE = { provider = "age", value = "nope", env = false }\nFNOX_BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }/' fnox.toml
+	export BWS_ACCESS_TOKEN="good-token"
+
+	assert_fnox_success export
+	assert_output --partial "api-value"
+}
+
+@test "check --strict counts a token that cannot be post-processed" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.op]
+type = "1password"
+
+[providers.plain]
+type = "plain"
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+
+[secrets]
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "plain", value = "not json", json_path = "a", env = false, if_missing = "warn" }
+API_KEY = { provider = "op", value = "op://vault/item/field", if_missing = "error" }
+TOML
+	printf '#!/usr/bin/env bash\necho api-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
+
+	run "$FNOX_BIN" check --strict
+	assert_failure
+	assert_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+	refute_output --partial "Configuration is healthy"
+}

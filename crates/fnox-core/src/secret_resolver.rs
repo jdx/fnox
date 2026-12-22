@@ -1328,10 +1328,7 @@ async fn resolve_secrets_batch_in_scope(
                     }
                 }
             }
-            for key in blocked {
-                temp_results.insert(key.clone(), None);
-                unreadable.insert(key);
-            }
+            unreadable.extend(blocked);
 
             // Set resolved env vars so next level's providers can see them
             for (key, value) in &level_results {
@@ -1340,7 +1337,13 @@ async fn resolve_secrets_batch_in_scope(
                 }
             }
 
-            temp_results.extend(level_results);
+            // An unreadable secret is left out, not recorded as empty, so that
+            // a `default` referring to it is passed over too
+            temp_results.extend(
+                level_results
+                    .into_iter()
+                    .filter(|(key, _)| !unreadable.contains(key)),
+            );
         }
 
         // Handle any remaining secrets (cycles) - resolve best-effort
@@ -1377,6 +1380,7 @@ async fn resolve_secrets_batch_in_scope(
             .await?;
             temp_results.extend(level_results);
         }
+        temp_results.extend(unreadable.into_iter().map(|key| (key, None)));
 
         Ok::<_, FnoxError>(())
     };
