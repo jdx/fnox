@@ -419,14 +419,10 @@ impl SandboxPolicy {
             system_paths.push(std::env::temp_dir());
         }
 
-        let account_home = account_home();
-        // Without it, the account's keychain files would stay readable.
-        if cfg!(target_os = "macos") && !proxy.sandbox_allow_keychain && account_home.is_none() {
-            return Err(FnoxError::Config(
-                "cannot look up your home directory, so the sandbox cannot hide your keychains"
-                    .to_string(),
-            ));
-        }
+        let account_home = require_account_home(
+            account_home(),
+            cfg!(target_os = "macos") && !proxy.sandbox_allow_keychain,
+        )?;
 
         let policy = Self::build(PolicyInputs {
             cwd: cwd.clone(),
@@ -583,14 +579,34 @@ fn symlinks_along(path: &Path) -> Vec<(PathBuf, PathBuf)> {
 
 /// The home directory in the user database, which `HOME` can differ from.
 #[cfg(unix)]
-fn account_home() -> Option<PathBuf> {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current());
-    user.ok().flatten().map(|user| user.dir)
+fn account_home() -> std::io::Result<Option<PathBuf>> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current())?;
+    Ok(user.map(|user| user.dir))
 }
 
 #[cfg(not(unix))]
-fn account_home() -> Option<PathBuf> {
-    None
+fn account_home() -> std::io::Result<Option<PathBuf>> {
+    Ok(None)
+}
+
+/// Fails when `required` and the lookup found nothing: the account's keychain
+/// files would stay readable.
+fn require_account_home(
+    lookup: std::io::Result<Option<PathBuf>>,
+    required: bool,
+) -> Result<Option<PathBuf>> {
+    let reason = match lookup {
+        Ok(Some(home)) => return Ok(Some(home)),
+        Ok(None) => "you are not in the user database".to_string(),
+        Err(error) => error.to_string(),
+    };
+    if required {
+        return Err(FnoxError::Config(format!(
+            "cannot look up your home directory, so the sandbox cannot hide your keychains: \
+             {reason}"
+        )));
+    }
+    Ok(None)
 }
 
 fn canonicalize_lossy(path: &Path) -> PathBuf {
@@ -1591,6 +1607,20 @@ mod tests {
         );
         symlink("loop", root.join("loop")).unwrap();
         follow_links(&root.join("loop/Keychains"));
+    }
+
+    #[test]
+    fn a_failed_or_empty_account_lookup_is_an_error_when_required() {
+        let failed = || Err(std::io::Error::other("lookup failed"));
+        assert!(require_account_home(failed(), true).is_err());
+        assert!(require_account_home(Ok(None), true).is_err());
+        assert_eq!(require_account_home(failed(), false).unwrap(), None);
+        assert_eq!(require_account_home(Ok(None), false).unwrap(), None);
+        let home = PathBuf::from("/Users/me");
+        assert_eq!(
+            require_account_home(Ok(Some(home.clone())), true).unwrap(),
+            Some(home)
+        );
     }
 
     #[test]
