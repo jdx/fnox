@@ -17,7 +17,7 @@ if ! mkdir "$BITWARDENCLI_APPDATA_DIR/running" 2>/dev/null; then
 	echo "another bw is running" >&2
 	exit 1
 fi
-sleep 0.1
+sleep "${STUB_SECONDS:-0.1}"
 rmdir "$BITWARDENCLI_APPDATA_DIR/running"
 echo "value-of-$3"
 STUB
@@ -63,4 +63,13 @@ teardown() {
 	assert_output "value-of-a
 value-of-b
 value-of-d"
+}
+
+@test "bitwarden waits for a bw that outlived --timeout" {
+	STUB_SECONDS=3 run "$FNOX_BIN" get A --timeout 1s
+	assert_failure
+	assert [ -d "$BITWARDENCLI_APPDATA_DIR/running" ]
+	run "$FNOX_BIN" get B
+	assert_success
+	assert_output "value-of-b"
 }

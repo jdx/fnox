@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::path::PathBuf;
+use std::fs::File;
+use std::process::Stdio;
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 
@@ -248,7 +249,7 @@ impl BitwardenProvider {
     async fn execute_command(&self, cmd: &mut Command) -> Result<String> {
         // Close stdin to prevent bw from prompting for passwords interactively
         // This is especially important in CI environments where there's no TTY
-        cmd.stdin(std::process::Stdio::null());
+        cmd.stdin(Stdio::null());
 
         // The BW_SESSION environment variable should be set externally
         // Users should run: export BW_SESSION=$(bw unlock --raw)
@@ -258,11 +259,23 @@ impl BitwardenProvider {
             BitwardenBackend::Bw => "bw",
             BitwardenBackend::Rbw => "rbw",
         };
-        let _lock = match self.backend {
-            BitwardenBackend::Bw => lock_bw_data(bw_data_file(cmd)).await,
+        let lock = match self.backend {
+            BitwardenBackend::Bw => lock_bw().await,
             BitwardenBackend::Rbw => None,
         };
-        let output = cmd.output().await.map_err(|e| {
+        // `--timeout` drops this future but leaves `bw` running. As its stdin, the (empty) lock
+        // file stays open, and so locked, until `bw` exits. A Windows lock belongs to the process
+        // that took it, so there it is only held while fnox waits.
+        #[cfg(unix)]
+        if let Some(lock) = lock {
+            cmd.stdin(lock);
+        }
+        let output = cmd.output().await;
+        #[cfg(unix)]
+        cmd.stdin(Stdio::null()); // closes our copy of the lock file
+        #[cfg(not(unix))]
+        drop(lock);
+        let output = output.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 FnoxError::ProviderCliNotFound {
                     provider: "Bitwarden".to_string(),
@@ -506,40 +519,30 @@ impl crate::providers::Provider for BitwardenProvider {
     }
 }
 
-/// The `data.json` that `cmd` will use: under the `BITWARDENCLI_APPDATA_DIR` set on the
-/// command or inherited from the environment, or else in `bw`'s default directory.
-fn bw_data_file(cmd: &Command) -> Option<PathBuf> {
-    const VAR: &str = "BITWARDENCLI_APPDATA_DIR";
-    let dir = cmd
-        .as_std()
-        .get_envs()
-        .find_map(|(key, value)| (key == VAR).then_some(value).flatten())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os(VAR).map(PathBuf::from))
-        .or_else(|| dirs::config_dir().map(|dir| dir.join("Bitwarden CLI")))?;
-    Some(dir.join("data.json"))
-}
-
-/// Waits until no other fnox lookup, in this process or another, is running `bw` on `data_file`.
+/// Waits until no other fnox lookup, in this process or another, is running `bw`.
 ///
-/// Every `bw` command rewrites `data.json` in place, even `bw get`. A `bw` that starts during
+/// Every `bw` command rewrites its `data.json` in place, even `bw get`. A `bw` that starts during
 /// that write can read half a file, which it replaces with an empty one, logging the user out.
+/// There is one lock for all accounts, because where `bw` keeps `data.json` depends on how it was
+/// installed as well as on the environment.
 ///
 /// Returns `None` if the lock can't be taken; the lookup then runs without it.
-async fn lock_bw_data(data_file: Option<PathBuf>) -> Option<xx::fslock::LockFile> {
-    let data_file = data_file?;
-    let lock = tokio::task::spawn_blocking(move || xx::fslock::FSLock::new(&data_file).lock());
-    match lock.await {
-        Ok(Ok(lock)) => Some(lock),
-        Ok(Err(e)) => {
-            tracing::debug!("Running bw without a lock: {e}");
-            None
-        }
-        Err(e) => {
-            tracing::debug!("Running bw without a lock: {e}");
-            None
-        }
-    }
+async fn lock_bw() -> Option<File> {
+    let lock = tokio::task::spawn_blocking(|| {
+        std::fs::create_dir_all(&*env::FNOX_STATE_DIR)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(env::FNOX_STATE_DIR.join("bitwarden.lock"))?;
+        file.lock()?;
+        Ok(file)
+    });
+    lock.await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+        .inspect_err(|e| tracing::debug!("Running bw without a lock: {e}"))
+        .ok()
 }
 
 /// Fails unless `bw status` JSON reports an unlocked vault.
