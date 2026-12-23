@@ -1,6 +1,9 @@
 use crate::error::{FnoxError, Result};
 use crate::secret_resolver::{handle_provider_error, resolve_if_missing_behavior};
-use crate::{commands::Cli, config::Config};
+use crate::{
+    commands::{Cli, provider_credentials},
+    config::Config,
+};
 
 type MaskFn = Box<dyn Fn(&str, &str)>;
 
@@ -75,6 +78,29 @@ impl CiRedactCommand {
 
         // Get the profile secrets
         let profile_secrets = config.get_secrets(&profile)?;
+
+        // Providers may authenticate with a credential kept as another secret,
+        // which `fnox exec` loads first, so load it here too. Each credential
+        // is read again below, which reports its failure.
+        let credentials = provider_credentials::secrets(&config, &profile, &profile_secrets);
+        provider_credentials::load(
+            cli,
+            &config,
+            &profile,
+            &credentials,
+            crate::daemon::Purpose::CiRedact,
+        )
+        .await;
+
+        // Mask the credentials before the reads below can print anything, since
+        // they are in this process's environment now.
+        for (key, secret_config) in &credentials {
+            if secret_config.is_sensitive()
+                && let Ok(value) = crate::env::var(key)
+            {
+                mask_fn(key, &value);
+            }
+        }
 
         // Resolve and redact each secret
         for (key, secret_config) in &profile_secrets {

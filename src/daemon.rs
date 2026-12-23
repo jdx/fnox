@@ -504,6 +504,7 @@ pub async fn resolve_batch_with_context(
         include_all_modes,
         env: crate::env::utf8_vars().collect(),
         timeout_ms: timeout_ms(),
+        lenient: crate::secret_resolver::collecting_leniently(),
     };
 
     // The daemon applies the deadline to the reads it makes itself, which
@@ -529,9 +530,11 @@ pub async fn resolve_batch_with_context(
             values,
             warnings,
             cache_misses,
+            default_inputs,
         } => {
             log_cache_misses(&cache_misses);
             relay_warnings(warnings);
+            crate::secret_resolver::note_default_inputs(default_inputs);
             Ok(values)
         }
         Response::ResolveInForeground {
@@ -558,13 +561,16 @@ pub async fn resolve_batch_with_context(
                 .filter(|(key, _)| foreground_keys.contains(*key))
                 .map(|(key, secret)| (key.clone(), secret.clone()))
                 .collect();
-            let mut foreground_values = resolve_secrets_batch_with_pre_resolved(
+            let fatal_before = crate::secret_resolver::fatal_problem_count();
+            let resolve = resolve_secrets_batch_with_pre_resolved(
                 config,
                 profile,
                 &foreground_secrets,
                 &cached_values,
-            )
-            .await?;
+            );
+            let (foreground_values, incomplete) =
+                crate::secret_resolver::collect_incomplete_defaults(resolve).await;
+            let mut foreground_values = foreground_values?;
             let mut values = IndexMap::new();
             for key in secrets.keys() {
                 if let Some(value) = cached_values.swap_remove(key) {
@@ -585,7 +591,9 @@ pub async fn resolve_batch_with_context(
             // A caller that signs in later resolves again, and must not then be
             // served the fallbacks this resolution used
             // Nor fallbacks used because a read timed out
-            if !fnox_core::auth_prompt::auth_failure_collected()
+            // Nor anything from a batch that got past a fatal failure
+            if crate::secret_resolver::fatal_problem_count() == fatal_before
+                && !fnox_core::auth_prompt::auth_failure_collected()
                 && !fnox_core::read_timeout::fired()
                 && let Err(error) = store_foreground_values(
                     ctx,
@@ -597,7 +605,9 @@ pub async fn resolve_batch_with_context(
                     // `max_cache_ttl` window; only fresh values are written back.
                     values
                         .iter()
-                        .filter(|(key, _)| !cached_keys.contains(*key))
+                        .filter(|(key, _)| {
+                            !cached_keys.contains(*key) && !incomplete.contains(*key)
+                        })
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect(),
                 )
@@ -711,9 +721,11 @@ pub async fn resolve_one_with_context(
             mut values,
             warnings,
             cache_misses,
+            default_inputs,
         } => {
             log_cache_misses(&cache_misses);
             relay_warnings(warnings);
+            crate::secret_resolver::note_default_inputs(default_inputs);
             Ok(values.swap_remove(key).flatten())
         }
         Response::ResolveInForeground {
@@ -723,8 +735,11 @@ pub async fn resolve_one_with_context(
             ..
         } => {
             log_cache_misses(&cache_misses);
-            let value =
-                crate::secret_resolver::resolve_secret(config, profile, key, secret_config).await?;
+            let resolve =
+                crate::secret_resolver::resolve_secret(config, profile, key, secret_config);
+            let (value, incomplete) =
+                crate::secret_resolver::collect_incomplete_defaults(resolve).await;
+            let value = value?;
             audit_one(
                 config,
                 profile,
@@ -748,9 +763,11 @@ pub async fn resolve_one_with_context(
                 include_all_modes: true,
                 env: one_request.env,
                 timeout_ms: one_request.timeout_ms,
+                lenient: false,
             };
             // A `default` used because the read timed out is not cached
             if !fnox_core::read_timeout::fired()
+                && !incomplete.contains(key)
                 && let Err(error) =
                     store_foreground_values(ctx, config, batch_request, fingerprint, epoch, values)
                         .await
@@ -1826,15 +1843,16 @@ async fn process_request(
                         cache_misses: foreground.cache_misses,
                     });
                 }
-                let (values, cached, warnings, cache_misses) = resolve_with_cache_tracking(
-                    &config,
-                    &req.profile,
-                    secrets.clone(),
-                    &req,
-                    state,
-                    ReadKind::Batch,
-                )
-                .await?;
+                let ((values, cached, warnings, cache_misses), default_inputs) =
+                    resolve_with_default_inputs(
+                        &config,
+                        &req.profile,
+                        secrets.clone(),
+                        &req,
+                        state,
+                        ReadKind::Batch,
+                    )
+                    .await?;
                 audit_reads(
                     &config,
                     &req.profile,
@@ -1848,6 +1866,7 @@ async fn process_request(
                     values,
                     warnings,
                     cache_misses,
+                    default_inputs,
                 })
             })
             .await
@@ -1873,6 +1892,7 @@ async fn process_request(
                         values: [(req.key, None)].into_iter().collect(),
                         warnings: Vec::new(),
                         cache_misses: Vec::new(),
+                        default_inputs: Vec::new(),
                     });
                 };
                 // StoreResolved keys the cache on `get_secrets()`, which applies the
@@ -1891,6 +1911,7 @@ async fn process_request(
                     include_all_modes: true,
                     env: req.env,
                     timeout_ms: req.timeout_ms,
+                    lenient: false,
                 };
                 let secrets = [(req.key, secret_config)].into_iter().collect();
                 if let Some(foreground) = foreground_resolution_if_needed(
@@ -1910,15 +1931,16 @@ async fn process_request(
                         cache_misses: foreground.cache_misses,
                     });
                 }
-                let (values, cached, warnings, cache_misses) = resolve_with_cache_tracking(
-                    &config,
-                    &batch_req.profile,
-                    secrets.clone(),
-                    &batch_req,
-                    state,
-                    ReadKind::Single,
-                )
-                .await?;
+                let ((values, cached, warnings, cache_misses), default_inputs) =
+                    resolve_with_default_inputs(
+                        &config,
+                        &batch_req.profile,
+                        secrets.clone(),
+                        &batch_req,
+                        state,
+                        ReadKind::Single,
+                    )
+                    .await?;
                 audit_reads(
                     &config,
                     &batch_req.profile,
@@ -1932,6 +1954,7 @@ async fn process_request(
                     values,
                     warnings,
                     cache_misses,
+                    default_inputs,
                 })
             })
             .await
@@ -2273,6 +2296,29 @@ enum ReadKind {
     Single,
 }
 
+/// [`resolve_with_cache_tracking`], also returning the names the client needs to
+/// know a `default` read.
+async fn resolve_with_default_inputs(
+    config: &Config,
+    profile: &[String],
+    secrets: IndexMap<String, SecretConfig>,
+    req: &ResolveBatchRequest,
+    state: std::sync::Arc<Mutex<DaemonState>>,
+    kind: ReadKind,
+) -> Result<(CacheTrackedValues, Vec<String>)> {
+    let resolve = resolve_with_cache_tracking(config, profile, secrets, req, state, kind);
+    let (resolved, inputs) = crate::secret_resolver::collect_default_inputs(resolve).await;
+    Ok((resolved?, inputs.into_iter().collect()))
+}
+
+/// Values, the names served from the cache, warnings and cache misses.
+type CacheTrackedValues = (
+    IndexMap<String, Option<String>>,
+    HashSet<String>,
+    Vec<ResolveWarning>,
+    Vec<String>,
+);
+
 /// As [`resolve_with_cache`], also returning the names served from the cache.
 async fn resolve_with_cache_tracking(
     config: &Config,
@@ -2281,12 +2327,7 @@ async fn resolve_with_cache_tracking(
     req: &ResolveBatchRequest,
     state: std::sync::Arc<Mutex<DaemonState>>,
     kind: ReadKind,
-) -> Result<(
-    IndexMap<String, Option<String>>,
-    HashSet<String>,
-    Vec<ResolveWarning>,
-    Vec<String>,
-)> {
+) -> Result<CacheTrackedValues> {
     let fingerprints = lookup_fingerprints(
         config,
         &req.env,
@@ -2351,16 +2392,19 @@ async fn resolve_with_cache_tracking(
                 ReadKind::Single => {
                     let mut resolved = IndexMap::new();
                     for (key, secret) in &misses {
-                        let value =
-                            crate::secret_resolver::resolve_secret(config, profile, key, secret)
-                                .await?;
+                        let value = Box::pin(crate::secret_resolver::resolve_secret(
+                            config, profile, key, secret,
+                        ))
+                        .await?;
                         resolved.insert(key.clone(), value);
                     }
                     Ok(resolved)
                 }
             }
         };
-        let (resolved, problems) = crate::secret_resolver::collect_problems(false, resolve).await;
+        let collected = crate::secret_resolver::collect_problems(req.lenient, resolve);
+        let ((resolved, problems), incomplete) =
+            crate::secret_resolver::collect_incomplete_defaults(collected).await;
         let resolved = match resolved {
             Ok(resolved) => resolved,
             // The client gets only the error's text, so it carries the
@@ -2375,6 +2419,10 @@ async fn resolve_with_cache_tracking(
             }
             Err(error) => return Err(error),
         };
+        // A lenient batch carries on past a failure that would reject any
+        // other. Nothing from it is cached, as nothing would be then: a value
+        // may have been read without what failed
+        let rejected_unless_lenient = problems.iter().any(|problem| problem.fatal);
         warnings = problems
             .into_iter()
             .map(|problem| ResolveWarning {
@@ -2387,6 +2435,8 @@ async fn resolve_with_cache_tracking(
         for (key, value) in resolved {
             // A fallback used because a read timed out is not cached
             if let Some(cache_key) = miss_keys.remove(&key)
+                && !incomplete.contains(&key)
+                && !rejected_unless_lenient
                 && !fnox_core::read_timeout::fired()
                 && let Some(value) = &value
                 && let Some(secret) = secrets.get(&key)
@@ -2421,6 +2471,8 @@ fn relay_warnings(warnings: Vec<ResolveWarning>) {
             key: warning.key,
             detail: warning.detail,
             message: warning.message,
+            // The daemon answered, so this did not fail the resolution
+            fatal: false,
         });
     }
 }
@@ -2763,16 +2815,26 @@ fn relative_credentials_cwd(config: &Config, env: &[(String, String)]) -> Option
         return None;
     }
     env.iter()
-        .any(|(key, value)| {
-            matches!(
-                key.as_str(),
+        // `FNOX_X` names the same path as `X`
+        .any(
+            |(key, value)| match key.strip_prefix("FNOX_").unwrap_or(key) {
+                // A list of files
+                "KUBECONFIG" => std::env::split_paths(value)
+                    .any(|path| !path.as_os_str().is_empty() && path.is_relative()),
                 "GOOGLE_APPLICATION_CREDENTIALS"
-                    | "AZURE_FEDERATED_TOKEN_FILE"
-                    | "AWS_SHARED_CREDENTIALS_FILE"
-                    | "AWS_CONFIG_FILE"
-                    | "AWS_WEB_IDENTITY_TOKEN_FILE"
-            ) && !Path::new(value).is_absolute()
-        })
+                | "AZURE_FEDERATED_TOKEN_FILE"
+                | "AWS_SHARED_CREDENTIALS_FILE"
+                | "AWS_CONFIG_FILE"
+                | "AWS_WEB_IDENTITY_TOKEN_FILE"
+                | "GNUPGHOME"
+                | "GOPASS_HOMEDIR"
+                | "PROTON_PASS_PASSWORD_FILE"
+                | "PROTON_PASS_TOTP_FILE"
+                | "PROTON_PASS_EXTRA_PASSWORD_FILE"
+                | "PROTON_PASS_SESSION_DIR" => !Path::new(value).is_absolute(),
+                _ => false,
+            },
+        )
         .then(|| Path::new(".").canonicalize().ok())
         .flatten()
 }
@@ -2898,6 +2960,9 @@ fn provider_env_key(key: &str) -> bool {
             | "AZURE_FEDERATED_TOKEN_FILE"
             | "ENPASS_PASSWORD"
             | "INFISICAL_TOKEN"
+            | "INFISICAL_CLIENT_ID"
+            | "INFISICAL_CLIENT_SECRET"
+            | "INFISICAL_API_URL"
             | "KEEPASS_PASSWORD"
             | "PASSWORDSTATE_API_KEY"
             | "PROTON_PASS_PASSWORD"
@@ -2912,6 +2977,21 @@ fn provider_env_key(key: &str) -> bool {
             | "PROTON_PASS_KEY_PROVIDER"
             | "PROTON_PASS_ENCRYPTION_KEY"
             | "PROTON_PASS_LINUX_KEYRING"
+            | "DOPPLER_TOKEN"
+            | "FOKS_BOT_TOKEN"
+            | "FOKS_HOME"
+            | "FOKS_HOST"
+            | "GNUPGHOME"
+            | "GOPASS_CONFIG_NOWRAP"
+            | "GOPASS_HOMEDIR"
+            | "KSM_CONFIG"
+            | "KSM_TOKEN"
+            | "KUBECONFIG"
+            | "PASSAGE_DIR"
+            | "PASSAGE_IDENTITIES_FILE"
+            | "PASSWORD_STORE_DIR"
+            | "PASSWORD_STORE_GPG_OPTS"
+            | "VAULT_NAMESPACE"
     )
 }
 
@@ -3800,6 +3880,24 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             "AWS_SHARED_CREDENTIALS_FILE",
             "AWS_CONFIG_FILE",
             "AWS_WEB_IDENTITY_TOKEN_FILE",
+            "GNUPGHOME",
+            "GOPASS_HOMEDIR",
+            "KUBECONFIG",
+            "PROTON_PASS_PASSWORD_FILE",
+            "PROTON_PASS_TOTP_FILE",
+            "PROTON_PASS_EXTRA_PASSWORD_FILE",
+            "PROTON_PASS_SESSION_DIR",
+        ] {
+            let relative = vec![(key.to_string(), "cred".to_string())];
+            assert!(relative_credentials_cwd(&config, &relative).is_some());
+        }
+        // KUBECONFIG is a list, and any entry in it may be relative
+        let list = std::env::join_paths([absolute.clone(), "other".into()]).unwrap();
+        let list = vec![("KUBECONFIG".to_string(), list.into_string().unwrap())];
+        assert!(relative_credentials_cwd(&config, &list).is_some());
+        for key in [
+            "FNOX_PROTON_PASS_PASSWORD_FILE",
+            "FNOX_PROTON_PASS_SESSION_DIR",
         ] {
             let relative = vec![(key.to_string(), "cred".to_string())];
             assert!(relative_credentials_cwd(&config, &relative).is_some());
@@ -3908,6 +4006,7 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             include_all_modes: true,
             env: Vec::new(),
             timeout_ms: None,
+            lenient: false,
         }
     }
 

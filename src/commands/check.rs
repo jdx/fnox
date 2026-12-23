@@ -4,7 +4,7 @@ use crate::secret_resolver;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
-use crate::commands::Cli;
+use crate::commands::{Cli, provider_credentials};
 
 /// Verify that the active profile's secrets resolve, without printing them
 ///
@@ -122,6 +122,36 @@ impl CheckCommand {
                     }
                 }
 
+                // Providers may authenticate with a credential kept as another
+                // secret, which `fnox exec` loads first, so load it here too
+                let checked: IndexMap<String, SecretConfig> = secrets
+                    .iter()
+                    .filter(|(_, secret_config)| {
+                        self.all
+                            || matches!(
+                                secret_resolver::resolve_if_missing_behavior(
+                                    secret_config,
+                                    &config
+                                ),
+                                crate::config::IfMissing::Error
+                            )
+                    })
+                    .map(|(name, secret_config)| (name.clone(), secret_config.clone()))
+                    .collect();
+                let credentials = provider_credentials::secrets(&config, &profile, &checked);
+                let problems = provider_credentials::load(
+                    cli,
+                    &config,
+                    &profile,
+                    &credentials,
+                    crate::daemon::Purpose::Check,
+                )
+                .await;
+                // A checked credential that a provider serves reports its own
+                // failure in the loop below. One with only a `default` is not
+                // read there, so why it did not load is reported after it.
+                let mut reporting: IndexMap<String, SecretConfig> = IndexMap::new();
+
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
                     // The severity the missing value was reported at, if any
@@ -204,6 +234,9 @@ impl CheckCommand {
                         },
                     };
                     if let Some(provider) = serving_provider.as_deref() {
+                        if checked.contains_key(&name) {
+                            reporting.insert(name.clone(), secret_config.clone());
+                        }
                         // Determine if we should check this secret
                         let if_missing =
                             secret_resolver::resolve_if_missing_behavior(&secret_config, &config);
@@ -407,6 +440,21 @@ impl CheckCommand {
                         }
                     }
                 }
+
+                // A `default` that stood in is reported without being counted,
+                // as it is for a checked secret
+                for problem in problems.fallbacks {
+                    if !reporting.contains_key(&problem.key) {
+                        secret_resolver::relay_problem(problem);
+                    }
+                }
+                warnings.extend(
+                    problems
+                        .unloaded
+                        .into_iter()
+                        .filter(|problem| !reporting.contains_key(&problem.key))
+                        .map(|problem| problem.message),
+                );
 
                 for (provider, batch) in age_batches {
                     let provider_secrets = batch
