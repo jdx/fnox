@@ -280,6 +280,7 @@ url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/4265072
 version = "0.22.3"
 backend = "aqua:EmbarkStudios/cargo-deny"
 specifiers = ["latest"]
+unsupported_platforms = ["macos-x64"]
 
 [tools.cargo-deny."platforms.linux-arm64"]
 checksum = "sha256:7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d"
