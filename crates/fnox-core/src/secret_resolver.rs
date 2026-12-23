@@ -481,10 +481,12 @@ fn fallback_inputs(provider: &ProviderConfig) -> Vec<String> {
     let fields = serde_json::to_value(provider).unwrap_or_default();
     // Only where the environment can't be read instead: a wrong exclusion
     // caches a backup value, a missed one only reads again. An empty literal
-    // may count as unset. So may a referenced `bot_token` that resolves empty,
-    // and Vault drops a referenced token it can replace by logging in.
+    // may count as unset, a template may render empty, and so may a referenced
+    // `bot_token`. Vault drops a referenced token it can replace by logging in.
     let configured = |field: &str| match fields.get(field) {
-        Some(serde_json::Value::String(literal)) => !literal.is_empty(),
+        Some(serde_json::Value::String(literal)) => {
+            !literal.is_empty() && !crate::template::has_marker(literal)
+        }
         Some(value) => {
             field == "token" && !value.is_null() && fields["credential_command"].is_null()
         }
@@ -3287,6 +3289,9 @@ APP = { default = "pg://${HIDDEN}@db" }
 
         let empty = inputs("type = \"foks\"\nbot_token = \"\"");
         assert!(has(&empty, "FOKS_BOT_TOKEN"));
+
+        let templated = inputs("type = \"foks\"\nbot_token = \"{{ '' }}\"");
+        assert!(has(&templated, "FOKS_BOT_TOKEN"));
 
         let saved_login = inputs(
             "type = \"vault\"\ntoken = { secret = \"TOK\" }\ncredential_command = \"login\"",
