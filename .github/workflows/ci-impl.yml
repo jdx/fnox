@@ -45,7 +45,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: 2026.12.0
           cache: false
@@ -64,7 +64,7 @@ jobs:
       - name: Install Rust components
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
       # After rustup, so the GitHub cache key sees the rustc the build uses.
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-build-v3
@@ -105,7 +105,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: 2026.12.0
           cache: false
@@ -225,7 +225,7 @@ jobs:
           # Wait for Vault to be ready
           sleep 2
       - name: Run bats tests - tranche ${{ matrix.tranche }}
-        uses: jdx/workflows/retry@292d647ab33822f4f2f10b6704310f979ef80fb4 # v1.3.2
+        uses: jdx/workflows/retry@6134812fbb052ed02b9c46731bf032985d99c0ef # v1.4.0
         env:
           TRANCHE: ${{ matrix.tranche }}
           TRANCHE_COUNT: 2
@@ -244,14 +244,14 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: 2026.12.0
           cache: false
           fetch_from_github: false
       # Saves only on pushes to main; pull requests restore only, so they
       # cannot poison the cache.
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           cache-generation: ci-v3
       - name: Check Windows build
@@ -279,7 +279,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: 2026.12.0
           cache: false
@@ -310,7 +310,7 @@ jobs:
             ~/.cargo/git
             ~/.cargo/.global-cache
             ${{ runner.os == 'macOS' && '~/Library/Caches/mbx' || '~/.cache/mbx' }}
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-other-v3
@@ -344,7 +344,7 @@ jobs:
             exit 1
           fi
       - name: Check formatting
-        uses: jdx/workflows/retry@292d647ab33822f4f2f10b6704310f979ef80fb4 # v1.3.2
+        uses: jdx/workflows/retry@6134812fbb052ed02b9c46731bf032985d99c0ef # v1.4.0
         with:
           # hk's clippy step compiles from nothing on a cold untrusted run.
           timeout_minutes: ${{ inputs.trusted && 5 || 15 }}
@@ -371,7 +371,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: 2026.12.0
           cache: false
@@ -398,7 +398,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: 2026.12.0
           cache: false
@@ -417,7 +417,7 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       # Its own cache key: a build without default features shares little with
       # the other jobs.
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-no-default-features-v3
