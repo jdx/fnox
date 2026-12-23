@@ -184,6 +184,7 @@ async fn read_into_env(
         for (key, value) in values {
             if let Some(value) = value {
                 loaded.insert(key.clone());
+                crate::daemon::note_loaded_into_env(&key);
                 fnox_core::env::set_var(key, value);
             }
         }

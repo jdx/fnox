@@ -1197,3 +1197,17 @@ CONFIG
 	run "$FNOX_BIN" daemon status --verbose
 	refute_output --partial "OTHER"
 }
+
+@test "daemon does not cache a value read with a loaded default token after the token recovers" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	printf '#!/bin/sh\necho "with-$OP_SERVICE_ACCOUNT_TOKEN"\n' >"$TEST_TEMP_DIR/bin/op"
+	# The token's first read fails, and every later one succeeds
+	printf '#!/bin/sh\nif [ -e "%s/failed" ]; then echo real; else touch "%s/failed"; exit 1; fi\n' \
+		"$TEST_TEMP_DIR" "$TEST_TEMP_DIR" >"$TEST_TEMP_DIR/bin/pass"
+
+	run env GITHUB_ACTIONS=true CI=true "$FNOX_BIN" --non-interactive ci-redact
+	assert_success
+	run "$FNOX_BIN" daemon status --verbose
+	refute_output --partial "OTHER"
+}

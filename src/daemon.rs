@@ -421,8 +421,23 @@ pub async fn resolve_batch(
 static FALLBACKS_READ: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// The fallbacks among secrets other than the ones about to be `read`, whose
-/// marks that read decides afresh. A provider may have recovered since.
+/// The fallbacks put into this process's environment. Reading one again does
+/// not take the backup value out of it, so these marks stay.
+static FALLBACKS_IN_ENV: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Call when setting the value of `key` in this process's environment.
+pub(crate) fn note_loaded_into_env(key: &str) {
+    let marks = FALLBACKS_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if marks.contains(key) {
+        let mut in_env = FALLBACKS_IN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        in_env.insert(key.to_string());
+    }
+}
+
+/// The fallbacks a read starts from: those in the environment, and those among
+/// secrets other than the ones about to be `read`, whose marks it decides
+/// afresh. A provider may have recovered since.
 fn fallbacks_besides<'a>(read: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut fallbacks = FALLBACKS_READ
         .lock()
@@ -431,6 +446,8 @@ fn fallbacks_besides<'a>(read: impl IntoIterator<Item = &'a str>) -> Vec<String>
     for key in read {
         fallbacks.remove(key);
     }
+    let in_env = FALLBACKS_IN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    fallbacks.extend(in_env.iter().cloned());
     fallbacks.into_iter().collect()
 }
 
@@ -3356,7 +3373,7 @@ pub fn parse_duration(value: &str) -> Result<Duration> {
 mod tests {
     #[test]
     fn a_later_read_decides_a_fallback_mark_afresh() {
-        use super::{fallbacks_besides, note_fallbacks_read};
+        use super::{fallbacks_besides, note_fallbacks_read, note_loaded_into_env};
         // The marks are process-wide, so look only at names no other test uses
         let marked = || {
             let mut marks = fallbacks_besides([]);
@@ -3373,6 +3390,10 @@ mod tests {
         note_fallbacks_read(["MARK_A"], []);
         note_fallbacks_read([], []);
         assert_eq!(marked(), ["MARK_B"]);
+        // Once in the environment, the backup outlasts a successful read
+        note_loaded_into_env("MARK_B");
+        note_fallbacks_read(["MARK_B"], []);
+        assert!(fallbacks_besides(["MARK_B"]).contains(&"MARK_B".to_string()));
     }
 
     #[cfg(unix)]
