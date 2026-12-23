@@ -61,6 +61,8 @@ export BW_SESSION="$(fnox get BW_SESSION)"
 
 In CI, put an unlocked session token in the job's secret store as `BW_SESSION`.
 
+fnox runs one `bw` command at a time for each account, even across several fnox processes. Every `bw` command rewrites its data file, and two at once can empty the file and log you out. Commands that you or other tools run outside fnox are not covered by this, so avoid running `bw` by hand while fnox is loading secrets. Each secret takes one `bw` command, so many secrets take a while to load.
+
 ### `rbw` backend
 
 `rbw` keeps its own unlocked state through its agent and does not use `BW_SESSION`. Set it up with `rbw login` outside fnox, then select the backend:

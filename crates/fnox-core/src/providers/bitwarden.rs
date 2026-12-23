@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::path::PathBuf;
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 
@@ -257,6 +258,10 @@ impl BitwardenProvider {
             BitwardenBackend::Bw => "bw",
             BitwardenBackend::Rbw => "rbw",
         };
+        let _lock = match self.backend {
+            BitwardenBackend::Bw => lock_bw_data(bw_data_file(cmd)).await,
+            BitwardenBackend::Rbw => None,
+        };
         let output = cmd.output().await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 FnoxError::ProviderCliNotFound {
@@ -497,6 +502,42 @@ impl crate::providers::Provider for BitwardenProvider {
                 }
                 self.execute_command(&mut cmd).await.map(|_| ())
             }
+        }
+    }
+}
+
+/// The `data.json` that `cmd` will use: under the `BITWARDENCLI_APPDATA_DIR` set on the
+/// command or inherited from the environment, or else in `bw`'s default directory.
+fn bw_data_file(cmd: &Command) -> Option<PathBuf> {
+    const VAR: &str = "BITWARDENCLI_APPDATA_DIR";
+    let dir = cmd
+        .as_std()
+        .get_envs()
+        .find_map(|(key, value)| (key == VAR).then_some(value).flatten())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os(VAR).map(PathBuf::from))
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("Bitwarden CLI")))?;
+    Some(dir.join("data.json"))
+}
+
+/// Waits until no other fnox lookup, in this process or another, is running `bw` on `data_file`.
+///
+/// Every `bw` command rewrites `data.json` in place, even `bw get`. A `bw` that starts during
+/// that write can read half a file, which it replaces with an empty one, logging the user out.
+///
+/// Returns `None` if the lock can't be taken; the lookup then runs without it.
+async fn lock_bw_data(data_file: Option<PathBuf>) -> Option<xx::fslock::LockFile> {
+    let data_file = data_file?;
+    let lock = tokio::task::spawn_blocking(move || xx::fslock::FSLock::new(&data_file).lock());
+    match lock.await {
+        Ok(Ok(lock)) => Some(lock),
+        Ok(Err(e)) => {
+            tracing::debug!("Running bw without a lock: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::debug!("Running bw without a lock: {e}");
+            None
         }
     }
 }
