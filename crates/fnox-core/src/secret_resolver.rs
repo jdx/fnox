@@ -468,20 +468,42 @@ fn note_read_with_fallback(
             && let Some((provider_name, _)) = secret_provider.get(key)
             && let Some(provider) = providers.get(provider_name)
         {
-            // A token set in the provider's config is used instead of the
-            // environment's
-            let has_token = serde_json::to_value(provider)
-                .is_ok_and(|fields| fields.get("token").is_some_and(|token| token.is_string()));
-            note_built_on_fallback(
-                key,
-                provider
-                    .env_dependencies()
-                    .iter()
-                    .copied()
-                    .filter(|name| !(has_token && name.ends_with("_TOKEN"))),
-            );
+            let inputs = fallback_inputs(provider);
+            note_built_on_fallback(key, inputs.iter().map(String::as_str));
         }
     }
+}
+
+/// What a provider may read its credentials from, for spotting a read made with
+/// a fallback: the environment variables it consults, minus those a credential
+/// in its own config overrides, and the secrets its config refers to.
+fn fallback_inputs(provider: &ProviderConfig) -> Vec<String> {
+    let fields = serde_json::to_value(provider).unwrap_or_default();
+    let configured = |field: &str| fields.get(field).is_some_and(|value| !value.is_null());
+    // Each credential field, with how the variables it overrides end
+    let overridden: Vec<&str> = [
+        ("token", "_TOKEN"),
+        ("bot_token", "_BOT_TOKEN"),
+        ("api_key", "_API_KEY"),
+        ("password", "_PASSWORD"),
+    ]
+    .into_iter()
+    .filter(|(field, _)| configured(field))
+    .map(|(_, suffix)| suffix)
+    .collect();
+    let referenced = fields
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.values())
+        .filter_map(|value| value.get("secret")?.as_str());
+    provider
+        .env_dependencies()
+        .iter()
+        .copied()
+        .filter(|name| !overridden.iter().any(|suffix| name.ends_with(suffix)))
+        .chain(referenced)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Runs `future`, collecting the per-secret problems that resolution would
@@ -3231,5 +3253,26 @@ APP = { default = "pg://${HIDDEN}@db" }
 "#,
         );
         assert_eq!(closure_keys(&config, &secrets, &["APP"]), ["HIDDEN", "APP"]);
+    }
+
+    #[test]
+    fn a_configured_credential_overrides_its_fallback_variables() {
+        let inputs = |toml: &str| fallback_inputs(&toml_edit::de::from_str(toml).unwrap());
+        let has = |inputs: &[String], name: &str| inputs.iter().any(|input| input == name);
+
+        let unset = inputs("type = \"1password\"");
+        assert!(has(&unset, "OP_SERVICE_ACCOUNT_TOKEN"));
+
+        let literal = inputs("type = \"1password\"\ntoken = \"t\"");
+        assert!(!has(&literal, "OP_SERVICE_ACCOUNT_TOKEN"));
+
+        let referenced = inputs("type = \"1password\"\ntoken = { secret = \"TOK\" }");
+        assert!(!has(&referenced, "OP_SERVICE_ACCOUNT_TOKEN"));
+        assert!(has(&referenced, "TOK"));
+
+        let foks = inputs("type = \"foks\"\nbot_token = \"t\"");
+        assert!(!has(&foks, "FOKS_BOT_TOKEN"));
+        assert!(!has(&foks, "FNOX_FOKS_BOT_TOKEN"));
+        assert!(has(&foks, "FOKS_HOST"));
     }
 }

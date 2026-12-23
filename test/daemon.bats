@@ -1058,7 +1058,7 @@ Y = { provider = "op", value = "op://vault/item/y", default = "${X}" }'
 @test "daemon caches a value read with a configured token, not the default one" {
 	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
 OTHER = { provider = "op", value = "op://vault/item/field" }'
-	sed 's/^type = "1password"$/&\ntoken = "configured"/' fnox.toml >fnox.new && mv fnox.new fnox.toml
+	awk '{ print } $0 == "type = \"1password\"" { print "token = \"configured\"" }' fnox.toml >fnox.new && mv fnox.new fnox.toml
 
 	run "$FNOX_BIN" export
 	assert_success
