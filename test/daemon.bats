@@ -924,3 +924,38 @@ EOF2
 	run "$FNOX_BIN" daemon status
 	assert_output --partial "fnox daemon running"
 }
+
+@test "daemon logs in to Infisical again when the client credentials change" {
+	mkdir -p bin
+	cat >bin/infisical <<'SH'
+#!/bin/sh
+if [ "$1" = login ]; then
+	echo "token-of-$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID"
+else
+	printf '[{"secretKey":"REF","secretValue":"read-with-%s"}]\n' "$INFISICAL_TOKEN"
+fi
+SH
+	chmod +x bin/infisical
+	export PATH="$PWD/bin:$PATH"
+	cat >fnox.toml <<'EOT'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.infisical]
+type = "infisical"
+
+[secrets]
+API_KEY = { provider = "infisical", value = "REF" }
+EOT
+	unset INFISICAL_TOKEN FNOX_INFISICAL_TOKEN FNOX_INFISICAL_CLIENT_ID FNOX_INFISICAL_CLIENT_SECRET
+	export INFISICAL_CLIENT_SECRET=secret
+
+	INFISICAL_CLIENT_ID=first run "$FNOX_BIN" --non-interactive get API_KEY
+	assert_success
+	assert_output "read-with-token-of-first"
+	INFISICAL_CLIENT_ID=second run "$FNOX_BIN" --non-interactive get API_KEY
+	assert_success
+	assert_output "read-with-token-of-second"
+}
