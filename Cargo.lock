@@ -4072,9 +4072,9 @@ dependencies = [
 
 [[package]]
 name = "keeper-secrets-manager-core"
-version = "17.4.0"
+version = "18.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbdbe0c9597c2d89b8210f86b69c6578719b966266140b270f87a227b4866315"
+checksum = "f5e481fa59873b51672a3793de0f8343680ee43a487ebd2068aa44135c01b5b1"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -4085,6 +4085,7 @@ dependencies = [
  "data-encoding",
  "ecdsa",
  "elliptic-curve",
+ "h2",
  "hex",
  "hmac 0.12.1",
  "log",
@@ -4093,6 +4094,8 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
+ "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.10.9",
