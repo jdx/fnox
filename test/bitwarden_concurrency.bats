@@ -76,6 +76,13 @@ value-of-b
 value-of-d"
 }
 
+@test "bitwarden runs one bw at a time when the default state directory can't be created" {
+	touch "$HOME/.local"
+	XDG_STATE_HOME="$TEST_TEMP_DIR/state" run "$FNOX_BIN" exec -- sh -c 'echo $A $B $C $D $E'
+	assert_success
+	assert_output "value-of-a value-of-b value-of-c value-of-d value-of-e"
+}
+
 @test "bitwarden waits for a bw that outlived --timeout" {
 	STUB_SECONDS=3 run "$FNOX_BIN" get A --timeout 1s
 	assert_failure

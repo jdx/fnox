@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::File;
+use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
 use tokio::sync::OnceCell;
@@ -524,26 +525,31 @@ impl crate::providers::Provider for BitwardenProvider {
 /// Every `bw` command rewrites its `data.json` in place, even `bw get`. A `bw` that starts during
 /// that write can read half a file, which it replaces with an empty one, logging the user out.
 /// There is one lock for all accounts, because where `bw` keeps `data.json` depends on how it was
-/// installed as well as on the environment. For the same reason its path ignores
-/// `FNOX_STATE_DIR`, which can differ between two fnox processes that use the same `bw` login.
+/// installed as well as on the environment. For the same reason it is in the default state
+/// directory: `FNOX_STATE_DIR` can differ between two fnox processes that use the same `bw`
+/// login, so it is used only when the default can't be, as with a read-only home.
 ///
 /// Returns `None` if the lock can't be taken; the lookup then runs without it.
 async fn lock_bw() -> Option<File> {
     let lock = tokio::task::spawn_blocking(|| {
-        std::fs::create_dir_all(&*env::DEFAULT_STATE_DIR)?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(env::DEFAULT_STATE_DIR.join("bitwarden.lock"))?;
-        file.lock()?;
-        Ok(file)
+        lock_bw_in(&env::DEFAULT_STATE_DIR).or_else(|_| lock_bw_in(&env::FNOX_STATE_DIR))
     });
     lock.await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)))
         .inspect_err(|e| tracing::debug!("Running bw without a lock: {e}"))
         .ok()
+}
+
+fn lock_bw_in(dir: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(dir)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("bitwarden.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// Fails unless `bw status` JSON reports an unlocked vault.
