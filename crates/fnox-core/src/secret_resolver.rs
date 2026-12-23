@@ -3439,7 +3439,12 @@ APP = { default = "pg://${HIDDEN}@db" }
     #[test]
     fn a_configured_password_hides_the_variable_only_where_it_wins() {
         let inputs = |toml: &str| fallback_inputs(&toml_edit::de::from_str(toml).unwrap());
-        for provider in ["keepass\"\ndatabase = \"a.kdbx", "enpass\"\nvault = \"v"] {
+        let mut env_first = vec!["keepass\"\ndatabase = \"a.kdbx"];
+        // A provider left out of the build lists no variables
+        if cfg!(feature = "enpass") {
+            env_first.push("enpass\"\nvault = \"v");
+        }
+        for provider in env_first {
             let inputs = inputs(&format!("type = \"{provider}\"\npassword = \"p\""));
             assert!(
                 inputs.iter().any(|name| name.ends_with("_PASSWORD")),
