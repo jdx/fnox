@@ -1770,6 +1770,7 @@ mod tests {
                 cwd: project.clone(),
                 cwd_writable: false,
                 home: project.join("home"),
+                account_home: None,
                 fnox_dirs: Vec::new(),
                 fnox_files: vec![project.join("fnox.toml")],
                 environment: Vec::new(),

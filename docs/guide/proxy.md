@@ -275,6 +275,27 @@ How unlisted paths look differs by sandbox:
 - **`bwrap`** builds a filesystem out of the readable paths alone, so everything else doesn't exist. A path that only reaches a listed one through an unlisted directory, such as `unlisted/../listed`, doesn't resolve either.
 - **`landlock`** and **macOS** leave unlisted paths in place but deny reading or listing them. The command can still find out whether a path exists.
 
+### The macOS Keychain
+
+On macOS, many tools keep their tokens in the Keychain rather than in a file, including `gh` and `glab`. The sandbox blocks it: the command can't read or save items, and can't read the files in `~/Library/Keychains`. fnox resolves secrets outside the sandbox, so the [`keychain` provider](/providers/keychain) still works.
+
+A `sandbox_allow_read` entry that covers `~/Library/Keychains`, such as `~/Library`, makes those files readable again, including item names and accounts. It does not let the command read the items' secrets.
+
+This also affects commands you want to use the Keychain:
+
+- A tool that signs in with a Keychain item, such as a coding agent with a subscription login or `git` with `credential.helper = osxkeychain`, appears signed out. Where possible, give it a placeholder through a [proxy rule](#write-rules) instead.
+- A command that tries to save to the Keychain can stop and wait on a macOS keychain prompt.
+- Code signing with `codesign` can't use identities in your keychains.
+- A program that lists the system's trusted root certificates itself gets an error. Verifying HTTPS certificates still works, as do the CA variables fnox sets.
+
+To let the command use the Keychain, including every item your user can read without a prompt:
+
+```toml
+[proxy]
+sandbox = true
+sandbox_allow_keychain = true
+```
+
 ### Local ports
 
 Local development often needs connections the sandbox refuses: an agent or test runner that starts its own server, or a plain-HTTP service on this machine such as Ollama. Both settings are off by default:
@@ -302,12 +323,12 @@ On macOS, `sandbox-exec` can't tell the command's own servers from anyone else's
 
 ### Requirements
 
-| Platform                              | Needs                                                                   | How it works                                                                                                                                                     |
-| ------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux                                 | [`bwrap`](https://github.com/containers/bubblewrap) and user namespaces | The command runs in new network, PID, and IPC namespaces. A small forwarder, `fnox sandbox-bridge`, exposes the proxy on `127.0.0.1` inside the sandbox.         |
-| Linux, `sandbox_backend = "landlock"` | Linux 6.12 or later on x86_64 or aarch64                                | Landlock limits files, and a seccomp filter hands every connection to fnox. See [without user namespaces](#without-user-namespaces).                             |
-| macOS                                 | `/usr/bin/sandbox-exec`                                                 | A generated seatbelt profile allows network access only to the proxy's loopback port and any [local ports](#local-ports), and blocks launching apps with `open`. |
-| Windows                               | not supported                                                           | `--sandbox` is an error.                                                                                                                                         |
+| Platform                              | Needs                                                                   | How it works                                                                                                                                                                          |
+| ------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux                                 | [`bwrap`](https://github.com/containers/bubblewrap) and user namespaces | The command runs in new network, PID, and IPC namespaces. A small forwarder, `fnox sandbox-bridge`, exposes the proxy on `127.0.0.1` inside the sandbox.                              |
+| Linux, `sandbox_backend = "landlock"` | Linux 6.12 or later on x86_64 or aarch64                                | Landlock limits files, and a seccomp filter hands every connection to fnox. See [without user namespaces](#without-user-namespaces).                                                  |
+| macOS                                 | `/usr/bin/sandbox-exec`                                                 | A generated seatbelt profile allows network access only to the proxy's loopback port and any [local ports](#local-ports), blocks launching apps with `open`, and blocks the Keychain. |
+| Windows                               | not supported                                                           | `--sandbox` is an error.                                                                                                                                                              |
 
 fnox never falls back to running unsandboxed: if the tool is missing or the machine forbids user namespaces, `fnox proxy run` exits before it resolves any secret. Some distributions restrict unprivileged user namespaces (Ubuntu 24.04 does by default through AppArmor); allow `bwrap` there, relax the restriction, or use the `landlock` backend.
 
@@ -344,7 +365,7 @@ Like `bwrap`, it fails before any secret is resolved if the kernel can't run it.
 ### Limits
 
 - The sandbox starts a new session on Linux so the command can't inject keystrokes into your terminal. Interactive programs still read and write the terminal, but Ctrl-C reaches fnox rather than the command, and fnox stops it.
-- On macOS the sandbox cannot hide other processes or Mach services. `sandbox-exec` is deprecated by Apple but still works, and the Keychain stays reachable through its system service. The profile does block `open`, because an app it launched would run outside the sandbox. fnox keeps `deny_inspection` on its own memory.
+- On macOS the sandbox cannot hide other processes, and blocks only some Mach services: those of the [Keychain](#the-macos-keychain). `sandbox-exec` is deprecated by Apple but still works. The profile also blocks `open`, because an app it launched would run outside the sandbox. fnox keeps `deny_inspection` on its own memory.
 - The command can still do whatever your rules allow: the sandbox limits where credentials can go, not what an allowed request says.
 - A kernel or sandbox vulnerability is out of scope, as is a command that tricks you into running something outside the sandbox later, such as editing a project file you then execute.
 

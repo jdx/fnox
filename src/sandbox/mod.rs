@@ -12,6 +12,8 @@
 //!   credential directories are hidden.
 //! - **Sockets**: on Linux the whole `/run` tree is hidden, which takes the
 //!   fnox daemon, D-Bus, gpg-agent and the Docker socket with it.
+//! - **Keychain**: on macOS the services that serve keychain items are
+//!   blocked, unless `sandbox_allow_keychain` is set.
 //!
 //! Linux uses `bwrap` (bubblewrap) by default. The proxy listens on a Unix
 //! socket that is bind-mounted into the sandbox, and `fnox sandbox-bridge` runs
@@ -71,6 +73,15 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".vault-token",
     ".terraform.d/credentials.tfrc.json",
 ];
+
+/// The user's keychain files, under the home directory. Item names and
+/// accounts in them are not encrypted.
+const MACOS_KEYCHAIN_PATH: &str = "Library/Keychains";
+
+/// The Mach services that serve keychain items: `SecurityServer` for the
+/// file keychains, and `securityd.xpc` for the data protection keychain.
+/// TLS certificate verification goes through `trustd` and keeps working.
+const KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com.apple.securityd.xpc"];
 
 /// Directories that programs need to run, which stay readable when
 /// `sandbox_readable` limits what the command may read. Temporary files,
@@ -133,6 +144,8 @@ pub struct SandboxPolicy {
     pub loopback: bool,
     /// Ports on this machine's `127.0.0.1` that the command may connect to.
     pub loopback_ports: Vec<u16>,
+    /// Whether the command may use the macOS Keychain.
+    pub keychain: bool,
 }
 
 impl SandboxPolicy {
@@ -169,6 +182,8 @@ pub struct PolicyInputs<'a> {
     /// backend cannot keep parts of it read-only, so it keeps all of it so.
     pub cwd_writable: bool,
     pub home: PathBuf,
+    /// The home in the user database, where macOS keeps keychains.
+    pub account_home: Option<PathBuf>,
     /// fnox's own configuration, state and data directories.
     pub fnox_dirs: Vec<PathBuf>,
     /// Configuration files and key files that live outside those directories.
@@ -186,6 +201,7 @@ impl SandboxPolicy {
             cwd,
             cwd_writable,
             home,
+            account_home,
             fnox_dirs,
             fnox_files,
             environment,
@@ -208,6 +224,21 @@ impl SandboxPolicy {
         candidates.extend(fnox_files);
         candidates.extend(environment);
         candidates.extend(CREDENTIAL_PATHS.iter().map(|path| home.join(path)));
+        // The system keeps keychains in the account's home, wherever `HOME`
+        // points.
+        // The same form as the candidates below, which these are compared with.
+        let real = |path: &Path| canonicalize_lossy(&follow_links(&cwd.join(path)));
+        let keychains: Vec<PathBuf> = if cfg!(target_os = "macos") && !config.sandbox_allow_keychain
+        {
+            account_home
+                .into_iter()
+                .chain([home.clone()])
+                .map(|home| real(&home.join(MACOS_KEYCHAIN_PATH)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        candidates.extend(keychains.iter().cloned());
         candidates.extend(config.sandbox_deny_read.iter().map(resolve));
 
         let allowed: Vec<PathBuf> = config.sandbox_allow_read.iter().map(resolve).collect();
@@ -216,7 +247,13 @@ impl SandboxPolicy {
         for path in candidates {
             let path = canonicalize_lossy(&path);
             let metadata = std::fs::metadata(&path).ok();
-            if allowed.iter().any(|allow| path.starts_with(allow)) {
+            // The Keychain paths have links to missing targets followed, so
+            // the entries that could name them must too.
+            let keychain = keychains.contains(&path);
+            if allowed
+                .iter()
+                .any(|allow| path.starts_with(allow) || (keychain && path.starts_with(real(allow))))
+            {
                 // Readable, but a mask also stopped writes, and the command
                 // must not be able to rewrite its own configuration.
                 // A path that does not exist yet is kept from being created.
@@ -226,6 +263,9 @@ impl SandboxPolicy {
                 continue;
             }
             match metadata {
+                // Hidden even when missing: something outside the sandbox
+                // could create it while the command runs.
+                None if keychain => hide.push(HiddenPath { path, is_dir: true }),
                 Some(metadata) => hide.push(HiddenPath {
                     path,
                     is_dir: metadata.is_dir(),
@@ -324,6 +364,7 @@ impl SandboxPolicy {
             links,
             loopback: config.sandbox_allow_loopback,
             loopback_ports,
+            keychain: config.sandbox_allow_keychain,
         }
     }
 
@@ -381,10 +422,16 @@ impl SandboxPolicy {
             system_paths.push(std::env::temp_dir());
         }
 
+        let account_home = require_account_home(
+            account_home(),
+            cfg!(target_os = "macos") && !proxy.sandbox_allow_keychain,
+        )?;
+
         let policy = Self::build(PolicyInputs {
             cwd: cwd.clone(),
             cwd_writable: !(cfg!(target_os = "linux") && backend == SandboxBackend::Landlock),
             home: env::HOME_DIR.clone(),
+            account_home,
             fnox_dirs: vec![
                 env::FNOX_CONFIG_DIR.clone(),
                 env::FNOX_STATE_DIR.clone(),
@@ -533,6 +580,38 @@ fn symlinks_along(path: &Path) -> Vec<(PathBuf, PathBuf)> {
     links
 }
 
+/// The home directory in the user database, which `HOME` can differ from.
+#[cfg(unix)]
+fn account_home() -> std::io::Result<Option<PathBuf>> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current())?;
+    Ok(user.map(|user| user.dir))
+}
+
+#[cfg(not(unix))]
+fn account_home() -> std::io::Result<Option<PathBuf>> {
+    Ok(None)
+}
+
+/// Fails when `required` and the lookup found nothing: the account's keychain
+/// files would stay readable.
+fn require_account_home(
+    lookup: std::io::Result<Option<PathBuf>>,
+    required: bool,
+) -> Result<Option<PathBuf>> {
+    let reason = match lookup {
+        Ok(Some(home)) => return Ok(Some(home)),
+        Ok(None) => "you are not in the user database".to_string(),
+        Err(error) => error.to_string(),
+    };
+    if required {
+        return Err(FnoxError::Config(format!(
+            "cannot look up your home directory, so the sandbox cannot hide your keychains: \
+             {reason}"
+        )));
+    }
+    Ok(None)
+}
+
 fn canonicalize_lossy(path: &Path) -> PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
@@ -541,6 +620,41 @@ fn canonicalize_lossy(path: &Path) -> PathBuf {
         (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
         _ => path.to_path_buf(),
     }
+}
+
+/// Like [`canonicalize_lossy`], but also follows links whose target does not
+/// exist yet. Seatbelt matches rules against the target's path.
+fn follow_links(path: &Path) -> PathBuf {
+    use std::path::Component;
+    // The components still to walk, with the next one last.
+    let split = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let mut pending = split(path);
+    let mut followed = PathBuf::new();
+    // Bounded, as links can form a loop.
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        match part.components().next() {
+            Some(Component::CurDir) => {}
+            // Every link before this has been followed already.
+            Some(Component::ParentDir) => {
+                followed.pop();
+            }
+            _ => {
+                followed.push(&part);
+                if links < 40
+                    && let Ok(target) = std::fs::read_link(&followed)
+                {
+                    links += 1;
+                    followed.pop();
+                    pending.extend(split(&target));
+                }
+            }
+        }
+    }
+    followed
 }
 
 /// What to mount over so that `path` cannot be created: the first ancestor
@@ -835,9 +949,10 @@ fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
 /// The seatbelt profile for `sandbox-exec`: everything is allowed except
 /// network access (other than to `proxy_port` and what `policy` allows on this machine), writes
 /// outside `policy.writable` and temporary directories, reads of hidden
-/// paths (and, with `policy.readable`, of anything outside it), and launching
+/// paths (and, with `policy.readable`, of anything outside it), launching
 /// apps through Launch Services (`open`), which would start them outside the
-/// sandbox.
+/// sandbox, and, unless `policy.keychain`, the services that hand out
+/// keychain items.
 pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     let quote = |path: &Path| {
         let text = path.to_string_lossy();
@@ -845,6 +960,11 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     };
     let mut profile =
         String::from("(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n");
+    if !policy.keychain {
+        for service in KEYCHAIN_SERVICES {
+            profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
+        }
+    }
     profile.push_str(&format!(
         "(allow network-outbound (remote ip \"localhost:{proxy_port}\"))\n"
     ));
@@ -1185,6 +1305,7 @@ mod tests {
             cwd: std::fs::canonicalize(&cwd).unwrap(),
             cwd_writable: true,
             home: std::fs::canonicalize(&home).unwrap(),
+            account_home: None,
             fnox_dirs: vec![home.join(".config/fnox"), home.join("missing")],
             fnox_files: vec![cwd.join("fnox.toml"), home.join(".config/fnox/age.txt")],
             environment: Vec::new(),
@@ -1196,10 +1317,13 @@ mod tests {
         })
     }
 
+    /// The names of the hidden paths, without the macOS Keychain directory,
+    /// which is hidden there even when missing and has its own test.
     fn hidden(policy: &SandboxPolicy) -> Vec<String> {
         policy
             .hide
             .iter()
+            .filter(|hidden| !hidden.path.ends_with(MACOS_KEYCHAIN_PATH))
             .map(|hidden| {
                 hidden
                     .path
@@ -1421,16 +1545,22 @@ mod tests {
         std::fs::create_dir_all(root.join("project")).unwrap();
         std::fs::create_dir_all(root.join("home")).unwrap();
         let cwd = std::fs::canonicalize(root.join("project")).unwrap();
-        SandboxPolicy::build(PolicyInputs {
+        let mut policy = SandboxPolicy::build(PolicyInputs {
             cwd: cwd.clone(),
             cwd_writable: true,
             home: std::fs::canonicalize(root.join("home")).unwrap(),
+            account_home: None,
             fnox_dirs: Vec::new(),
             fnox_files: fnox_files.iter().map(|file| cwd.join(file)).collect(),
             environment: Vec::new(),
             system_paths: Vec::new(),
             config,
-        })
+        });
+        // Not part of what these tests check, and bubblewrap never sees it.
+        policy
+            .hide
+            .retain(|hidden| !hidden.path.ends_with(MACOS_KEYCHAIN_PATH));
+        policy
     }
 
     #[test]
@@ -1457,6 +1587,45 @@ mod tests {
         assert!(pending.contains(&policy.cwd.join(".config")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn links_to_missing_targets_are_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        // An ancestor that is a relative link to a link to nothing.
+        symlink("../moved", root.join("home/Library")).unwrap();
+        symlink(root.join("volume"), root.join("moved")).unwrap();
+        assert_eq!(
+            follow_links(&root.join("home/Library/Keychains")),
+            root.join("volume/Keychains")
+        );
+        // `..` after a link to nothing is relative to where that link leads.
+        symlink(root.join("volume/missing/deep"), root.join("bridge")).unwrap();
+        symlink("bridge/../vault", root.join("Keychains")).unwrap();
+        assert_eq!(
+            follow_links(&root.join("Keychains")),
+            root.join("volume/missing/vault")
+        );
+        symlink("loop", root.join("loop")).unwrap();
+        follow_links(&root.join("loop/Keychains"));
+    }
+
+    #[test]
+    fn a_failed_or_empty_account_lookup_is_an_error_when_required() {
+        let failed = || Err(std::io::Error::other("lookup failed"));
+        assert!(require_account_home(failed(), true).is_err());
+        assert!(require_account_home(Ok(None), true).is_err());
+        assert_eq!(require_account_home(failed(), false).unwrap(), None);
+        assert_eq!(require_account_home(Ok(None), false).unwrap(), None);
+        let home = PathBuf::from("/Users/me");
+        assert_eq!(
+            require_account_home(Ok(Some(home.clone())), true).unwrap(),
+            Some(home)
+        );
+    }
+
     #[test]
     fn missing_paths_outside_writable_locations_are_skipped() {
         let root = tempfile::tempdir().unwrap();
@@ -1465,13 +1634,14 @@ mod tests {
             cwd: cwd.clone(),
             cwd_writable: true,
             home: PathBuf::from("/nonexistent-fnox-test/home"),
+            account_home: None,
             fnox_dirs: Vec::new(),
             fnox_files: vec![PathBuf::from("/nonexistent-fnox-test/fnox.toml")],
             environment: Vec::new(),
             system_paths: Vec::new(),
             config: &ProxyConfig::default(),
         });
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
     }
 
     #[test]
@@ -1501,7 +1671,7 @@ mod tests {
             ..ProxyConfig::default()
         };
         let policy = project(root.path(), &["fnox.toml"], &config);
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
         assert_eq!(policy.read_only, [policy.cwd.join("fnox.toml")]);
     }
 
@@ -1517,7 +1687,7 @@ mod tests {
             ..ProxyConfig::default()
         };
         let policy = project(root.path(), &["real.toml"], &config);
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
     }
 
     #[test]
@@ -1574,7 +1744,7 @@ identities_file = "keys/passage"
             ..ProxyConfig::default()
         };
         let policy = project(root.path(), &["fnox.local.toml"], &config);
-        assert!(policy.hide.is_empty());
+        assert!(hidden(&policy).is_empty());
         assert_eq!(policy.read_only, [policy.cwd.join("fnox.local.toml")]);
         let local = policy
             .cwd
@@ -1696,6 +1866,7 @@ key_file = { secret = "AGE_KEY_PATH" }
                 (PathBuf::from("/bin"), PathBuf::from("usr/bin")),
                 (PathBuf::from("/dev/fd"), PathBuf::from("self/fd")),
             ],
+            keychain: false,
         };
         let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/", "/"]).is_none());
@@ -1733,6 +1904,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
+            keychain: false,
         };
         assert!(!policy.exposes(Path::new("/dev/zero")));
         assert!(!policy.exposes(Path::new("/proc/cpuinfo")));
@@ -1762,6 +1934,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             // The policy drops readable paths inside hidden ones.
             readable: Some(vec![PathBuf::from("/usr")]),
             links: Vec::new(),
+            keychain: false,
         };
         let args = argv(&policy);
         let work = work.to_string_lossy().to_string();
@@ -1803,6 +1976,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: Vec::new(),
             readable: None,
             links: Vec::new(),
+            keychain: false,
         };
         let args = argv(&policy);
         assert!(position(&args, &["--tmpfs", "/run/user/1000"]).is_none());
@@ -1863,10 +2037,13 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: vec![PathBuf::from("/work/.git/hooks")],
             readable: None,
             links: Vec::new(),
+            keychain: false,
         };
         let profile = seatbelt_profile(&policy, 4242);
         assert!(profile.contains("(deny network*)"));
         assert!(profile.contains("(deny lsopen)"));
+        assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))"));
+        assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.securityd.xpc\"))"));
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4242\"))"));
         assert!(profile.contains("(subpath \"/work\")"));
         assert!(profile.contains("(subpath \"/odd\\\"dir\")"));
@@ -1878,6 +2055,85 @@ key_file = { secret = "AGE_KEY_PATH" }
             profile.find("(allow file-write*").unwrap() < profile.find("(deny file-read*").unwrap()
         );
         assert!(!profile.contains("(allow file-read-metadata)"));
+    }
+
+    #[test]
+    fn seatbelt_profile_leaves_the_keychain_open_when_allowed() {
+        let policy = SandboxPolicy {
+            cwd: PathBuf::from("/work"),
+            hide: Vec::new(),
+            writable: Vec::new(),
+            read_only: Vec::new(),
+            readable: None,
+            links: Vec::new(),
+            keychain: true,
+            loopback: false,
+            loopback_ports: Vec::new(),
+        };
+        assert!(!seatbelt_profile(&policy, 4242).contains("mach-lookup"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_files_are_hidden_unless_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let keychains = root.join("home").join(MACOS_KEYCHAIN_PATH);
+        let hidden =
+            |policy: SandboxPolicy| policy.hide.iter().any(|h| h.path == keychains && h.is_dir);
+
+        // Also before it exists, as something else could create it.
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        assert!(hidden(policy_in(&root, &ProxyConfig::default())));
+        std::fs::create_dir_all(&keychains).unwrap();
+        assert!(hidden(policy_in(&root, &ProxyConfig::default())));
+        // The account's home, when `HOME` is another one, is hidden too.
+        let policy = SandboxPolicy::build(PolicyInputs {
+            cwd: root.join("home"),
+            cwd_writable: true,
+            home: root.join("home"),
+            account_home: Some(root.join("account")),
+            fnox_dirs: Vec::new(),
+            fnox_files: Vec::new(),
+            environment: Vec::new(),
+            system_paths: Vec::new(),
+            config: &ProxyConfig::default(),
+        });
+        let account = root.join("account").join(MACOS_KEYCHAIN_PATH);
+        assert!(policy.hide.iter().any(|h| h.path == account && h.is_dir));
+        // A relative `HOME` without a Keychain directory is still hidden.
+        let policy = SandboxPolicy::build(PolicyInputs {
+            cwd: root.clone(),
+            cwd_writable: false,
+            home: PathBuf::from("relative"),
+            account_home: None,
+            fnox_dirs: Vec::new(),
+            fnox_files: Vec::new(),
+            environment: Vec::new(),
+            system_paths: Vec::new(),
+            config: &ProxyConfig::default(),
+        });
+        let relative = root.join("relative").join(MACOS_KEYCHAIN_PATH);
+        assert!(policy.hide.iter().any(|h| h.path == relative && h.is_dir));
+        let config = ProxyConfig {
+            sandbox_allow_keychain: true,
+            ..ProxyConfig::default()
+        };
+        assert!(!hidden(policy_in(&root, &config)));
+
+        // A read exception naming a link to nothing covers its target.
+        std::fs::remove_dir(&keychains).unwrap();
+        std::os::unix::fs::symlink(root.join("volume"), &keychains).unwrap();
+        let hides_target = |config: &ProxyConfig| {
+            let policy = policy_in(&root, config);
+            policy.hide.iter().any(|h| h.path == root.join("volume"))
+        };
+        assert!(hides_target(&ProxyConfig::default()));
+        let config = ProxyConfig {
+            sandbox_allow_read: vec!["~/Library/Keychains".to_string()],
+            ..ProxyConfig::default()
+        };
+        assert!(!hides_target(&config));
     }
 
     #[test]
@@ -1894,6 +2150,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             read_only: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
+            keychain: false,
         };
         let profile = seatbelt_profile(&policy, 4242);
         let deny_all = profile.find("(deny file-read*)\n").unwrap();
