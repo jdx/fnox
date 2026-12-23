@@ -44,6 +44,10 @@ pub struct GitlabCi {
     /// Hide the value in job logs
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked: Option<bool>,
+    /// Create the variable as masked and hidden, so its value cannot be read
+    /// back in GitLab. Has no effect on a variable that already exists
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
     /// Expose the variable only to protected branches and tags
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected: Option<bool>,
@@ -68,9 +72,21 @@ impl GitlabCi {
         opt(&mut args, "--repo", self.repo.as_deref());
         opt(&mut args, "--group", self.group.as_deref());
         opt(&mut args, "--scope", self.environment.as_deref());
+        // GitLab only hides a variable when creating it, and `update` has no
+        // such flag
+        if command == "set" && self.hidden == Some(true) {
+            args.push("--hidden".to_string());
+        }
+        // Before 1.124.0, `glab variable update` sends `masked=false` when
+        // the flag is absent, which GitLab rejects for a hidden variable
+        let masked = if self.hidden == Some(true) {
+            Some(true)
+        } else {
+            self.masked
+        };
         // Pass booleans explicitly so an update also turns them off
         for (flag, value) in [
-            ("--masked", self.masked),
+            ("--masked", masked),
             ("--protected", self.protected),
             ("--raw", self.raw),
         ] {
@@ -108,6 +124,9 @@ impl PushTarget for GitlabCi {
         }
         if self.group.is_some() && self.environment.is_some() {
             return Err("glab cannot scope a group variable to an environment".into());
+        }
+        if self.hidden == Some(true) && self.masked == Some(false) {
+            return Err("a hidden variable is always masked; remove masked = false".into());
         }
         Ok(())
     }
@@ -160,6 +179,30 @@ mod tests {
             t.describe(),
             "GitLab CI/CD variable in acme/api, environment production"
         );
+    }
+
+    #[test]
+    fn hidden_is_passed_only_to_set() {
+        let t = parse("hidden = true");
+        assert_eq!(
+            t.args("set", "KEY"),
+            ["variable", "set", "KEY", "--hidden", "--masked=true"]
+        );
+        assert_eq!(
+            t.args("update", "KEY"),
+            ["variable", "update", "KEY", "--masked=true"]
+        );
+        assert_eq!(
+            parse("hidden = false").args("set", "KEY"),
+            ["variable", "set", "KEY"]
+        );
+    }
+
+    #[test]
+    fn rejects_hidden_without_masking() {
+        assert!(parse("hidden = true\nmasked = false").validate().is_err());
+        assert!(parse("hidden = true\nmasked = true").validate().is_ok());
+        assert!(parse("hidden = true").validate().is_ok());
     }
 
     #[test]
