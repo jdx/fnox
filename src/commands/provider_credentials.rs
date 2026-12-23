@@ -159,6 +159,7 @@ fn load_failure(key: &str, error: &crate::error::FnoxError) -> ResolutionProblem
         key: key.to_string(),
         detail: error.to_string(),
         message: format!("Error resolving secret '{key}': {error}"),
+        fatal: false,
     }
 }
 

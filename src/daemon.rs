@@ -2416,18 +2416,10 @@ async fn resolve_with_cache_tracking(
             }
             Err(error) => return Err(error),
         };
-        // A lenient batch carries on past a required secret that failed, where
-        // any other would be rejected. Nothing from it is cached, as nothing
-        // would be then: a value may have been read without that secret
-        let rejected_unless_lenient = problems.iter().any(|problem| {
-            resolved.get(&problem.key).is_none_or(Option::is_none)
-                && secrets.get(&problem.key).is_some_and(|secret| {
-                    matches!(
-                        crate::secret_resolver::resolve_if_missing_behavior(secret, config),
-                        crate::config::IfMissing::Error
-                    )
-                })
-        });
+        // A lenient batch carries on past a failure that would reject any
+        // other. Nothing from it is cached, as nothing would be then: a value
+        // may have been read without what failed
+        let rejected_unless_lenient = problems.iter().any(|problem| problem.fatal);
         warnings = problems
             .into_iter()
             .map(|problem| ResolveWarning {
@@ -2476,6 +2468,8 @@ fn relay_warnings(warnings: Vec<ResolveWarning>) {
             key: warning.key,
             detail: warning.detail,
             message: warning.message,
+            // The daemon answered, so this did not fail the resolution
+            fatal: false,
         });
     }
 }

@@ -655,3 +655,38 @@ TOML
 	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
 	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
 }
+
+@test "the daemon caches nothing from a batch in which a provider's settings failed" {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	write_config 'BWS_ACCESS_TOKEN = { default = "good-token" }
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "bws", value = "API_KEY", env = false }
+INFISICAL_TOKEN = { provider = "broken", value = "secret/token", if_missing = "ignore", env = false }
+OTHER = { provider = "op", value = "op://vault/item/field" }
+THIRD = { provider = "infisical", value = "NAME" }'
+	cat >>fnox.toml <<'TOML'
+
+[providers.op]
+type = "1password"
+
+[providers.infisical]
+type = "infisical"
+
+[providers.broken]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = { secret = "NO_SUCH_SECRET" }
+
+[daemon]
+enabled = true
+TOML
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
+
+	"$FNOX_BIN" --non-interactive export >/dev/null 2>&1 || true
+	run "$FNOX_BIN" daemon status --verbose
+	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+	assert_success
+	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+}

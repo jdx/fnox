@@ -424,6 +424,8 @@ pub struct ResolutionProblem {
     pub detail: String,
     /// The line fnox prints for it.
     pub message: String,
+    /// Only a lenient resolution got past this: any other fails on it.
+    pub fatal: bool,
 }
 
 struct ProblemSink {
@@ -514,7 +516,7 @@ pub fn collecting_leniently() -> bool {
 
 /// Collects a problem when [`collect_problems`] is active. Returns false, and
 /// collects nothing, otherwise; the caller then prints it.
-fn collect_problem(key: &str, detail: String, message: String) -> bool {
+fn collect_problem(key: &str, detail: String, message: String, fatal: bool) -> bool {
     PROBLEMS
         .try_with(|sink| {
             sink.problems
@@ -524,6 +526,7 @@ fn collect_problem(key: &str, detail: String, message: String) -> bool {
                     key: key.to_string(),
                     detail,
                     message,
+                    fatal,
                 });
         })
         .is_ok()
@@ -536,8 +539,9 @@ pub fn relay_problem(problem: ResolutionProblem) {
         key,
         detail,
         message,
+        fatal,
     } = problem;
-    if !collect_problem(&key, detail, message.clone()) {
+    if !collect_problem(&key, detail, message.clone(), fatal) {
         tracing::warn!("{}", message);
     }
 }
@@ -588,7 +592,7 @@ pub fn handle_provider_error(
             if collecting_leniently() {
                 let detail = warning_detail(&error);
                 let message = format!("Error resolving secret '{}': {}", key, detail);
-                collect_problem(key, detail, message);
+                collect_problem(key, detail, message, true);
                 return None;
             }
             if use_tracing {
@@ -601,7 +605,7 @@ pub fn handle_provider_error(
         IfMissing::Warn => {
             let error = warning_detail(&error);
             let message = format!("Error resolving secret '{}': {}", key, error);
-            if collect_problem(key, error.clone(), message) {
+            if collect_problem(key, error.clone(), message, false) {
                 return None;
             }
             if use_tracing {
@@ -636,7 +640,7 @@ fn log_provider_default_fallback(key: &str, error: &FnoxError, if_missing: IfMis
             "Falling back to default value for secret '{}' after provider resolution failed: {}",
             key, error
         );
-        if !collect_problem(key, error.to_string(), message.clone()) {
+        if !collect_problem(key, error.to_string(), message.clone(), false) {
             tracing::warn!("{}", message);
         }
     }
@@ -1099,12 +1103,12 @@ fn handle_missing_secret(
     let detail = message.clone();
     match if_missing {
         IfMissing::Error if collecting_leniently() => {
-            collect_problem(key, detail, message);
+            collect_problem(key, detail, message, true);
             Ok(None)
         }
         IfMissing::Error => Err(FnoxError::Config(message)),
         IfMissing::Warn => {
-            if !collect_problem(key, detail, message.clone()) {
+            if !collect_problem(key, detail, message.clone(), false) {
                 eprintln!("Warning: {}", message);
             }
             Ok(None)
