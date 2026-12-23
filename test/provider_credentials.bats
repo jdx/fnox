@@ -628,7 +628,7 @@ MID = { default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
 	assert_output --partial "BWS_ACCESS_TOKEN"
 }
 
-@test "the daemon does not cache a fallback that stood in for a failed read of a token" {
+@test "the daemon caches nothing from a batch in which a required token failed" {
 	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
 	mkdir -p "$XDG_RUNTIME_DIR"
 	write_config 'BWS_ACCESS_TOKEN = { provider = "age", value = "nope", env = false }

@@ -2416,6 +2416,18 @@ async fn resolve_with_cache_tracking(
             }
             Err(error) => return Err(error),
         };
+        // A lenient batch carries on past a required secret that failed, where
+        // any other would be rejected. Nothing from it is cached, as nothing
+        // would be then: a value may have been read without that secret
+        let rejected_unless_lenient = problems.iter().any(|problem| {
+            resolved.get(&problem.key).is_none_or(Option::is_none)
+                && secrets.get(&problem.key).is_some_and(|secret| {
+                    matches!(
+                        crate::secret_resolver::resolve_if_missing_behavior(secret, config),
+                        crate::config::IfMissing::Error
+                    )
+                })
+        });
         warnings = problems
             .into_iter()
             .map(|problem| ResolveWarning {
@@ -2429,8 +2441,7 @@ async fn resolve_with_cache_tracking(
             // A fallback used because a read timed out is not cached
             if let Some(cache_key) = miss_keys.remove(&key)
                 && !incomplete.contains(&key)
-                // Nor is one that stood in for a read that failed
-                && !warnings.iter().any(|warning| warning.key == key)
+                && !rejected_unless_lenient
                 && !fnox_core::read_timeout::fired()
                 && let Some(value) = &value
                 && let Some(secret) = secrets.get(&key)
