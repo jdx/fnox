@@ -585,6 +585,7 @@ pub async fn resolve_batch_with_context(
                 &values,
                 &cached_keys,
             );
+            let incomplete = with_an_unset_default_input(profile, &secrets, &values);
             // A caller that signs in later resolves again, and must not then be
             // served the fallbacks this resolution used
             // Nor fallbacks used because a read timed out
@@ -600,7 +601,9 @@ pub async fn resolve_batch_with_context(
                     // `max_cache_ttl` window; only fresh values are written back.
                     values
                         .iter()
-                        .filter(|(key, _)| !cached_keys.contains(*key))
+                        .filter(|(key, _)| {
+                            !cached_keys.contains(*key) && !incomplete.contains(*key)
+                        })
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect(),
                 )
@@ -2414,10 +2417,12 @@ async fn resolve_with_cache_tracking(
                 message: problem.message,
             })
             .collect();
+        let incomplete = with_an_unset_default_input(profile, &secrets, &resolved);
         let mut state = state.lock().await;
         for (key, value) in resolved {
             // A fallback used because a read timed out is not cached
             if let Some(cache_key) = miss_keys.remove(&key)
+                && !incomplete.contains(&key)
                 && !fnox_core::read_timeout::fired()
                 && let Some(value) = &value
                 && let Some(secret) = secrets.get(&key)
@@ -2454,6 +2459,25 @@ fn relay_warnings(warnings: Vec<ResolveWarning>) {
             message: warning.message,
         });
     }
+}
+
+/// The secrets whose `default` names one that was read here and has no value.
+/// They are not cached: a later hit would not read that one again, so its
+/// failure would go unreported while an environment variable stood in for it.
+fn with_an_unset_default_input(
+    profile: &[String],
+    secrets: &IndexMap<String, SecretConfig>,
+    values: &IndexMap<String, Option<String>>,
+) -> HashSet<String> {
+    secrets
+        .iter()
+        .filter(|(key, secret)| {
+            crate::secret_resolver::interpolated_references(profile, key, secret)
+                .iter()
+                .any(|input| matches!(values.get(input), Some(None)))
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 fn cache_policy_default_provider<'a>(

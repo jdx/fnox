@@ -533,3 +533,21 @@ TOML
 	assert_output --partial "api-value"
 	assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
 }
+
+@test "the daemon cache does not hide a failed input of a token's fallback" {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	write_input_config '{ provider = "age", value = "nope", default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false, if_missing = "warn" }'
+	printf '\n[daemon]\nenabled = true\n' >>fnox.toml
+
+	# resolved by the daemon, then by the caller, which hands its values back
+	local mode
+	for mode in --non-interactive --no-color; do
+		"$FNOX_BIN" "$mode" export >/dev/null 2>&1
+		run "$FNOX_BIN" "$mode" export
+		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		assert_success
+		assert_output --partial "api-value"
+		assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
+	done
+}
