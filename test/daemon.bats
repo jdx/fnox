@@ -959,3 +959,32 @@ EOT
 	assert_success
 	assert_output "read-with-token-of-second"
 }
+
+@test "daemon does not serve a gopass entry read from another store" {
+	mkdir -p bin
+	cat >bin/gopass <<'SH'
+#!/bin/sh
+echo "from-$GOPASS_HOMEDIR"
+SH
+	chmod +x bin/gopass
+	export PATH="$PWD/bin:$PATH"
+	cat >fnox.toml <<'EOT'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.gopass]
+type = "gopass"
+
+[secrets]
+API_KEY = { provider = "gopass", value = "entry" }
+EOT
+
+	GOPASS_HOMEDIR=first run "$FNOX_BIN" --non-interactive get API_KEY
+	assert_success
+	assert_output "from-first"
+	GOPASS_HOMEDIR=second run "$FNOX_BIN" --non-interactive get API_KEY
+	assert_success
+	assert_output "from-second"
+}

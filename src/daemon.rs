@@ -2967,6 +2967,21 @@ fn provider_env_key(key: &str) -> bool {
             | "PROTON_PASS_KEY_PROVIDER"
             | "PROTON_PASS_ENCRYPTION_KEY"
             | "PROTON_PASS_LINUX_KEYRING"
+            | "DOPPLER_TOKEN"
+            | "FOKS_BOT_TOKEN"
+            | "FOKS_HOME"
+            | "FOKS_HOST"
+            | "GNUPGHOME"
+            | "GOPASS_CONFIG_NOWRAP"
+            | "GOPASS_HOMEDIR"
+            | "KSM_CONFIG"
+            | "KSM_TOKEN"
+            | "KUBECONFIG"
+            | "PASSAGE_DIR"
+            | "PASSAGE_IDENTITIES_FILE"
+            | "PASSWORD_STORE_DIR"
+            | "PASSWORD_STORE_GPG_OPTS"
+            | "VAULT_NAMESPACE"
     )
 }
 
