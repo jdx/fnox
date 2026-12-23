@@ -8,26 +8,26 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
     '.github/workflows/cargo-deny.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/ci-impl.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
-        - 'jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6'
-        - 'jdx/workflows@292d647ab33822f4f2f10b6704310f979ef80fb4'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
+        - 'jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718'
+        - 'jdx/workflows@6134812fbb052ed02b9c46731bf032985d99c0ef'
         - 'namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9'
     '.github/workflows/ci.yml': []
     '.github/workflows/comment-release-fixes.yml': []
     '.github/workflows/deny-advisories.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/docs.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d'
         - 'actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346'
         - 'actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/link-discussions.yml': []
     '.github/workflows/mise-lock.yml': []
     '.github/workflows/notify-docs-failure.yml': []
@@ -36,15 +36,15 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/perf.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/release-plz.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
         - 'rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9'
     '.github/workflows/release.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -52,8 +52,8 @@ workflows:
         - 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
-        - 'jdx/packslip@512beebdbf8d4ecd2e60b4b4376909abcb49c609'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
+        - 'jdx/packslip@9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041'
         - 'signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b'
         - 'taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6'
     '.github/workflows/touch-id-preview-sign.yml':
@@ -64,7 +64,7 @@ workflows:
     '.github/workflows/touch-id-preview.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
-        - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/windows-release-check.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6'
@@ -128,26 +128,26 @@ dependencies:
         commit: 'sha1-288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c'
         owner_id: 60242489
         repo_id: 235022350
-    'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca':
-        ref: 'v5.6.0'
-        commit: 'sha1-138657d3802327733c2c415677eb495ff96a46ca'
+    'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01':
+        ref: 'v5.6.2'
+        commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
         owner_id: 216188
         repo_id: 738284564
-    'jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6':
-        ref: 'v1.10.0'
-        commit: 'sha1-3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6'
+    'jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718':
+        ref: 'v1.10.1'
+        commit: 'sha1-b150db08a5c8bee93ac1dd6a04088a542b425718'
         owner_id: 216188
         repo_id: 1345301886
-    'jdx/packslip@512beebdbf8d4ecd2e60b4b4376909abcb49c609':
-        ref: 'v1.12.0'
-        commit: 'sha1-512beebdbf8d4ecd2e60b4b4376909abcb49c609'
+    'jdx/packslip@9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041':
+        ref: 'v1.12.1'
+        commit: 'sha1-9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041'
         owner_id: 216188
         repo_id: 1356006409
         uses:
             - 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8'
-    'jdx/workflows@292d647ab33822f4f2f10b6704310f979ef80fb4':
-        ref: 'v1.3.2'
-        commit: 'sha1-292d647ab33822f4f2f10b6704310f979ef80fb4'
+    'jdx/workflows@6134812fbb052ed02b9c46731bf032985d99c0ef':
+        ref: 'v1.4.0'
+        commit: 'sha1-6134812fbb052ed02b9c46731bf032985d99c0ef'
         owner_id: 216188
         repo_id: 1396646262
     'namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9':
