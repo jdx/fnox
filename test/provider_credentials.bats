@@ -551,3 +551,50 @@ TOML
 		assert_output --partial "Error resolving secret 'OP_SERVICE_ACCOUNT_TOKEN'"
 	done
 }
+
+# daemon_token_config ENTRY...: write_input_config with the daemon enabled
+daemon_token_config() {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	write_input_config "$1"
+	printf '\n[daemon]\nenabled = true\n' >>fnox.toml
+}
+
+@test "a direct get does not cache a token built without a failed input" {
+	daemon_token_config '{ default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
+
+	local mode
+	for mode in --non-interactive --no-color; do
+		run "$FNOX_BIN" "$mode" get BWS_ACCESS_TOKEN
+		assert_success
+		run "$FNOX_BIN" daemon status --verbose
+		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		refute_output --partial "BWS_ACCESS_TOKEN"
+	done
+}
+
+@test "a token built on an incomplete fallback is not cached" {
+	daemon_token_config '{ default = "${MID}", env = false }
+MID = { default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
+
+	local mode
+	for mode in --non-interactive --no-color; do
+		"$FNOX_BIN" "$mode" export >/dev/null 2>&1
+		run "$FNOX_BIN" daemon status --verbose
+		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		refute_output --partial "BWS_ACCESS_TOKEN"
+		refute_output --partial "MID"
+	done
+}
+
+@test "an unused default does not keep a token out of the daemon cache" {
+	daemon_token_config '{ provider = "plain", value = "good-token", default = "${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
+
+	local mode
+	for mode in --non-interactive --no-color; do
+		"$FNOX_BIN" "$mode" export >/dev/null 2>&1
+		run "$FNOX_BIN" daemon status --verbose
+		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		assert_output --partial "BWS_ACCESS_TOKEN"
+	done
+}

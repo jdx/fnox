@@ -158,6 +158,12 @@ fn render_default_template(
                 key, name, name
             ))
         })?;
+        let _ = INCOMPLETE.try_with(|incomplete| {
+            let mut incomplete = incomplete.lock().unwrap_or_else(|e| e.into_inner());
+            if value.is_none() || incomplete.contains(name) {
+                incomplete.insert(key.to_string());
+            }
+        });
         if let Some(value) = value {
             rendered.push_str(value);
         }
@@ -454,6 +460,21 @@ pub async fn collect_problems<F: std::future::Future>(
 
 tokio::task_local! {
     static DEFAULT_INPUTS: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>>;
+    static INCOMPLETE: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>>;
+}
+
+/// Runs `future`, also returning the secrets whose value came from a `default`
+/// that had to do without one of its inputs, directly or through another such
+/// secret. A cache must not keep them: a later hit would not read the missing
+/// input again, so its failure would go unreported.
+pub async fn collect_incomplete_defaults<F: std::future::Future>(
+    future: F,
+) -> (F::Output, BTreeSet<String>) {
+    let incomplete = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    // Boxed for the same reason as in [`collect_default_inputs`]
+    let output = INCOMPLETE.scope(incomplete.clone(), Box::pin(future)).await;
+    let incomplete = std::mem::take(&mut *incomplete.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, incomplete)
 }
 
 /// Runs `future`, also returning the secrets named by each `default` that
@@ -845,7 +866,8 @@ async fn resolve_interpolated_default_value(
     root.set_value(None);
     root.sync = None;
 
-    let mut resolved = resolve_secrets_batch(config, profile, &subset).await?;
+    // Boxed: a daemon worker's stack cannot hold this inline in debug builds
+    let mut resolved = Box::pin(resolve_secrets_batch(config, profile, &subset)).await?;
     if let Some(Some(value)) = resolved.shift_remove(key) {
         return Ok(Some(value));
     }

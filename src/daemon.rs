@@ -561,13 +561,15 @@ pub async fn resolve_batch_with_context(
                 .filter(|(key, _)| foreground_keys.contains(*key))
                 .map(|(key, secret)| (key.clone(), secret.clone()))
                 .collect();
-            let mut foreground_values = resolve_secrets_batch_with_pre_resolved(
+            let resolve = resolve_secrets_batch_with_pre_resolved(
                 config,
                 profile,
                 &foreground_secrets,
                 &cached_values,
-            )
-            .await?;
+            );
+            let (foreground_values, incomplete) =
+                crate::secret_resolver::collect_incomplete_defaults(resolve).await;
+            let mut foreground_values = foreground_values?;
             let mut values = IndexMap::new();
             for key in secrets.keys() {
                 if let Some(value) = cached_values.swap_remove(key) {
@@ -585,7 +587,6 @@ pub async fn resolve_batch_with_context(
                 &values,
                 &cached_keys,
             );
-            let incomplete = with_an_unset_default_input(profile, &secrets, &values);
             // A caller that signs in later resolves again, and must not then be
             // served the fallbacks this resolution used
             // Nor fallbacks used because a read timed out
@@ -731,8 +732,11 @@ pub async fn resolve_one_with_context(
             ..
         } => {
             log_cache_misses(&cache_misses);
-            let value =
-                crate::secret_resolver::resolve_secret(config, profile, key, secret_config).await?;
+            let resolve =
+                crate::secret_resolver::resolve_secret(config, profile, key, secret_config);
+            let (value, incomplete) =
+                crate::secret_resolver::collect_incomplete_defaults(resolve).await;
+            let value = value?;
             audit_one(
                 config,
                 profile,
@@ -760,6 +764,7 @@ pub async fn resolve_one_with_context(
             };
             // A `default` used because the read timed out is not cached
             if !fnox_core::read_timeout::fired()
+                && !incomplete.contains(key)
                 && let Err(error) =
                     store_foreground_values(ctx, config, batch_request, fingerprint, epoch, values)
                         .await
@@ -2384,17 +2389,19 @@ async fn resolve_with_cache_tracking(
                 ReadKind::Single => {
                     let mut resolved = IndexMap::new();
                     for (key, secret) in &misses {
-                        let value =
-                            crate::secret_resolver::resolve_secret(config, profile, key, secret)
-                                .await?;
+                        let value = Box::pin(crate::secret_resolver::resolve_secret(
+                            config, profile, key, secret,
+                        ))
+                        .await?;
                         resolved.insert(key.clone(), value);
                     }
                     Ok(resolved)
                 }
             }
         };
-        let (resolved, problems) =
-            crate::secret_resolver::collect_problems(req.lenient, resolve).await;
+        let collected = crate::secret_resolver::collect_problems(req.lenient, resolve);
+        let ((resolved, problems), incomplete) =
+            crate::secret_resolver::collect_incomplete_defaults(collected).await;
         let resolved = match resolved {
             Ok(resolved) => resolved,
             // The client gets only the error's text, so it carries the
@@ -2417,7 +2424,6 @@ async fn resolve_with_cache_tracking(
                 message: problem.message,
             })
             .collect();
-        let incomplete = with_an_unset_default_input(profile, &secrets, &resolved);
         let mut state = state.lock().await;
         for (key, value) in resolved {
             // A fallback used because a read timed out is not cached
@@ -2459,25 +2465,6 @@ fn relay_warnings(warnings: Vec<ResolveWarning>) {
             message: warning.message,
         });
     }
-}
-
-/// The secrets whose `default` names one that was read here and has no value.
-/// They are not cached: a later hit would not read that one again, so its
-/// failure would go unreported while an environment variable stood in for it.
-fn with_an_unset_default_input(
-    profile: &[String],
-    secrets: &IndexMap<String, SecretConfig>,
-    values: &IndexMap<String, Option<String>>,
-) -> HashSet<String> {
-    secrets
-        .iter()
-        .filter(|(key, secret)| {
-            crate::secret_resolver::interpolated_references(profile, key, secret)
-                .iter()
-                .any(|input| matches!(values.get(input), Some(None)))
-        })
-        .map(|(key, _)| key.clone())
-        .collect()
 }
 
 fn cache_policy_default_provider<'a>(
