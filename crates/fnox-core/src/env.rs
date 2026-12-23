@@ -66,15 +66,18 @@ pub static FNOX_CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
 
 pub static FNOX_STATE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     var_path("FNOX_STATE_DIR").unwrap_or_else(|| {
-        var_path("XDG_STATE_HOME")
-            .unwrap_or_else(|| {
-                #[cfg(unix)]
-                return HOME_DIR.join(".local").join("state");
-                #[cfg(windows)]
-                return HOME_DIR.join("AppData").join("Local");
-            })
-            .join("fnox")
+        var_path("XDG_STATE_HOME").map_or_else(|| DEFAULT_STATE_DIR.clone(), |d| d.join("fnox"))
     })
+});
+
+/// The state directory when no variable moves it. Locks on things that are shared whatever
+/// `FNOX_STATE_DIR` says belong here.
+pub static DEFAULT_STATE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+    #[cfg(unix)]
+    let base = HOME_DIR.join(".local").join("state");
+    #[cfg(windows)]
+    let base = HOME_DIR.join("AppData").join("Local");
+    base.join("fnox")
 });
 
 pub static FNOX_DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| {

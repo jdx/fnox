@@ -4,6 +4,9 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::fs::File;
+use std::path::Path;
+use std::process::Stdio;
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 
@@ -247,7 +250,7 @@ impl BitwardenProvider {
     async fn execute_command(&self, cmd: &mut Command) -> Result<String> {
         // Close stdin to prevent bw from prompting for passwords interactively
         // This is especially important in CI environments where there's no TTY
-        cmd.stdin(std::process::Stdio::null());
+        cmd.stdin(Stdio::null());
 
         // The BW_SESSION environment variable should be set externally
         // Users should run: export BW_SESSION=$(bw unlock --raw)
@@ -257,7 +260,23 @@ impl BitwardenProvider {
             BitwardenBackend::Bw => "bw",
             BitwardenBackend::Rbw => "rbw",
         };
-        let output = cmd.output().await.map_err(|e| {
+        let lock = match self.backend {
+            BitwardenBackend::Bw => lock_bw().await,
+            BitwardenBackend::Rbw => None,
+        };
+        // `--timeout` drops this future but leaves `bw` running. As its stdin, the (empty) lock
+        // file stays open, and so locked, until `bw` exits. A Windows lock belongs to the process
+        // that took it, so there it is only held while fnox waits.
+        #[cfg(unix)]
+        if let Some(lock) = lock {
+            cmd.stdin(lock);
+        }
+        let output = cmd.output().await;
+        #[cfg(unix)]
+        cmd.stdin(Stdio::null()); // closes our copy of the lock file
+        #[cfg(not(unix))]
+        drop(lock);
+        let output = output.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 FnoxError::ProviderCliNotFound {
                     provider: "Bitwarden".to_string(),
@@ -499,6 +518,38 @@ impl crate::providers::Provider for BitwardenProvider {
             }
         }
     }
+}
+
+/// Waits until no other fnox lookup, in this process or another, is running `bw`.
+///
+/// Every `bw` command rewrites its `data.json` in place, even `bw get`. A `bw` that starts during
+/// that write can read half a file, which it replaces with an empty one, logging the user out.
+/// There is one lock for all accounts, because where `bw` keeps `data.json` depends on how it was
+/// installed as well as on the environment. For the same reason it is in the default state
+/// directory: `FNOX_STATE_DIR` can differ between two fnox processes that use the same `bw`
+/// login, so it is used only when the default can't be, as with a read-only home.
+///
+/// Returns `None` if the lock can't be taken; the lookup then runs without it.
+async fn lock_bw() -> Option<File> {
+    let lock = tokio::task::spawn_blocking(|| {
+        lock_bw_in(&env::DEFAULT_STATE_DIR).or_else(|_| lock_bw_in(&env::FNOX_STATE_DIR))
+    });
+    lock.await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+        .inspect_err(|e| tracing::debug!("Running bw without a lock: {e}"))
+        .ok()
+}
+
+fn lock_bw_in(dir: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(dir)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("bitwarden.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// Fails unless `bw status` JSON reports an unlocked vault.

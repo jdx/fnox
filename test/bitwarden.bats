@@ -87,6 +87,15 @@ type = "bitwarden"
 EOF
 }
 
+# Encodes JSON the way `bw create` expects, as `bw encode` would.
+#
+# Never pipe one bw command into another: each one, even `bw encode`, rewrites
+# data.json, and a bw that starts while another is writing can read half a file,
+# empty it, and log every later test out.
+encode_bw_json() {
+	printf '%s' "$1" | base64 | tr -d '\n'
+}
+
 # Helper function to create a test item in Bitwarden
 # Usage: create_test_bw_item [folder_id] [item_name] [password]
 # Returns "item_id|item_name"
@@ -134,7 +143,7 @@ EOF
 	)
 
 	local item_id
-	item_id=$(echo "$template" | bw encode | bw create item --session "$BW_SESSION" | bw get item - --session "$BW_SESSION" | jq -r '.id')
+	item_id=$(bw create item "$(encode_bw_json "$template")" --session "$BW_SESSION" | jq -r '.id')
 	register_bw_cleanup item "$item_id"
 	echo "$item_id|$item_name"
 }
@@ -146,7 +155,7 @@ create_test_bw_folder() {
 	local folder_name
 	folder_name="fnox-test-$$-${BATS_TEST_NUMBER:-0}/${1:-Production}"
 	local folder_id
-	folder_id=$(echo "{\"name\": \"$folder_name\"}" | bw encode | bw create folder --session "$BW_SESSION" | jq -r '.id')
+	folder_id=$(bw create folder "$(encode_bw_json "{\"name\": \"$folder_name\"}")" --session "$BW_SESSION" | jq -r '.id')
 	register_bw_cleanup folder "$folder_id"
 	echo "$folder_id|$folder_name"
 }
