@@ -284,6 +284,13 @@ BWS
 	assert_output "1"
 }
 
+# replace_token ENTRIES: swap the BWS_ACCESS_TOKEN line for ENTRIES.
+# Not `sed -i`, whose arguments differ between GNU and BSD.
+replace_token() {
+	ENTRIES="$1" awk '/^BWS_ACCESS_TOKEN = / { print ENVIRON["ENTRIES"]; next } 1' fnox.toml >fnox.toml.new
+	mv fnox.toml.new fnox.toml
+}
+
 # A token whose provider fails, so that its `default` supplies it
 write_fallback_config() {
 	write_config 'BWS_ACCESS_TOKEN = { provider = "age", value = "nope", default = "good-token", env = false, if_missing = "warn" }'
@@ -321,7 +328,8 @@ TOML
 
 @test "an environment variable does not hide a failed input of a token" {
 	write_fallback_config
-	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }\nBASE = { provider = "age", value = "nope", env = false }/' fnox.toml
+	replace_token 'BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }
+BASE = { provider = "age", value = "nope", env = false }'
 	export BASE="unrelated" BWS_ACCESS_TOKEN="good-token"
 
 	assert_fnox_success export
@@ -331,7 +339,9 @@ TOML
 
 @test "a fallback default does not build a token from an unreadable secret" {
 	write_fallback_config
-	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { provider = "age", value = "nope", default = "pre-${BASE}", env = false, if_missing = "warn" }\nBASE = { provider = "age", value = "nope", env = false }\nFNOX_BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }/' fnox.toml
+	replace_token 'BWS_ACCESS_TOKEN = { provider = "age", value = "nope", default = "pre-${BASE}", env = false, if_missing = "warn" }
+BASE = { provider = "age", value = "nope", env = false }
+FNOX_BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }'
 	export BWS_ACCESS_TOKEN="good-token"
 
 	assert_fnox_success export
@@ -368,7 +378,8 @@ TOML
 
 @test "a provider listing a name does not hide a failed input of that name" {
 	write_fallback_config
-	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = "${OP_SERVICE_ACCOUNT_TOKEN}", env = false }\nOP_SERVICE_ACCOUNT_TOKEN = { provider = "age", value = "nope", env = false }/' fnox.toml
+	replace_token 'BWS_ACCESS_TOKEN = { default = "${OP_SERVICE_ACCOUNT_TOKEN}", env = false }
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "age", value = "nope", env = false }'
 	printf '\n[providers.unused]\ntype = "1password"\n' >>fnox.toml
 	export OP_SERVICE_ACCOUNT_TOKEN="unrelated" BWS_ACCESS_TOKEN="good-token"
 
@@ -402,7 +413,14 @@ API_KEY = { provider = "op", value = "op://vault/item/field", if_missing = "igno
 OTHER = { provider = "inf", value = "OTHER", if_missing = "ignore" }
 TOML
 	# fails the first time it is called
-	sed -i "2i [ -e '$TEST_TEMP_DIR/called' ] || { touch '$TEST_TEMP_DIR/called'; exit 1; }" "$TEST_TEMP_DIR/bin/bws"
+	local bws="$TEST_TEMP_DIR/bin/bws"
+	{
+		head -n 1 "$bws"
+		printf '%s\n' "[ -e '$TEST_TEMP_DIR/called' ] || { touch '$TEST_TEMP_DIR/called'; exit 1; }"
+		tail -n +2 "$bws"
+	} >"$bws.new"
+	# Overwrite in place so that the stub stays executable
+	cat "$bws.new" >"$bws"
 	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
 	chmod +x "$TEST_TEMP_DIR/bin/op"
 	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN INFISICAL_TOKEN FNOX_INFISICAL_TOKEN
@@ -415,7 +433,10 @@ TOML
 @test "an optional secret between a token and an unreadable one is not read as empty" {
 	write_fallback_config
 	# the second token makes BASE part of the read
-	sed -i 's/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = "x-${MID}", env = false }\nMID = { provider = "age", value = "nope", default = "${BASE}", env = false, if_missing = "warn" }\nBASE = { provider = "age", value = "nope", env = false, if_missing = "error" }\nFNOX_BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }/' fnox.toml
+	replace_token 'BWS_ACCESS_TOKEN = { default = "x-${MID}", env = false }
+MID = { provider = "age", value = "nope", default = "${BASE}", env = false, if_missing = "warn" }
+BASE = { provider = "age", value = "nope", env = false, if_missing = "error" }
+FNOX_BWS_ACCESS_TOKEN = { default = "${BASE}", env = false }'
 	export BWS_ACCESS_TOKEN="good-token"
 
 	assert_fnox_success export
@@ -424,7 +445,8 @@ TOML
 
 @test "an environment variable does not hide a failed input named by a template" {
 	write_fallback_config
-	sed -i "s/^BWS_ACCESS_TOKEN = .*/BWS_ACCESS_TOKEN = { default = \"\${B{{ 'ASE' }}}\", env = false }\\nBASE = { provider = \"age\", value = \"nope\", env = false }/" fnox.toml
+	replace_token "BWS_ACCESS_TOKEN = { default = \"\${B{{ 'ASE' }}}\", env = false }
+BASE = { provider = \"age\", value = \"nope\", env = false }"
 	export BASE="unrelated" BWS_ACCESS_TOKEN="good-token"
 
 	assert_fnox_success export
