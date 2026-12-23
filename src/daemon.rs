@@ -2429,6 +2429,8 @@ async fn resolve_with_cache_tracking(
             // A fallback used because a read timed out is not cached
             if let Some(cache_key) = miss_keys.remove(&key)
                 && !incomplete.contains(&key)
+                // Nor is one that stood in for a read that failed
+                && !warnings.iter().any(|warning| warning.key == key)
                 && !fnox_core::read_timeout::fired()
                 && let Some(value) = &value
                 && let Some(secret) = secrets.get(&key)
@@ -2940,6 +2942,9 @@ fn provider_env_key(key: &str) -> bool {
             | "AZURE_FEDERATED_TOKEN_FILE"
             | "ENPASS_PASSWORD"
             | "INFISICAL_TOKEN"
+            | "INFISICAL_CLIENT_ID"
+            | "INFISICAL_CLIENT_SECRET"
+            | "INFISICAL_API_URL"
             | "KEEPASS_PASSWORD"
             | "PASSWORDSTATE_API_KEY"
             | "PROTON_PASS_PASSWORD"

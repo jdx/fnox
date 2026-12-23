@@ -620,3 +620,38 @@ MID = { default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
 		assert_output --partial "BWS_ACCESS_TOKEN"
 	done
 }
+
+@test "check reports why a token that only has a default did not load" {
+	write_config 'BWS_ACCESS_TOKEN = { default = "good-token", json_path = "field" }'
+
+	run "$FNOX_BIN" check
+	assert_output --partial "BWS_ACCESS_TOKEN"
+}
+
+@test "the daemon does not cache a fallback that stood in for a failed read of a token" {
+	export XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	write_config 'BWS_ACCESS_TOKEN = { provider = "age", value = "nope", env = false }
+OP_SERVICE_ACCOUNT_TOKEN = { provider = "bws", value = "API_KEY", default = "unused", env = false }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	cat >>fnox.toml <<'TOML'
+
+[providers.op]
+type = "1password"
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+
+[daemon]
+enabled = true
+TOML
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
+
+	"$FNOX_BIN" --non-interactive export >/dev/null 2>&1 || true
+	run "$FNOX_BIN" daemon status --verbose
+	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+}

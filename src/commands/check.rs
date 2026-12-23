@@ -147,12 +147,10 @@ impl CheckCommand {
                     crate::daemon::Purpose::Check,
                 )
                 .await;
-                // A checked credential reports its own failure below
-                warnings.extend(
-                    problems
-                        .unless_read(&checked)
-                        .map(|problem| problem.message),
-                );
+                // A checked credential that a provider serves reports its own
+                // failure in the loop below. One with only a `default` is not
+                // read there, so why it did not load is reported after it.
+                let mut reporting: IndexMap<String, SecretConfig> = IndexMap::new();
 
                 for (name, secret_config) in secrets {
                     // Check if secret has a value source
@@ -236,6 +234,9 @@ impl CheckCommand {
                         },
                     };
                     if let Some(provider) = serving_provider.as_deref() {
+                        if checked.contains_key(&name) {
+                            reporting.insert(name.clone(), secret_config.clone());
+                        }
                         // Determine if we should check this secret
                         let if_missing =
                             secret_resolver::resolve_if_missing_behavior(&secret_config, &config);
@@ -439,6 +440,12 @@ impl CheckCommand {
                         }
                     }
                 }
+
+                warnings.extend(
+                    problems
+                        .unless_read(&reporting)
+                        .map(|problem| problem.message),
+                );
 
                 for (provider, batch) in age_batches {
                     let provider_secrets = batch
