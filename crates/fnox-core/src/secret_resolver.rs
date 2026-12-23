@@ -514,6 +514,27 @@ pub fn collecting_leniently() -> bool {
     PROBLEMS.try_with(|sink| sink.lenient).unwrap_or(false)
 }
 
+/// How many fatal failures have been collected so far, to tell whether a
+/// lenient resolution got past one.
+pub fn fatal_problem_count() -> usize {
+    PROBLEMS
+        .try_with(|sink| {
+            let problems = sink.problems.lock().unwrap_or_else(|e| e.into_inner());
+            problems.iter().filter(|problem| problem.fatal).count()
+        })
+        .unwrap_or(0)
+}
+
+/// Whether reading `key` hit a fatal failure that was collected instead.
+fn failed_fatally(key: &str) -> bool {
+    PROBLEMS
+        .try_with(|sink| {
+            let problems = sink.problems.lock().unwrap_or_else(|e| e.into_inner());
+            problems.iter().any(|p| p.fatal && p.key == key)
+        })
+        .unwrap_or(false)
+}
+
 /// Collects a problem when [`collect_problems`] is active. Returns false, and
 /// collects nothing, otherwise; the caller then prints it.
 fn collect_problem(key: &str, detail: String, message: String, fatal: bool) -> bool {
@@ -1392,15 +1413,17 @@ async fn resolve_secrets_batch_in_scope(
                             )
                         })
                     };
-                    // Optional or not, one whose fallback was passed over is
-                    // unreadable too: a secret built from it must not see it
-                    // as empty
+                    // Optional or not, one whose fallback was passed over, or
+                    // whose provider could not be set up, is unreadable too: a
+                    // secret built from it must not see it as empty
                     let lost_its_fallback = || {
                         default_deps
                             .get(key)
                             .is_some_and(|refs| refs.iter().any(|dep| unreadable.contains(dep)))
                     };
-                    if value.is_none() && (is_required() || lost_its_fallback()) {
+                    if value.is_none()
+                        && (is_required() || lost_its_fallback() || failed_fatally(key))
+                    {
                         unreadable.insert(key.clone());
                     }
                 }

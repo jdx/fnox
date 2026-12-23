@@ -561,6 +561,7 @@ pub async fn resolve_batch_with_context(
                 .filter(|(key, _)| foreground_keys.contains(*key))
                 .map(|(key, secret)| (key.clone(), secret.clone()))
                 .collect();
+            let fatal_before = crate::secret_resolver::fatal_problem_count();
             let resolve = resolve_secrets_batch_with_pre_resolved(
                 config,
                 profile,
@@ -590,7 +591,9 @@ pub async fn resolve_batch_with_context(
             // A caller that signs in later resolves again, and must not then be
             // served the fallbacks this resolution used
             // Nor fallbacks used because a read timed out
-            if !fnox_core::auth_prompt::auth_failure_collected()
+            // Nor anything from a batch that got past a fatal failure
+            if crate::secret_resolver::fatal_problem_count() == fatal_before
+                && !fnox_core::auth_prompt::auth_failure_collected()
                 && !fnox_core::read_timeout::fired()
                 && let Err(error) = store_foreground_values(
                     ctx,

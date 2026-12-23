@@ -441,9 +441,18 @@ impl CheckCommand {
                     }
                 }
 
+                // A `default` that stood in is reported without being counted,
+                // as it is for a checked secret
+                for problem in problems.fallbacks {
+                    if !reporting.contains_key(&problem.key) {
+                        secret_resolver::relay_problem(problem);
+                    }
+                }
                 warnings.extend(
                     problems
-                        .unless_read(&reporting)
+                        .unloaded
+                        .into_iter()
+                        .filter(|problem| !reporting.contains_key(&problem.key))
                         .map(|problem| problem.message),
                 );
 

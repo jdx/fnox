@@ -284,6 +284,12 @@ BWS
 	assert_output "1"
 }
 
+# Before trusting that `daemon status --verbose` lists nothing
+assert_daemon_was_running() {
+	assert_success
+	assert_line "fnox daemon running"
+}
+
 # replace_token ENTRIES: swap the BWS_ACCESS_TOKEN line for ENTRIES.
 # Not `sed -i`, whose arguments differ between GNU and BSD.
 replace_token() {
@@ -310,12 +316,14 @@ TOML
 	assert_output --partial "Falling back to default value for secret 'BWS_ACCESS_TOKEN'"
 }
 
-@test "check counts a token that fell back to its default" {
+@test "check --strict reports, without counting, a token that fell back to its default" {
 	write_fallback_config
 
-	run "$FNOX_BIN" check --strict
-	assert_failure
-	assert_output --partial "Falling back to default value for secret 'BWS_ACCESS_TOKEN'"
+	local all
+	for all in "" --all; do
+		assert_fnox_success check --strict $all
+		assert_output --partial "Falling back to default value for secret 'BWS_ACCESS_TOKEN'"
+	done
 }
 
 @test "get reports a token that fell back to its default" {
@@ -591,6 +599,7 @@ daemon_token_config() {
 		assert_success
 		run "$FNOX_BIN" daemon status --verbose
 		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		assert_daemon_was_running
 		refute_output --partial "BWS_ACCESS_TOKEN"
 	done
 }
@@ -604,6 +613,7 @@ MID = { default = "good-token${OP_SERVICE_ACCOUNT_TOKEN}", env = false }'
 		"$FNOX_BIN" "$mode" export >/dev/null 2>&1
 		run "$FNOX_BIN" daemon status --verbose
 		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		assert_daemon_was_running
 		refute_output --partial "BWS_ACCESS_TOKEN"
 		refute_output --partial "MID"
 	done
@@ -650,10 +660,15 @@ TOML
 	chmod +x "$TEST_TEMP_DIR/bin/op"
 	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
 
-	"$FNOX_BIN" --non-interactive export >/dev/null 2>&1 || true
-	run "$FNOX_BIN" daemon status --verbose
-	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
-	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+	# The daemon resolves the first, and hands the second back to this process
+	local mode
+	for mode in --non-interactive --no-color; do
+		"$FNOX_BIN" "$mode" export >/dev/null 2>&1 || true
+		run "$FNOX_BIN" daemon status --verbose
+		"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
+		assert_daemon_was_running
+		refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+	done
 }
 
 @test "the daemon caches nothing from a batch in which a provider's settings failed" {
@@ -687,6 +702,22 @@ TOML
 	"$FNOX_BIN" --non-interactive export >/dev/null 2>&1 || true
 	run "$FNOX_BIN" daemon status --verbose
 	"$FNOX_BIN" daemon stop >/dev/null 2>&1 || true
-	assert_success
+	assert_daemon_was_running
 	refute_output --partial "OP_SERVICE_ACCOUNT_TOKEN"
+}
+
+@test "an ignored input whose provider settings failed is not read as empty" {
+	write_config 'BWS_ACCESS_TOKEN = { default = "${BASE}" }
+BASE = { provider = "broken", value = "secret/base", if_missing = "ignore", env = false }'
+	cat >>fnox.toml <<'TOML'
+
+[providers.broken]
+type = "vault"
+address = "http://127.0.0.1:1"
+token = { secret = "NO_SUCH_SECRET" }
+TOML
+	export BWS_ACCESS_TOKEN=good-token
+
+	assert_fnox_success get API_KEY
+	assert_output --partial "api-value"
 }
