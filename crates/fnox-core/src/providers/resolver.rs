@@ -429,7 +429,13 @@ fn resolve_secret_ref<'a>(
                     )
                     .map_err(settings_failure)?;
                     return match provider.get_secret(provider_value).await {
-                        Ok(value) => Ok(value),
+                        Ok(value) => {
+                            crate::secret_resolver::note_read_through(
+                                secret_name,
+                                secret_provider_config,
+                            );
+                            Ok(value)
+                        }
                         Err(error) => {
                             let stores_remotely = !provider
                                 .capabilities()

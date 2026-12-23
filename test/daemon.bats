@@ -1166,3 +1166,34 @@ OTHER = { provider = "op", value = "op://vault/item/field" }'
 	assert_output --partial "cached_entries: 1"
 	assert_output --partial "OTHER"
 }
+
+@test "daemon get does not cache a value read with a token the client took from a default" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive get OTHER
+		assert_success
+		assert_output --partial "op-value"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 0"
+		"$FNOX_BIN" daemon stop >/dev/null
+	done
+}
+
+@test "daemon does not cache a value whose provider token was read with a default token" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+BWS_ACCESS_TOKEN = { provider = "op", value = "op://vault/item/bws" }
+OTHER = { provider = "op2", value = "op://vault/item/field" }'
+	cat >>fnox.toml <<'CONFIG'
+
+[providers.op2]
+type = "1password"
+token = { secret = "BWS_ACCESS_TOKEN" }
+CONFIG
+
+	run "$FNOX_BIN" --non-interactive get OTHER
+	assert_success
+	run "$FNOX_BIN" daemon status --verbose
+	refute_output --partial "OTHER"
+}

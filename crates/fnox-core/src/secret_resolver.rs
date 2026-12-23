@@ -446,7 +446,17 @@ tokio::task_local! {
 /// that was rendered from it, or a provider that found it in the environment.
 /// Such values stand in for the real ones, so must not be cached.
 pub async fn collect_fallbacks<F: std::future::Future>(future: F) -> (F::Output, HashSet<String>) {
-    let fallbacks = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
+    collect_fallbacks_after(HashSet::new(), future).await
+}
+
+/// [`collect_fallbacks`], for a resolution that reads the environment an earlier
+/// one left `known` fallbacks in, such as a credential it loaded. They are
+/// returned along with the new ones.
+pub async fn collect_fallbacks_after<F: std::future::Future>(
+    known: HashSet<String>,
+    future: F,
+) -> (F::Output, HashSet<String>) {
+    let fallbacks = std::sync::Arc::new(std::sync::Mutex::new(known));
     // Boxed, so the layer does not add to the stack of the task that runs it
     let output = FALLBACKS.scope(fallbacks.clone(), Box::pin(future)).await;
     let keys = std::mem::take(&mut *fallbacks.lock().unwrap_or_else(|e| e.into_inner()));
@@ -491,6 +501,13 @@ fn note_read_with_fallback(
     }
 }
 
+/// Counts `key`, read on its own or on the way to setting up another provider,
+/// as a fallback when what its own `provider` read it with is one.
+pub(crate) fn note_read_through(key: &str, provider: &ProviderConfig) {
+    let inputs = fallback_inputs(provider);
+    note_built_on_fallback(key, inputs.iter().map(String::as_str));
+}
+
 /// What a provider may read its credentials from, for spotting a read made with
 /// a fallback: the environment variables it consults, minus those a credential
 /// in its own config overrides, and the secrets its config refers to.
@@ -509,6 +526,11 @@ fn fallback_inputs(provider: &ProviderConfig) -> Vec<String> {
         }
         None => false,
     };
+    // These two read the password variables before their configured password
+    let env_first = matches!(
+        fields.get("type").and_then(|t| t.as_str()),
+        Some("keepass" | "enpass")
+    );
     // Each credential field, with how the variables it overrides end
     let overridden: Vec<&str> = [
         ("token", "_TOKEN"),
@@ -517,7 +539,7 @@ fn fallback_inputs(provider: &ProviderConfig) -> Vec<String> {
         ("password", "_PASSWORD"),
     ]
     .into_iter()
-    .filter(|(field, _)| configured(field))
+    .filter(|(field, _)| configured(field) && !(env_first && *field == "password"))
     .map(|(_, suffix)| suffix)
     .collect();
     let referenced = fields
@@ -1026,7 +1048,7 @@ async fn resolve_secret_raw(
     } else {
         crate::providers::unlocking::for_secrets(
             vec![key.to_string()],
-            try_resolve_from_provider(config, profile, secret_config),
+            try_resolve_from_provider(config, profile, key, secret_config),
         )
         .await
     };
@@ -1092,6 +1114,7 @@ async fn read_forwarded(key: &str) -> Result<String> {
 async fn try_resolve_from_provider(
     config: &Config,
     profile: &[String],
+    key: &str,
     secret_config: &SecretConfig,
 ) -> Result<Option<String>> {
     // If a sync cache exists, resolve from the sync provider/value instead
@@ -1124,14 +1147,18 @@ async fn try_resolve_from_provider(
     })?;
 
     // Try to resolve the secret, with auth retry on failure
-    try_resolve_with_auth_retry(
+    let value = try_resolve_with_auth_retry(
         config,
         profile,
         &provider_name,
         provider_config,
         &provider_value,
     )
-    .await
+    .await?;
+    if value.is_some() {
+        note_read_through(key, provider_config);
+    }
+    Ok(value)
 }
 
 /// Attempts to resolve a secret from a provider, with optional auth retry.
@@ -3407,6 +3434,23 @@ APP = { default = "pg://${HIDDEN}@db" }
 "#,
         );
         assert_eq!(closure_keys(&config, &secrets, &["APP"]), ["HIDDEN", "APP"]);
+    }
+
+    #[test]
+    fn a_configured_password_hides_the_variable_only_where_it_wins() {
+        let inputs = |toml: &str| fallback_inputs(&toml_edit::de::from_str(toml).unwrap());
+        for provider in ["keepass\"\ndatabase = \"a.kdbx", "enpass\"\nvault = \"v"] {
+            let inputs = inputs(&format!("type = \"{provider}\"\npassword = \"p\""));
+            assert!(
+                inputs.iter().any(|name| name.ends_with("_PASSWORD")),
+                "{inputs:?}"
+            );
+        }
+        let inputs = inputs("type = \"1password\"\ntoken = \"t\"");
+        assert!(
+            !inputs.iter().any(|name| name.ends_with("_TOKEN")),
+            "{inputs:?}"
+        );
     }
 
     #[tokio::test]
