@@ -454,14 +454,15 @@ pub async fn collect_fallbacks<F: std::future::Future>(future: F) -> (F::Output,
 }
 
 /// Counts `key` as a fallback when any of the `inputs` its value was read with
-/// is one.
-fn note_built_on_fallback<'a>(key: &str, inputs: impl IntoIterator<Item = &'a str>) {
-    let _ = FALLBACKS.try_with(|fallbacks| {
-        let mut fallbacks = fallbacks.lock().unwrap_or_else(|e| e.into_inner());
-        if inputs.into_iter().any(|input| fallbacks.contains(input)) {
-            fallbacks.insert(key.to_string());
-        }
-    });
+/// is one. Returns whether it was newly counted.
+fn note_built_on_fallback<'a>(key: &str, inputs: impl IntoIterator<Item = &'a str>) -> bool {
+    FALLBACKS
+        .try_with(|fallbacks| {
+            let mut fallbacks = fallbacks.lock().unwrap_or_else(|e| e.into_inner());
+            inputs.into_iter().any(|input| fallbacks.contains(input))
+                && fallbacks.insert(key.to_string())
+        })
+        .unwrap_or(false)
 }
 
 /// Records the values whose provider found a fallback in the environment and
@@ -471,13 +472,21 @@ fn note_read_with_fallback(
     secret_provider: &HashMap<String, (String, String)>,
     values: &HashMap<String, Option<String>>,
 ) {
-    for (key, value) in values {
-        if value.is_some()
-            && let Some((provider_name, _)) = secret_provider.get(key)
-            && let Some(provider) = providers.get(provider_name)
-        {
-            let inputs = fallback_inputs(provider);
-            note_built_on_fallback(key, inputs.iter().map(String::as_str));
+    let read: Vec<(&String, Vec<String>)> = values
+        .iter()
+        .filter(|(_, value)| value.is_some())
+        .filter_map(|(key, _)| {
+            let (provider_name, _) = secret_provider.get(key)?;
+            Some((key, fallback_inputs(providers.get(provider_name)?)))
+        })
+        .collect();
+    // One of these may have been read with another, in no particular order, so
+    // go again until nothing more is marked
+    let mut marked = true;
+    while marked {
+        marked = false;
+        for (key, inputs) in &read {
+            marked |= note_built_on_fallback(key, inputs.iter().map(String::as_str));
         }
     }
 }
@@ -3398,6 +3407,36 @@ APP = { default = "pg://${HIDDEN}@db" }
 "#,
         );
         assert_eq!(closure_keys(&config, &secrets, &["APP"]), ["HIDDEN", "APP"]);
+    }
+
+    #[tokio::test]
+    async fn a_fallback_is_followed_through_a_chain_of_credentials() {
+        // S1 reads with the environment token, and each later one with a token
+        // taken from the one before it
+        let mut providers = IndexMap::new();
+        let mut secret_provider = HashMap::new();
+        let mut values = HashMap::new();
+        for i in 1..=16 {
+            let token = match i {
+                1 => String::new(),
+                _ => format!("\ntoken = {{ secret = \"S{}\" }}", i - 1),
+            };
+            let provider = toml_edit::de::from_str(&format!("type = \"1password\"{token}"));
+            providers.insert(format!("p{i}"), provider.unwrap());
+            secret_provider.insert(format!("S{i}"), (format!("p{i}"), "ref".to_string()));
+            values.insert(format!("S{i}"), Some("value".to_string()));
+        }
+
+        let ((), fallbacks) = collect_fallbacks(async {
+            FALLBACKS.with(|fallbacks| {
+                let mut fallbacks = fallbacks.lock().unwrap();
+                fallbacks.insert("OP_SERVICE_ACCOUNT_TOKEN".to_string());
+            });
+            note_read_with_fallback(&providers, &secret_provider, &values);
+        })
+        .await;
+
+        assert_eq!(fallbacks.len(), 17);
     }
 
     #[test]
