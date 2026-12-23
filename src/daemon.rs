@@ -2815,23 +2815,26 @@ fn relative_credentials_cwd(config: &Config, env: &[(String, String)]) -> Option
         return None;
     }
     env.iter()
-        .any(|(key, value)| match key.as_str() {
-            // A list of files
-            "KUBECONFIG" => std::env::split_paths(value)
-                .any(|path| !path.as_os_str().is_empty() && path.is_relative()),
-            "GOOGLE_APPLICATION_CREDENTIALS"
-            | "AZURE_FEDERATED_TOKEN_FILE"
-            | "AWS_SHARED_CREDENTIALS_FILE"
-            | "AWS_CONFIG_FILE"
-            | "AWS_WEB_IDENTITY_TOKEN_FILE"
-            | "GNUPGHOME"
-            | "GOPASS_HOMEDIR"
-            | "PROTON_PASS_PASSWORD_FILE"
-            | "PROTON_PASS_TOTP_FILE"
-            | "PROTON_PASS_EXTRA_PASSWORD_FILE"
-            | "PROTON_PASS_SESSION_DIR" => !Path::new(value).is_absolute(),
-            _ => false,
-        })
+        // `FNOX_X` names the same path as `X`
+        .any(
+            |(key, value)| match key.strip_prefix("FNOX_").unwrap_or(key) {
+                // A list of files
+                "KUBECONFIG" => std::env::split_paths(value)
+                    .any(|path| !path.as_os_str().is_empty() && path.is_relative()),
+                "GOOGLE_APPLICATION_CREDENTIALS"
+                | "AZURE_FEDERATED_TOKEN_FILE"
+                | "AWS_SHARED_CREDENTIALS_FILE"
+                | "AWS_CONFIG_FILE"
+                | "AWS_WEB_IDENTITY_TOKEN_FILE"
+                | "GNUPGHOME"
+                | "GOPASS_HOMEDIR"
+                | "PROTON_PASS_PASSWORD_FILE"
+                | "PROTON_PASS_TOTP_FILE"
+                | "PROTON_PASS_EXTRA_PASSWORD_FILE"
+                | "PROTON_PASS_SESSION_DIR" => !Path::new(value).is_absolute(),
+                _ => false,
+            },
+        )
         .then(|| Path::new(".").canonicalize().ok())
         .flatten()
 }
@@ -3892,6 +3895,13 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
         let list = std::env::join_paths([absolute.clone(), "other".into()]).unwrap();
         let list = vec![("KUBECONFIG".to_string(), list.into_string().unwrap())];
         assert!(relative_credentials_cwd(&config, &list).is_some());
+        for key in [
+            "FNOX_PROTON_PASS_PASSWORD_FILE",
+            "FNOX_PROTON_PASS_SESSION_DIR",
+        ] {
+            let relative = vec![(key.to_string(), "cred".to_string())];
+            assert!(relative_credentials_cwd(&config, &relative).is_some());
+        }
         assert!(relative_credentials_cwd(&config, &[]).is_none());
     }
 
