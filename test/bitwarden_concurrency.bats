@@ -65,6 +65,17 @@ value-of-b
 value-of-d"
 }
 
+@test "bitwarden runs one bw at a time across fnox state directories" {
+	FNOX_STATE_DIR="$TEST_TEMP_DIR/state-a" "$FNOX_BIN" get A >"$TEST_TEMP_DIR/a" 2>&1 &
+	XDG_STATE_HOME="$TEST_TEMP_DIR/state-b" "$FNOX_BIN" get B >"$TEST_TEMP_DIR/b" 2>&1 &
+	"$FNOX_BIN" get D >"$TEST_TEMP_DIR/d" 2>&1 &
+	wait
+	run cat "$TEST_TEMP_DIR/a" "$TEST_TEMP_DIR/b" "$TEST_TEMP_DIR/d"
+	assert_output "value-of-a
+value-of-b
+value-of-d"
+}
+
 @test "bitwarden waits for a bw that outlived --timeout" {
 	STUB_SECONDS=3 run "$FNOX_BIN" get A --timeout 1s
 	assert_failure
