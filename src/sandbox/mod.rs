@@ -226,12 +226,14 @@ impl SandboxPolicy {
         candidates.extend(CREDENTIAL_PATHS.iter().map(|path| home.join(path)));
         // The system keeps keychains in the account's home, wherever `HOME`
         // points.
+        // The same form as the candidates below, which these are compared with.
+        let real = |path: &Path| canonicalize_lossy(&follow_links(&cwd.join(path)));
         let keychains: Vec<PathBuf> = if cfg!(target_os = "macos") && !config.sandbox_allow_keychain
         {
             account_home
                 .into_iter()
                 .chain([home.clone()])
-                .map(|home| follow_links(&home.join(MACOS_KEYCHAIN_PATH)))
+                .map(|home| real(&home.join(MACOS_KEYCHAIN_PATH)))
                 .collect()
         } else {
             Vec::new()
@@ -248,9 +250,10 @@ impl SandboxPolicy {
             // The Keychain paths have links to missing targets followed, so
             // the entries that could name them must too.
             let keychain = keychains.contains(&path);
-            if allowed.iter().any(|allow| {
-                path.starts_with(allow) || (keychain && path.starts_with(follow_links(allow)))
-            }) {
+            if allowed
+                .iter()
+                .any(|allow| path.starts_with(allow) || (keychain && path.starts_with(real(allow))))
+            {
                 // Readable, but a mask also stopped writes, and the command
                 // must not be able to rewrite its own configuration.
                 // A path that does not exist yet is kept from being created.
@@ -2098,6 +2101,20 @@ key_file = { secret = "AGE_KEY_PATH" }
         });
         let account = root.join("account").join(MACOS_KEYCHAIN_PATH);
         assert!(policy.hide.iter().any(|h| h.path == account && h.is_dir));
+        // A relative `HOME` without a Keychain directory is still hidden.
+        let policy = SandboxPolicy::build(PolicyInputs {
+            cwd: root.clone(),
+            cwd_writable: false,
+            home: PathBuf::from("relative"),
+            account_home: None,
+            fnox_dirs: Vec::new(),
+            fnox_files: Vec::new(),
+            environment: Vec::new(),
+            system_paths: Vec::new(),
+            config: &ProxyConfig::default(),
+        });
+        let relative = root.join("relative").join(MACOS_KEYCHAIN_PATH);
+        assert!(policy.hide.iter().any(|h| h.path == relative && h.is_dir));
         let config = ProxyConfig {
             sandbox_allow_keychain: true,
             ..ProxyConfig::default()
