@@ -456,6 +456,34 @@ fn note_built_on_fallback<'a>(key: &str, inputs: impl IntoIterator<Item = &'a st
     });
 }
 
+/// Records the values whose provider found a fallback in the environment and
+/// read with it.
+fn note_read_with_fallback(
+    providers: &IndexMap<String, ProviderConfig>,
+    secret_provider: &HashMap<String, (String, String)>,
+    values: &HashMap<String, Option<String>>,
+) {
+    for (key, value) in values {
+        if value.is_some()
+            && let Some((provider_name, _)) = secret_provider.get(key)
+            && let Some(provider) = providers.get(provider_name)
+        {
+            // A token set in the provider's config is used instead of the
+            // environment's
+            let has_token = serde_json::to_value(provider)
+                .is_ok_and(|fields| fields.get("token").is_some_and(|token| token.is_string()));
+            note_built_on_fallback(
+                key,
+                provider
+                    .env_dependencies()
+                    .iter()
+                    .copied()
+                    .filter(|name| !(has_token && name.ends_with("_TOKEN"))),
+            );
+        }
+    }
+}
+
 /// Runs `future`, collecting the per-secret problems that resolution would
 /// otherwise print. They are returned instead of printed, so a caller in
 /// another process (the daemon) or one that reports them itself (`fnox check`)
@@ -1347,15 +1375,7 @@ async fn resolve_secrets_batch_in_scope(
             )
             .await?;
 
-            // A provider that found a stand-in in the environment read with it
-            for (key, value) in &level_results {
-                if value.is_some()
-                    && let Some((provider_name, _)) = secret_provider.get(key)
-                    && let Some(provider) = providers.get(provider_name)
-                {
-                    note_built_on_fallback(key, provider.env_dependencies().iter().copied());
-                }
-            }
+            note_read_with_fallback(&providers, &secret_provider, &level_results);
 
             // Set resolved env vars so next level's providers can see them
             for (key, value) in &level_results {
@@ -1399,6 +1419,7 @@ async fn resolve_secrets_batch_in_scope(
                 &temp_results,
             )
             .await?;
+            note_read_with_fallback(&providers, &secret_provider, &level_results);
             temp_results.extend(level_results);
         }
 

@@ -1027,3 +1027,42 @@ BUILT = { default = "url-${OTHER}" }'
 		"$FNOX_BIN" daemon stop >/dev/null
 	done
 }
+
+@test "daemon get retried with a default token does not serve it after recovery" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	printf '#!/bin/sh\n[ -n "$OP_SERVICE_ACCOUNT_TOKEN" ] || exit 1\necho "with-$OP_SERVICE_ACCOUNT_TOKEN"\n' >"$TEST_TEMP_DIR/bin/op"
+
+	run --separate-stderr "$FNOX_BIN" --non-interactive get OTHER
+	assert_success
+	assert_output "with-backup"
+
+	echo real >"$FNOX_DAEMON_TEST_VALUE"
+	run --separate-stderr "$FNOX_BIN" --non-interactive get OTHER
+	assert_success
+	assert_output "with-real"
+}
+
+@test "daemon does not cache cycle members read with a default provider token" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+X = { provider = "op", value = "op://vault/item/x", default = "${Y}" }
+Y = { provider = "op", value = "op://vault/item/y", default = "${X}" }'
+
+	run "$FNOX_BIN" export
+	assert_success
+	assert_output --partial "op-value"
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 0"
+}
+
+@test "daemon caches a value read with a configured token, not the default one" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	sed 's/^type = "1password"$/&\ntoken = "configured"/' fnox.toml >fnox.new && mv fnox.new fnox.toml
+
+	run "$FNOX_BIN" export
+	assert_success
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 1"
+	assert_output --partial "OTHER"
+}
