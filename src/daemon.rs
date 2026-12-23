@@ -558,18 +558,14 @@ pub async fn resolve_batch_with_context(
                 .filter(|(key, _)| foreground_keys.contains(*key))
                 .map(|(key, secret)| (key.clone(), secret.clone()))
                 .collect();
-            let all_secrets = config.get_secrets(profile)?;
-            let (foreground_values, fallbacks) = crate::secret_resolver::collect_fallbacks(
-                profile,
-                &all_secrets,
-                resolve_secrets_batch_with_pre_resolved(
+            let (foreground_values, fallbacks) =
+                crate::secret_resolver::collect_fallbacks(resolve_secrets_batch_with_pre_resolved(
                     config,
                     profile,
                     &foreground_secrets,
                     &cached_values,
-                ),
-            )
-            .await;
+                ))
+                .await;
             let mut foreground_values = foreground_values?;
             let mut values = IndexMap::new();
             for key in secrets.keys() {
@@ -729,10 +725,7 @@ pub async fn resolve_one_with_context(
             ..
         } => {
             log_cache_misses(&cache_misses);
-            let all_secrets = config.get_secrets(profile)?;
             let (value, fallbacks) = crate::secret_resolver::collect_fallbacks(
-                profile,
-                &all_secrets,
                 crate::secret_resolver::resolve_secret(config, profile, key, secret_config),
             )
             .await;
@@ -2374,10 +2367,7 @@ async fn resolve_with_cache_tracking(
                 }
             }
         };
-        let all_secrets = config.get_secrets(profile)?;
         let ((resolved, problems), fallbacks) = crate::secret_resolver::collect_fallbacks(
-            profile,
-            &all_secrets,
             crate::secret_resolver::collect_problems(false, resolve),
         )
         .await;

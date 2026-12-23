@@ -971,3 +971,59 @@ EOF
 	run "$FNOX_BIN" daemon status --verbose
 	assert_output --partial "cached_entries: 3"
 }
+
+# A `pass` that fails until there is a value file, and an `op` that always works
+write_fallback_daemon_config() {
+	export FNOX_DAEMON_TEST_VALUE="$TEST_TEMP_DIR/value"
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	printf '#!/usr/bin/env bash\ncat "$FNOX_DAEMON_TEST_VALUE"\n' >"$TEST_TEMP_DIR/bin/pass"
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/pass" "$TEST_TEMP_DIR/bin/op"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
+	cat >fnox.toml <<CONFIG
+root = true
+
+[daemon]
+enabled = true
+
+[providers.pass]
+type = "password-store"
+
+[providers.op]
+type = "1password"
+
+[secrets]
+$1
+CONFIG
+}
+
+@test "daemon caches a value whose default mentions a fallback but was not used" {
+	write_fallback_daemon_config 'WARNED = { provider = "pass", value = "warned", default = "backup" }
+GOOD = { provider = "op", value = "op://vault/item/field", default = "${WARNED}" }'
+
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive export
+		assert_success
+		assert_output --partial "op-value"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 1"
+		assert_output --partial "GOOD"
+		"$FNOX_BIN" daemon stop >/dev/null
+	done
+}
+
+@test "daemon does not cache a value read with a provider token that was a default" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }
+BUILT = { default = "url-${OTHER}" }'
+
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive export
+		assert_success
+		assert_output --partial "url-op-value"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 0"
+		"$FNOX_BIN" daemon stop >/dev/null
+	done
+}

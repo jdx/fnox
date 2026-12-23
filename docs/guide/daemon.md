@@ -114,7 +114,8 @@ The cache is also dropped automatically when:
 - a config file, the selected profile, a provider setting, or a relevant `FNOX_*` or provider credential variable (such as `AWS_*`) changes.
 
 A `default` used because a provider read failed is not cached, and neither is a
-`default` built from it. The next read tries the provider again, and warns again
+value read with it, such as a `default` built from it or a secret whose provider
+took its token from it. The next read tries the provider again, and warns again
 if it still fails.
 
 ## Expire cached secrets

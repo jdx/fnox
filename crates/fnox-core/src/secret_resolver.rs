@@ -434,36 +434,26 @@ tokio::task_local! {
 }
 
 /// Runs `future` and returns the keys of the secrets whose `default` covered a
-/// failed provider read, with those whose `default` is built from one of them.
-/// Such values stand in for the real ones, so must not be cached. `secrets`
-/// holds every secret a `default` may refer to.
-pub async fn collect_fallbacks<F: std::future::Future>(
-    profile: &[String],
-    secrets: &IndexMap<String, SecretConfig>,
-    future: F,
-) -> (F::Output, HashSet<String>) {
+/// failed provider read, with those read using one of them: through a `default`
+/// that was rendered from it, or a provider that found it in the environment.
+/// Such values stand in for the real ones, so must not be cached.
+pub async fn collect_fallbacks<F: std::future::Future>(future: F) -> (F::Output, HashSet<String>) {
     let fallbacks = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
     // Boxed, so the layer does not add to the stack of the task that runs it
     let output = FALLBACKS.scope(fallbacks.clone(), Box::pin(future)).await;
-    let mut keys = std::mem::take(&mut *fallbacks.lock().unwrap_or_else(|e| e.into_inner()));
-    loop {
-        let built: Vec<String> = secrets
-            .iter()
-            .filter(|(key, secret)| {
-                !keys.contains(*key)
-                    && secret.default.as_deref().is_some_and(|default| {
-                        default_references(profile, key, default)
-                            .iter()
-                            .any(|reference| keys.contains(reference))
-                    })
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        if built.is_empty() {
-            return (output, keys);
+    let keys = std::mem::take(&mut *fallbacks.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, keys)
+}
+
+/// Counts `key` as a fallback when any of the `inputs` its value was read with
+/// is one.
+fn note_built_on_fallback<'a>(key: &str, inputs: impl IntoIterator<Item = &'a str>) {
+    let _ = FALLBACKS.try_with(|fallbacks| {
+        let mut fallbacks = fallbacks.lock().unwrap_or_else(|e| e.into_inner());
+        if inputs.into_iter().any(|input| fallbacks.contains(input)) {
+            fallbacks.insert(key.to_string());
         }
-        keys.extend(built);
-    }
+    });
 }
 
 /// Runs `future`, collecting the per-secret problems that resolution would
@@ -854,6 +844,12 @@ async fn resolve_interpolated_default_value(
         return Ok(Some(value));
     }
     let resolved_context: HashMap<String, Option<String>> = resolved.into_iter().collect();
+    note_built_on_fallback(
+        key,
+        extract_default_references(&default)
+            .iter()
+            .map(String::as_str),
+    );
     let default = render_default_template(key, &default, &resolved_context)?;
     Ok(Some(apply_post_processing(default, secret_config)?))
 }
@@ -1108,6 +1104,12 @@ fn resolve_default_value(
     tracing::debug!("Using default value for secret '{}'", key);
     let default = rendered_default(profile, key, default)?;
     let value = if has_default_interpolation(&default) {
+        note_built_on_fallback(
+            key,
+            extract_default_references(&default)
+                .iter()
+                .map(String::as_str),
+        );
         render_default_template(key, &default, resolved_so_far)?
     } else {
         default.into_owned()
@@ -1344,6 +1346,16 @@ async fn resolve_secrets_batch_in_scope(
                 &temp_results,
             )
             .await?;
+
+            // A provider that found a stand-in in the environment read with it
+            for (key, value) in &level_results {
+                if value.is_some()
+                    && let Some((provider_name, _)) = secret_provider.get(key)
+                    && let Some(provider) = providers.get(provider_name)
+                {
+                    note_built_on_fallback(key, provider.env_dependencies().iter().copied());
+                }
+            }
 
             // Set resolved env vars so next level's providers can see them
             for (key, value) in &level_results {
