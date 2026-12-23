@@ -415,6 +415,62 @@ pub async fn resolve_batch(
     .await
 }
 
+/// The secrets this process has read from a `default` that covered a failed
+/// read. A credential among them may be in the environment, so every request to
+/// the daemon names those it isn't reading again.
+static FALLBACKS_READ: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The fallbacks put into this process's environment. Reading one again does
+/// not take the backup value out of it, so these marks stay.
+static FALLBACKS_IN_ENV: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Call when setting the value of `key` in this process's environment.
+pub(crate) fn note_loaded_into_env(key: &str) {
+    let marks = FALLBACKS_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if marks.contains(key) {
+        let mut in_env = FALLBACKS_IN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        in_env.insert(key.to_string());
+    }
+}
+
+/// The fallbacks a read starts from: those in the environment, and those among
+/// secrets other than the ones about to be `read`, whose marks it decides
+/// afresh. A provider may have recovered since.
+fn fallbacks_besides<'a>(read: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut fallbacks = FALLBACKS_READ
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for key in read {
+        fallbacks.remove(key);
+    }
+    let in_env = FALLBACKS_IN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    fallbacks.extend(in_env.iter().cloned());
+    fallbacks.into_iter().collect()
+}
+
+/// Updates the marks after a read: a secret that now has a value loses its old
+/// mark, unless it is among the `fallbacks` of this read.
+fn note_fallbacks_read<'a>(
+    with_value: impl IntoIterator<Item = &'a str>,
+    fallbacks: impl IntoIterator<Item = String>,
+) {
+    let mut marks = FALLBACKS_READ.lock().unwrap_or_else(|e| e.into_inner());
+    for key in with_value {
+        marks.remove(key);
+    }
+    marks.extend(fallbacks);
+}
+
+fn keys_with_value(values: &IndexMap<String, Option<String>>) -> impl Iterator<Item = &str> {
+    values
+        .iter()
+        .filter(|(_, value)| value.is_some())
+        .map(|(key, _)| key.as_str())
+}
+
 /// Resolve in this process, without the daemon.
 async fn resolve_batch_here(
     ctx: &ResolveContext,
@@ -505,6 +561,7 @@ pub async fn resolve_batch_with_context(
         env: crate::env::utf8_vars().collect(),
         timeout_ms: timeout_ms(),
         lenient: crate::secret_resolver::collecting_leniently(),
+        fallbacks: fallbacks_besides(secrets.keys().map(String::as_str)),
     };
 
     // The daemon applies the deadline to the reads it makes itself, which
@@ -531,10 +588,12 @@ pub async fn resolve_batch_with_context(
             warnings,
             cache_misses,
             default_inputs,
+            fallbacks,
         } => {
             log_cache_misses(&cache_misses);
             relay_warnings(warnings);
             crate::secret_resolver::note_default_inputs(default_inputs);
+            note_fallbacks_read(keys_with_value(&values), fallbacks);
             Ok(values)
         }
         Response::ResolveInForeground {
@@ -568,8 +627,16 @@ pub async fn resolve_batch_with_context(
                 &foreground_secrets,
                 &cached_values,
             );
-            let (foreground_values, incomplete) =
-                crate::secret_resolver::collect_incomplete_defaults(resolve).await;
+            let ((foreground_values, incomplete), fallbacks) =
+                crate::secret_resolver::collect_fallbacks_after(
+                    fallbacks_besides(secrets.keys().map(String::as_str))
+                        .into_iter()
+                        .collect(),
+                    crate::secret_resolver::collect_incomplete_defaults(resolve),
+                )
+                .await;
+            // Before the `?`, so a failed batch keeps the marks it added
+            note_fallbacks_read([], fallbacks.iter().cloned());
             let mut foreground_values = foreground_values?;
             let mut values = IndexMap::new();
             for key in secrets.keys() {
@@ -579,6 +646,7 @@ pub async fn resolve_batch_with_context(
                     values.insert(key.clone(), value);
                 }
             }
+            note_fallbacks_read(keys_with_value(&values), fallbacks.iter().cloned());
             audit_reads(
                 config,
                 profile,
@@ -606,7 +674,9 @@ pub async fn resolve_batch_with_context(
                     values
                         .iter()
                         .filter(|(key, _)| {
-                            !cached_keys.contains(*key) && !incomplete.contains(*key)
+                            !cached_keys.contains(*key)
+                                && !incomplete.contains(*key)
+                                && !fallbacks.contains(*key)
                         })
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect(),
@@ -697,6 +767,7 @@ pub async fn resolve_one_with_context(
         key: key.to_string(),
         env: crate::env::utf8_vars().collect(),
         timeout_ms: timeout_ms(),
+        fallbacks: fallbacks_besides([key]),
     };
 
     // The daemon applies the deadline to the reads it makes itself, which
@@ -722,10 +793,12 @@ pub async fn resolve_one_with_context(
             warnings,
             cache_misses,
             default_inputs,
+            fallbacks,
         } => {
             log_cache_misses(&cache_misses);
             relay_warnings(warnings);
             crate::secret_resolver::note_default_inputs(default_inputs);
+            note_fallbacks_read(keys_with_value(&values), fallbacks);
             Ok(values.swap_remove(key).flatten())
         }
         Response::ResolveInForeground {
@@ -737,8 +810,13 @@ pub async fn resolve_one_with_context(
             log_cache_misses(&cache_misses);
             let resolve =
                 crate::secret_resolver::resolve_secret(config, profile, key, secret_config);
-            let (value, incomplete) =
-                crate::secret_resolver::collect_incomplete_defaults(resolve).await;
+            let ((value, incomplete), fallbacks) = crate::secret_resolver::collect_fallbacks_after(
+                fallbacks_besides([key]).into_iter().collect(),
+                crate::secret_resolver::collect_incomplete_defaults(resolve),
+            )
+            .await;
+            let read = matches!(value, Ok(Some(_))).then_some(key);
+            note_fallbacks_read(read, fallbacks.iter().cloned());
             let value = value?;
             audit_one(
                 config,
@@ -764,9 +842,12 @@ pub async fn resolve_one_with_context(
                 env: one_request.env,
                 timeout_ms: one_request.timeout_ms,
                 lenient: false,
+                fallbacks: one_request.fallbacks,
             };
-            // A `default` used because the read timed out is not cached
+            // A `default` that covered a failed read, or a timed-out one, is
+            // not cached
             if !fnox_core::read_timeout::fired()
+                && !fallbacks.contains(key)
                 && !incomplete.contains(key)
                 && let Err(error) =
                     store_foreground_values(ctx, config, batch_request, fingerprint, epoch, values)
@@ -1843,7 +1924,7 @@ async fn process_request(
                         cache_misses: foreground.cache_misses,
                     });
                 }
-                let ((values, cached, warnings, cache_misses), default_inputs) =
+                let ((values, cached, warnings, cache_misses, fallbacks), default_inputs) =
                     resolve_with_default_inputs(
                         &config,
                         &req.profile,
@@ -1867,6 +1948,7 @@ async fn process_request(
                     warnings,
                     cache_misses,
                     default_inputs,
+                    fallbacks,
                 })
             })
             .await
@@ -1893,6 +1975,7 @@ async fn process_request(
                         warnings: Vec::new(),
                         cache_misses: Vec::new(),
                         default_inputs: Vec::new(),
+                        fallbacks: Vec::new(),
                     });
                 };
                 // StoreResolved keys the cache on `get_secrets()`, which applies the
@@ -1912,6 +1995,7 @@ async fn process_request(
                     env: req.env,
                     timeout_ms: req.timeout_ms,
                     lenient: false,
+                    fallbacks: req.fallbacks,
                 };
                 let secrets = [(req.key, secret_config)].into_iter().collect();
                 if let Some(foreground) = foreground_resolution_if_needed(
@@ -1931,7 +2015,7 @@ async fn process_request(
                         cache_misses: foreground.cache_misses,
                     });
                 }
-                let ((values, cached, warnings, cache_misses), default_inputs) =
+                let ((values, cached, warnings, cache_misses, fallbacks), default_inputs) =
                     resolve_with_default_inputs(
                         &config,
                         &batch_req.profile,
@@ -1955,6 +2039,7 @@ async fn process_request(
                     warnings,
                     cache_misses,
                     default_inputs,
+                    fallbacks,
                 })
             })
             .await
@@ -2317,6 +2402,7 @@ type CacheTrackedValues = (
     HashSet<String>,
     Vec<ResolveWarning>,
     Vec<String>,
+    Vec<String>,
 );
 
 /// As [`resolve_with_cache`], also returning the names served from the cache.
@@ -2380,6 +2466,7 @@ async fn resolve_with_cache_tracking(
     }
 
     let mut warnings = Vec::new();
+    let mut fell_back = Vec::new();
     if !misses.is_empty() {
         // The daemon's stderr is not the user's, so the warnings resolution
         // would print go back to the client instead.
@@ -2402,9 +2489,15 @@ async fn resolve_with_cache_tracking(
                 }
             }
         };
-        let collected = crate::secret_resolver::collect_problems(req.lenient, resolve);
-        let ((resolved, problems), incomplete) =
-            crate::secret_resolver::collect_incomplete_defaults(collected).await;
+        // Boxed to keep it off the stack of the task that runs the request
+        let collected = crate::secret_resolver::collect_problems(req.lenient, Box::pin(resolve));
+        let (((resolved, problems), incomplete), fallbacks) =
+            crate::secret_resolver::collect_fallbacks_after(
+                req.fallbacks.iter().cloned().collect(),
+                crate::secret_resolver::collect_incomplete_defaults(collected),
+            )
+            .await;
+        fell_back = fallbacks.iter().cloned().collect();
         let resolved = match resolved {
             Ok(resolved) => resolved,
             // The client gets only the error's text, so it carries the
@@ -2433,8 +2526,10 @@ async fn resolve_with_cache_tracking(
             .collect();
         let mut state = state.lock().await;
         for (key, value) in resolved {
-            // A fallback used because a read timed out is not cached
+            // A `default` that covered a failed read is not cached, nor is one
+            // built from it. A fallback used because a read timed out neither
             if let Some(cache_key) = miss_keys.remove(&key)
+                && !fallbacks.contains(&key)
                 && !incomplete.contains(&key)
                 && !rejected_unless_lenient
                 && !fnox_core::read_timeout::fired()
@@ -2461,7 +2556,7 @@ async fn resolve_with_cache_tracking(
             ordered.insert(key.clone(), value);
         }
     }
-    Ok((ordered, cached_keys, warnings, cache_misses))
+    Ok((ordered, cached_keys, warnings, cache_misses, fell_back))
 }
 
 /// Prints, on the client, the warnings the daemon hit while resolving.
@@ -3276,6 +3371,31 @@ pub fn parse_duration(value: &str) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_later_read_decides_a_fallback_mark_afresh() {
+        use super::{fallbacks_besides, note_fallbacks_read, note_loaded_into_env};
+        // The marks are process-wide, so look only at names no other test uses
+        let marked = || {
+            let mut marks = fallbacks_besides([]);
+            marks.retain(|key| key.starts_with("MARK_"));
+            marks
+        };
+        note_fallbacks_read([], ["MARK_A".to_string(), "MARK_B".to_string()]);
+        // A request leaves out what it is about to read, and no more
+        assert!(!fallbacks_besides(["MARK_A"]).contains(&"MARK_A".to_string()));
+        assert!(fallbacks_besides(["MARK_A"]).contains(&"MARK_B".to_string()));
+        // Still a fallback, then recovered. A read with no value changes nothing
+        note_fallbacks_read(["MARK_A"], ["MARK_A".to_string()]);
+        assert_eq!(marked(), ["MARK_A", "MARK_B"]);
+        note_fallbacks_read(["MARK_A"], []);
+        note_fallbacks_read([], []);
+        assert_eq!(marked(), ["MARK_B"]);
+        // Once in the environment, the backup outlasts a successful read
+        note_loaded_into_env("MARK_B");
+        note_fallbacks_read(["MARK_B"], []);
+        assert!(fallbacks_besides(["MARK_B"]).contains(&"MARK_B".to_string()));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn clearing_gives_up_on_a_daemon_that_never_answers() {
@@ -4007,6 +4127,7 @@ SYNCED = { provider = "remote", value = "a", sync = { provider = "local", value 
             env: Vec::new(),
             timeout_ms: None,
             lenient: false,
+            fallbacks: Vec::new(),
         }
     }
 

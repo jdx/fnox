@@ -1024,3 +1024,190 @@ EOT
 	assert_success
 	assert_output "from-second"
 }
+
+@test "daemon does not cache a default that covered a failed read" {
+	export FNOX_DAEMON_TEST_VALUE="$TEST_TEMP_DIR/value"
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	cat >"$TEST_TEMP_DIR/bin/pass" <<'EOF'
+#!/usr/bin/env bash
+cat "$FNOX_DAEMON_TEST_VALUE"
+EOF
+	chmod +x "$TEST_TEMP_DIR/bin/pass"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	cat >fnox.toml <<'EOF'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+WARNED = { provider = "pass", value = "warned", default = "backup" }
+SILENT = { provider = "pass", value = "silent", default = "quiet", if_missing = "ignore" }
+BUILT = { default = "url-${WARNED}" }
+EOF
+
+	# The read fails: there is no value file yet
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive export
+		assert_success
+		assert_output --partial "url-backup"
+		assert_output --partial "quiet"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 0"
+	done
+	run "$FNOX_BIN" get WARNED
+	assert_output --partial "backup"
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 0"
+
+	# Once it works again, nothing stale is served
+	echo real >"$FNOX_DAEMON_TEST_VALUE"
+	run "$FNOX_BIN" export
+	assert_success
+	assert_output --partial "url-real"
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 3"
+}
+
+# A `pass` that fails until there is a value file, and an `op` that always works
+write_fallback_daemon_config() {
+	export FNOX_DAEMON_TEST_VALUE="$TEST_TEMP_DIR/value"
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	printf '#!/usr/bin/env bash\ncat "$FNOX_DAEMON_TEST_VALUE"\n' >"$TEST_TEMP_DIR/bin/pass"
+	printf '#!/usr/bin/env bash\necho op-value\n' >"$TEST_TEMP_DIR/bin/op"
+	chmod +x "$TEST_TEMP_DIR/bin/pass" "$TEST_TEMP_DIR/bin/op"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	unset OP_SERVICE_ACCOUNT_TOKEN FNOX_OP_SERVICE_ACCOUNT_TOKEN
+	cat >fnox.toml <<CONFIG
+root = true
+
+[daemon]
+enabled = true
+
+[providers.pass]
+type = "password-store"
+
+[providers.op]
+type = "1password"
+
+[secrets]
+$1
+CONFIG
+}
+
+@test "daemon caches a value whose default mentions a fallback but was not used" {
+	write_fallback_daemon_config 'WARNED = { provider = "pass", value = "warned", default = "backup" }
+GOOD = { provider = "op", value = "op://vault/item/field", default = "${WARNED}" }'
+
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive export
+		assert_success
+		assert_output --partial "op-value"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 1"
+		assert_output --partial "GOOD"
+		"$FNOX_BIN" daemon stop >/dev/null
+	done
+}
+
+@test "daemon does not cache a value read with a provider token that was a default" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }
+BUILT = { default = "url-${OTHER}" }'
+
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive export
+		assert_success
+		assert_output --partial "url-op-value"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 0"
+		"$FNOX_BIN" daemon stop >/dev/null
+	done
+}
+
+@test "daemon get retried with a default token does not serve it after recovery" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	printf '#!/bin/sh\n[ -n "$OP_SERVICE_ACCOUNT_TOKEN" ] || exit 1\necho "with-$OP_SERVICE_ACCOUNT_TOKEN"\n' >"$TEST_TEMP_DIR/bin/op"
+
+	run --separate-stderr "$FNOX_BIN" --non-interactive get OTHER
+	assert_success
+	assert_output "with-backup"
+
+	echo real >"$FNOX_DAEMON_TEST_VALUE"
+	run --separate-stderr "$FNOX_BIN" --non-interactive get OTHER
+	assert_success
+	assert_output "with-real"
+}
+
+@test "daemon does not cache cycle members read with a default provider token" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+X = { provider = "op", value = "op://vault/item/x", default = "${Y}" }
+Y = { provider = "op", value = "op://vault/item/y", default = "${X}" }'
+
+	run "$FNOX_BIN" export
+	assert_success
+	assert_output --partial "op-value"
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 0"
+}
+
+@test "daemon caches a value read with a configured token, not the default one" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	awk '{ print } $0 == "type = \"1password\"" { print "token = \"configured\"" }' fnox.toml >fnox.new && mv fnox.new fnox.toml
+
+	run "$FNOX_BIN" export
+	assert_success
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 1"
+	assert_output --partial "OTHER"
+}
+
+@test "daemon get does not cache a value read with a token the client took from a default" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive get OTHER
+		assert_success
+		assert_output --partial "op-value"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 0"
+		"$FNOX_BIN" daemon stop >/dev/null
+	done
+}
+
+@test "daemon does not cache a value whose provider token was read with a default token" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+BWS_ACCESS_TOKEN = { provider = "op", value = "op://vault/item/bws" }
+OTHER = { provider = "op2", value = "op://vault/item/field" }'
+	cat >>fnox.toml <<'CONFIG'
+
+[providers.op2]
+type = "1password"
+token = { secret = "BWS_ACCESS_TOKEN" }
+CONFIG
+
+	run "$FNOX_BIN" --non-interactive get OTHER
+	assert_success
+	run "$FNOX_BIN" daemon status --verbose
+	refute_output --partial "OTHER"
+}
+
+@test "daemon does not cache a value read with a loaded default token after the token recovers" {
+	write_fallback_daemon_config 'OP_SERVICE_ACCOUNT_TOKEN = { provider = "pass", value = "token", default = "backup" }
+OTHER = { provider = "op", value = "op://vault/item/field" }'
+	printf '#!/bin/sh\necho "with-$OP_SERVICE_ACCOUNT_TOKEN"\n' >"$TEST_TEMP_DIR/bin/op"
+	# The token's first read fails, and every later one succeeds
+	printf '#!/bin/sh\nif [ -e "%s/failed" ]; then echo real; else touch "%s/failed"; exit 1; fi\n' \
+		"$TEST_TEMP_DIR" "$TEST_TEMP_DIR" >"$TEST_TEMP_DIR/bin/pass"
+
+	run env GITHUB_ACTIONS=true CI=true "$FNOX_BIN" --non-interactive ci-redact
+	assert_success
+	run "$FNOX_BIN" daemon status --verbose
+	refute_output --partial "OTHER"
+}

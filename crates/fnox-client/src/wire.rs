@@ -107,6 +107,11 @@ pub struct ResolveBatchRequest {
     /// by older daemons, which fail it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lenient: bool,
+    /// Secrets an earlier request of this caller read from a `default` that
+    /// covered a failed read. `env` may hold such a value, so nothing read with
+    /// one is cached. Holds names only. Ignored by older daemons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<String>,
 }
 
 /// One cached secret as `Status` reports it. Never carries the value.
@@ -155,6 +160,9 @@ pub struct ResolveOneRequest {
     /// without a timeout and ignored by older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// As [`ResolveBatchRequest::fallbacks`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -215,6 +223,11 @@ pub enum Response {
         /// resolving. Holds names only. Absent from older daemons.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         default_inputs: Vec<String>,
+        /// The requested secrets, or ones read for them, whose value is a
+        /// `default` that covered a failed read. Holds names only. Absent from
+        /// older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fallbacks: Vec<String>,
     },
     ResolveInForeground {
         fingerprint: String,
@@ -370,12 +383,14 @@ impl fmt::Debug for Response {
                 warnings,
                 cache_misses,
                 default_inputs,
+                fallbacks,
             } => f
                 .debug_struct("Resolved")
                 .field("values", &KeysOf(values))
                 .field("warnings", warnings)
                 .field("cache_misses", cache_misses)
                 .field("default_inputs", default_inputs)
+                .field("fallbacks", fallbacks)
                 .finish(),
             Self::ResolveInForeground {
                 fingerprint,
@@ -598,6 +613,7 @@ mod tests {
             include_all_modes: true,
             timeout_ms: None,
             lenient: false,
+            fallbacks: Vec::new(),
             env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
         }
     }
@@ -801,6 +817,7 @@ mod tests {
                     purpose: "get".to_string(),
                     key: "K".to_string(),
                     timeout_ms: None,
+                    fallbacks: Vec::new(),
                     env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
                 })
             ),
@@ -835,6 +852,7 @@ mod tests {
                     warnings: Vec::new(),
                     default_inputs: Vec::new(),
                     cache_misses: Vec::new(),
+                    fallbacks: Vec::new(),
                 }
             ),
             format!(

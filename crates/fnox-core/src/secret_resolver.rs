@@ -437,6 +437,124 @@ struct ProblemSink {
 
 tokio::task_local! {
     static PROBLEMS: ProblemSink;
+    /// The secrets whose `default` covered a failed provider read.
+    static FALLBACKS: std::sync::Arc<std::sync::Mutex<HashSet<String>>>;
+}
+
+/// Runs `future` and returns the keys of the secrets whose `default` covered a
+/// failed provider read, with those read using one of them: through a `default`
+/// that was rendered from it, or a provider that found it in the environment.
+/// Such values stand in for the real ones, so must not be cached.
+pub async fn collect_fallbacks<F: std::future::Future>(future: F) -> (F::Output, HashSet<String>) {
+    collect_fallbacks_after(HashSet::new(), future).await
+}
+
+/// [`collect_fallbacks`], for a resolution that reads the environment an earlier
+/// one left `known` fallbacks in, such as a credential it loaded. They are
+/// returned along with the new ones.
+pub async fn collect_fallbacks_after<F: std::future::Future>(
+    known: HashSet<String>,
+    future: F,
+) -> (F::Output, HashSet<String>) {
+    let fallbacks = std::sync::Arc::new(std::sync::Mutex::new(known));
+    // Boxed, so the layer does not add to the stack of the task that runs it
+    let output = FALLBACKS.scope(fallbacks.clone(), Box::pin(future)).await;
+    let keys = std::mem::take(&mut *fallbacks.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, keys)
+}
+
+/// Counts `key` as a fallback when any of the `inputs` its value was read with
+/// is one. Returns whether it was newly counted.
+fn note_built_on_fallback<'a>(key: &str, inputs: impl IntoIterator<Item = &'a str>) -> bool {
+    FALLBACKS
+        .try_with(|fallbacks| {
+            let mut fallbacks = fallbacks.lock().unwrap_or_else(|e| e.into_inner());
+            inputs.into_iter().any(|input| fallbacks.contains(input))
+                && fallbacks.insert(key.to_string())
+        })
+        .unwrap_or(false)
+}
+
+/// Records the values whose provider found a fallback in the environment and
+/// read with it.
+fn note_read_with_fallback(
+    providers: &IndexMap<String, ProviderConfig>,
+    secret_provider: &HashMap<String, (String, String)>,
+    values: &HashMap<String, Option<String>>,
+) {
+    let read: Vec<(&String, Vec<String>)> = values
+        .iter()
+        .filter(|(_, value)| value.is_some())
+        .filter_map(|(key, _)| {
+            let (provider_name, _) = secret_provider.get(key)?;
+            Some((key, fallback_inputs(providers.get(provider_name)?)))
+        })
+        .collect();
+    // One of these may have been read with another, in no particular order, so
+    // go again until nothing more is marked
+    let mut marked = true;
+    while marked {
+        marked = false;
+        for (key, inputs) in &read {
+            marked |= note_built_on_fallback(key, inputs.iter().map(String::as_str));
+        }
+    }
+}
+
+/// Counts `key`, read on its own or on the way to setting up another provider,
+/// as a fallback when what its own `provider` read it with is one.
+pub(crate) fn note_read_through(key: &str, provider: &ProviderConfig) {
+    let inputs = fallback_inputs(provider);
+    note_built_on_fallback(key, inputs.iter().map(String::as_str));
+}
+
+/// What a provider may read its credentials from, for spotting a read made with
+/// a fallback: the environment variables it consults, minus those a credential
+/// in its own config overrides, and the secrets its config refers to.
+fn fallback_inputs(provider: &ProviderConfig) -> Vec<String> {
+    let fields = serde_json::to_value(provider).unwrap_or_default();
+    // Only where the environment can't be read instead: a wrong exclusion
+    // caches a backup value, a missed one only reads again. An empty literal
+    // may count as unset, a template may render empty, and so may a referenced
+    // `bot_token`. Vault drops a referenced token it can replace by logging in.
+    let configured = |field: &str| match fields.get(field) {
+        Some(serde_json::Value::String(literal)) => {
+            !literal.is_empty() && !crate::template::has_marker(literal)
+        }
+        Some(value) => {
+            field == "token" && !value.is_null() && fields["credential_command"].is_null()
+        }
+        None => false,
+    };
+    // These two read the password variables before their configured password
+    let env_first = matches!(
+        fields.get("type").and_then(|t| t.as_str()),
+        Some("keepass" | "enpass")
+    );
+    // Each credential field, with how the variables it overrides end
+    let overridden: Vec<&str> = [
+        ("token", "_TOKEN"),
+        ("bot_token", "_BOT_TOKEN"),
+        ("api_key", "_API_KEY"),
+        ("password", "_PASSWORD"),
+    ]
+    .into_iter()
+    .filter(|(field, _)| configured(field) && !(env_first && *field == "password"))
+    .map(|(_, suffix)| suffix)
+    .collect();
+    let referenced = fields
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.values())
+        .filter_map(|value| value.get("secret")?.as_str());
+    provider
+        .env_dependencies()
+        .iter()
+        .copied()
+        .filter(|name| !overridden.iter().any(|suffix| name.ends_with(suffix)))
+        .chain(referenced)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Runs `future`, collecting the per-secret problems that resolution would
@@ -644,6 +762,13 @@ pub fn handle_provider_error(
 }
 
 fn log_provider_default_fallback(key: &str, error: &FnoxError, if_missing: IfMissing) {
+    // Noted whether or not it is reported
+    let _ = FALLBACKS.try_with(|fallbacks| {
+        fallbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_string());
+    });
     if if_missing == IfMissing::Ignore
         || matches!(
             error,
@@ -897,6 +1022,12 @@ async fn resolve_interpolated_default_value(
         return Ok(Some(value));
     }
     let resolved_context: HashMap<String, Option<String>> = resolved.into_iter().collect();
+    note_built_on_fallback(
+        key,
+        extract_default_references(&default)
+            .iter()
+            .map(String::as_str),
+    );
     let default = render_default_template(key, &default, &resolved_context)?;
     Ok(Some(apply_post_processing(default, secret_config)?))
 }
@@ -917,7 +1048,7 @@ async fn resolve_secret_raw(
     } else {
         crate::providers::unlocking::for_secrets(
             vec![key.to_string()],
-            try_resolve_from_provider(config, profile, secret_config),
+            try_resolve_from_provider(config, profile, key, secret_config),
         )
         .await
     };
@@ -983,6 +1114,7 @@ async fn read_forwarded(key: &str) -> Result<String> {
 async fn try_resolve_from_provider(
     config: &Config,
     profile: &[String],
+    key: &str,
     secret_config: &SecretConfig,
 ) -> Result<Option<String>> {
     // If a sync cache exists, resolve from the sync provider/value instead
@@ -1015,14 +1147,18 @@ async fn try_resolve_from_provider(
     })?;
 
     // Try to resolve the secret, with auth retry on failure
-    try_resolve_with_auth_retry(
+    let value = try_resolve_with_auth_retry(
         config,
         profile,
         &provider_name,
         provider_config,
         &provider_value,
     )
-    .await
+    .await?;
+    if value.is_some() {
+        note_read_through(key, provider_config);
+    }
+    Ok(value)
 }
 
 /// Attempts to resolve a secret from a provider, with optional auth retry.
@@ -1152,6 +1288,12 @@ fn resolve_default_value(
     note_default_use(profile, key, secret_config);
     let default = rendered_default(profile, key, default)?;
     let value = if has_default_interpolation(&default) {
+        note_built_on_fallback(
+            key,
+            extract_default_references(&default)
+                .iter()
+                .map(String::as_str),
+        );
         render_default_template(key, &default, resolved_so_far)?
     } else {
         default.into_owned()
@@ -1403,6 +1545,7 @@ async fn resolve_secrets_batch_in_scope(
             )
             .await?;
 
+            note_read_with_fallback(&providers, &secret_provider, &level_results);
             if collecting_leniently() {
                 for (key, value) in &level_results {
                     let is_required = || {
@@ -1478,6 +1621,7 @@ async fn resolve_secrets_batch_in_scope(
                 &temp_results,
             )
             .await?;
+            note_read_with_fallback(&providers, &secret_provider, &level_results);
             temp_results.extend(level_results);
         }
         temp_results.extend(unreadable.into_iter().map(|key| (key, None)));
@@ -3290,5 +3434,90 @@ APP = { default = "pg://${HIDDEN}@db" }
 "#,
         );
         assert_eq!(closure_keys(&config, &secrets, &["APP"]), ["HIDDEN", "APP"]);
+    }
+
+    #[test]
+    fn a_configured_password_hides_the_variable_only_where_it_wins() {
+        let inputs = |toml: &str| fallback_inputs(&toml_edit::de::from_str(toml).unwrap());
+        let mut env_first = vec!["keepass\"\ndatabase = \"a.kdbx"];
+        // A provider left out of the build lists no variables
+        if cfg!(feature = "enpass") {
+            env_first.push("enpass\"\nvault = \"v");
+        }
+        for provider in env_first {
+            let inputs = inputs(&format!("type = \"{provider}\"\npassword = \"p\""));
+            assert!(
+                inputs.iter().any(|name| name.ends_with("_PASSWORD")),
+                "{inputs:?}"
+            );
+        }
+        let inputs = inputs("type = \"1password\"\ntoken = \"t\"");
+        assert!(
+            !inputs.iter().any(|name| name.ends_with("_TOKEN")),
+            "{inputs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fallback_is_followed_through_a_chain_of_credentials() {
+        // S1 reads with the environment token, and each later one with a token
+        // taken from the one before it
+        let mut providers = IndexMap::new();
+        let mut secret_provider = HashMap::new();
+        let mut values = HashMap::new();
+        for i in 1..=16 {
+            let token = match i {
+                1 => String::new(),
+                _ => format!("\ntoken = {{ secret = \"S{}\" }}", i - 1),
+            };
+            let provider = toml_edit::de::from_str(&format!("type = \"1password\"{token}"));
+            providers.insert(format!("p{i}"), provider.unwrap());
+            secret_provider.insert(format!("S{i}"), (format!("p{i}"), "ref".to_string()));
+            values.insert(format!("S{i}"), Some("value".to_string()));
+        }
+
+        let ((), fallbacks) = collect_fallbacks(async {
+            FALLBACKS.with(|fallbacks| {
+                let mut fallbacks = fallbacks.lock().unwrap();
+                fallbacks.insert("OP_SERVICE_ACCOUNT_TOKEN".to_string());
+            });
+            note_read_with_fallback(&providers, &secret_provider, &values);
+        })
+        .await;
+
+        assert_eq!(fallbacks.len(), 17);
+    }
+
+    #[test]
+    fn a_configured_credential_overrides_its_fallback_variables() {
+        let inputs = |toml: &str| fallback_inputs(&toml_edit::de::from_str(toml).unwrap());
+        let has = |inputs: &[String], name: &str| inputs.iter().any(|input| input == name);
+
+        let unset = inputs("type = \"1password\"");
+        assert!(has(&unset, "OP_SERVICE_ACCOUNT_TOKEN"));
+
+        let literal = inputs("type = \"1password\"\ntoken = \"t\"");
+        assert!(!has(&literal, "OP_SERVICE_ACCOUNT_TOKEN"));
+
+        let referenced = inputs("type = \"1password\"\ntoken = { secret = \"TOK\" }");
+        assert!(!has(&referenced, "OP_SERVICE_ACCOUNT_TOKEN"));
+        assert!(has(&referenced, "TOK"));
+
+        let foks = inputs("type = \"foks\"\nbot_token = \"t\"");
+        assert!(!has(&foks, "FOKS_BOT_TOKEN"));
+        assert!(!has(&foks, "FNOX_FOKS_BOT_TOKEN"));
+        assert!(has(&foks, "FOKS_HOST"));
+
+        let empty = inputs("type = \"foks\"\nbot_token = \"\"");
+        assert!(has(&empty, "FOKS_BOT_TOKEN"));
+
+        let templated = inputs("type = \"foks\"\nbot_token = \"{{ '' }}\"");
+        assert!(has(&templated, "FOKS_BOT_TOKEN"));
+
+        let saved_login = inputs(
+            "type = \"vault\"\ntoken = { secret = \"TOK\" }\ncredential_command = \"login\"",
+        );
+        assert!(has(&saved_login, "VAULT_TOKEN"));
+        assert!(has(&saved_login, "TOK"));
     }
 }
