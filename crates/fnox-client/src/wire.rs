@@ -102,6 +102,11 @@ pub struct ResolveBatchRequest {
     /// without a timeout and ignored by older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// When true, a secret whose `if_missing` is `error` is reported as a
+    /// warning and left without a value instead of failing the batch. Ignored
+    /// by older daemons, which fail it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lenient: bool,
 }
 
 /// One cached secret as `Status` reports it. Never carries the value.
@@ -206,6 +211,10 @@ pub enum Response {
         /// the client's debug log. Absent from older daemons.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cache_misses: Vec<String>,
+        /// The secrets named by each `default` the daemon turned to while
+        /// resolving. Holds names only. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        default_inputs: Vec<String>,
     },
     ResolveInForeground {
         fingerprint: String,
@@ -283,6 +292,7 @@ impl fmt::Debug for ResolveBatchRequest {
             .field("keys", &self.keys)
             .field("include_all_modes", &self.include_all_modes)
             .field("timeout_ms", &self.timeout_ms)
+            .field("lenient", &self.lenient)
             .field("env", &Vars(&self.env))
             .finish()
     }
@@ -359,11 +369,13 @@ impl fmt::Debug for Response {
                 values,
                 warnings,
                 cache_misses,
+                default_inputs,
             } => f
                 .debug_struct("Resolved")
                 .field("values", &KeysOf(values))
                 .field("warnings", warnings)
                 .field("cache_misses", cache_misses)
+                .field("default_inputs", default_inputs)
                 .finish(),
             Self::ResolveInForeground {
                 fingerprint,
@@ -585,6 +597,7 @@ mod tests {
             keys: vec!["API_KEY".to_string()],
             include_all_modes: true,
             timeout_ms: None,
+            lenient: false,
             env: vec![("TOKEN".to_string(), "s3cr3t".to_string())],
         }
     }
@@ -631,6 +644,11 @@ mod tests {
         round_trip_response(
             r#"{"status":"resolved","values":{"A":null},"warnings":[{"key":"A","detail":"gone","message":"Error resolving secret 'A': gone"}]}"#,
         );
+    }
+
+    #[test]
+    fn resolved_default_inputs_are_optional_on_the_wire() {
+        round_trip_response(r#"{"status":"resolved","values":{"A":null},"default_inputs":["B"]}"#);
     }
 
     // A full clear keeps the wire shape older daemons expect. A keyed clear uses
@@ -815,6 +833,7 @@ mod tests {
                 Response::Resolved {
                     values: values(),
                     warnings: Vec::new(),
+                    default_inputs: Vec::new(),
                     cache_misses: Vec::new(),
                 }
             ),

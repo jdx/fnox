@@ -53,12 +53,20 @@ impl InfisicalProvider {
                 url: PROVIDER_URL.to_string(),
             })?;
 
+        let api_url = infisical_api_url();
+        // A token is good only for the login that produced it. The daemon
+        // serves callers with different credentials from one process.
+        // An unset URL and an empty one are different logins to the CLI
+        let login = ([client_id.clone(), client_secret.clone()], api_url.clone());
+
         // Acquire lock for the entire check-and-login operation to prevent race condition
         // where multiple threads might all see no cached token and perform expensive login operations
         let mut cached_token = CACHED_LOGIN_TOKEN.lock().await;
 
         // Check if another thread cached a token while we were waiting for the lock
-        if let Some(token) = cached_token.as_ref() {
+        if let Some((cached_for, token)) = cached_token.as_ref()
+            && *cached_for == login
+        {
             tracing::debug!("Using cached login token");
             return Ok(token.clone());
         }
@@ -66,7 +74,7 @@ impl InfisicalProvider {
         tracing::debug!("Logging in with Universal Auth credentials");
 
         // Login with client credentials to get a token.
-        let mut cmd = login_command(&client_id, &client_secret, infisical_api_url().as_deref());
+        let mut cmd = login_command(&client_id, &client_secret, api_url.as_deref());
 
         let output = cmd.output().await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -107,7 +115,7 @@ impl InfisicalProvider {
             .to_string();
 
         // Cache the token (lock still held, preventing race condition)
-        *cached_token = Some(token.clone());
+        *cached_token = Some((login, token.clone()));
 
         tracing::debug!("Successfully logged in and cached token");
 
@@ -468,7 +476,10 @@ fn infisical_api_url() -> Option<String> {
 }
 
 // Cache login token to avoid repeated login calls
-static CACHED_LOGIN_TOKEN: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+/// The last login's client ID, client secret and API URL, with its token.
+type CachedLogin = (([String; 2], Option<String>), String);
+static CACHED_LOGIN_TOKEN: LazyLock<Mutex<Option<CachedLogin>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 const AUTH_ERROR_PATTERNS: &[&str] = &[
     "unauthorized",

@@ -9,7 +9,7 @@ use crate::suggest::{find_similar, format_suggestions};
 use indexmap::IndexMap;
 use miette::SourceSpan;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Extract a value from JSON using dot notation (e.g., "nested.path")
 /// Supports escaped dots: "foo\.bar" accesses the literal key "foo.bar"
@@ -158,6 +158,12 @@ fn render_default_template(
                 key, name, name
             ))
         })?;
+        let _ = INCOMPLETE.try_with(|incomplete| {
+            let mut incomplete = incomplete.lock().unwrap_or_else(|e| e.into_inner());
+            if value.is_none() || incomplete.contains(name) {
+                incomplete.insert(key.to_string());
+            }
+        });
         if let Some(value) = value {
             rendered.push_str(value);
         }
@@ -418,6 +424,8 @@ pub struct ResolutionProblem {
     pub detail: String,
     /// The line fnox prints for it.
     pub message: String,
+    /// Only a lenient resolution got past this: any other fails on it.
+    pub fatal: bool,
 }
 
 struct ProblemSink {
@@ -539,14 +547,84 @@ pub async fn collect_problems<F: std::future::Future>(
     (output, problems)
 }
 
+tokio::task_local! {
+    static DEFAULT_INPUTS: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>>;
+    static INCOMPLETE: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>>;
+}
+
+/// Runs `future`, also returning the secrets whose value came from a `default`
+/// that had to do without one of its inputs, directly or through another such
+/// secret. A cache must not keep them: a later hit would not read the missing
+/// input again, so its failure would go unreported.
+pub async fn collect_incomplete_defaults<F: std::future::Future>(
+    future: F,
+) -> (F::Output, BTreeSet<String>) {
+    let incomplete = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    // Boxed for the same reason as in [`collect_default_inputs`]
+    let output = INCOMPLETE.scope(incomplete.clone(), Box::pin(future)).await;
+    let incomplete = std::mem::take(&mut *incomplete.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, incomplete)
+}
+
+/// Runs `future`, also returning the secrets named by each `default` that
+/// resolution turned to, whether or not it could be rendered. A `default` that
+/// was never needed, or a value served from a cache, names none.
+pub async fn collect_default_inputs<F: std::future::Future>(
+    future: F,
+) -> (F::Output, BTreeSet<String>) {
+    let inputs = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    // Boxed: the daemon's resolution future is large enough that holding it
+    // inline overflows a worker's stack in debug builds
+    let output = DEFAULT_INPUTS.scope(inputs.clone(), Box::pin(future)).await;
+    let inputs = std::mem::take(&mut *inputs.lock().unwrap_or_else(|e| e.into_inner()));
+    (output, inputs)
+}
+
+/// Records inputs for [`collect_default_inputs`], including those another
+/// process collected. Does nothing when collection is not active.
+pub fn note_default_inputs(names: impl IntoIterator<Item = String>) {
+    let _ = DEFAULT_INPUTS.try_with(|inputs| {
+        inputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(names);
+    });
+}
+
+/// Records that resolving `key` turned to its `default`.
+fn note_default_use(profile: &[String], key: &str, secret: &SecretConfig) {
+    note_default_inputs(interpolated_references(profile, key, secret));
+}
+
 /// Whether failures that `if_missing = "error"` makes fatal are collected instead.
-fn collecting_leniently() -> bool {
+pub fn collecting_leniently() -> bool {
     PROBLEMS.try_with(|sink| sink.lenient).unwrap_or(false)
+}
+
+/// How many fatal failures have been collected so far, to tell whether a
+/// lenient resolution got past one.
+pub fn fatal_problem_count() -> usize {
+    PROBLEMS
+        .try_with(|sink| {
+            let problems = sink.problems.lock().unwrap_or_else(|e| e.into_inner());
+            problems.iter().filter(|problem| problem.fatal).count()
+        })
+        .unwrap_or(0)
+}
+
+/// Whether reading `key` hit a fatal failure that was collected instead.
+fn failed_fatally(key: &str) -> bool {
+    PROBLEMS
+        .try_with(|sink| {
+            let problems = sink.problems.lock().unwrap_or_else(|e| e.into_inner());
+            problems.iter().any(|p| p.fatal && p.key == key)
+        })
+        .unwrap_or(false)
 }
 
 /// Collects a problem when [`collect_problems`] is active. Returns false, and
 /// collects nothing, otherwise; the caller then prints it.
-fn collect_problem(key: &str, detail: String, message: String) -> bool {
+fn collect_problem(key: &str, detail: String, message: String, fatal: bool) -> bool {
     PROBLEMS
         .try_with(|sink| {
             sink.problems
@@ -556,6 +634,7 @@ fn collect_problem(key: &str, detail: String, message: String) -> bool {
                     key: key.to_string(),
                     detail,
                     message,
+                    fatal,
                 });
         })
         .is_ok()
@@ -568,8 +647,9 @@ pub fn relay_problem(problem: ResolutionProblem) {
         key,
         detail,
         message,
+        fatal,
     } = problem;
-    if !collect_problem(&key, detail, message.clone()) {
+    if !collect_problem(&key, detail, message.clone(), fatal) {
         tracing::warn!("{}", message);
     }
 }
@@ -620,7 +700,7 @@ pub fn handle_provider_error(
             if collecting_leniently() {
                 let detail = warning_detail(&error);
                 let message = format!("Error resolving secret '{}': {}", key, detail);
-                collect_problem(key, detail, message);
+                collect_problem(key, detail, message, true);
                 return None;
             }
             if use_tracing {
@@ -633,7 +713,7 @@ pub fn handle_provider_error(
         IfMissing::Warn => {
             let error = warning_detail(&error);
             let message = format!("Error resolving secret '{}': {}", key, error);
-            if collect_problem(key, error.clone(), message) {
+            if collect_problem(key, error.clone(), message, false) {
                 return None;
             }
             if use_tracing {
@@ -675,7 +755,7 @@ fn log_provider_default_fallback(key: &str, error: &FnoxError, if_missing: IfMis
             "Falling back to default value for secret '{}' after provider resolution failed: {}",
             key, error
         );
-        if !collect_problem(key, error.to_string(), message.clone()) {
+        if !collect_problem(key, error.to_string(), message.clone(), false) {
             tracing::warn!("{}", message);
         }
     }
@@ -707,6 +787,9 @@ fn resolve_default_fallbacks(
         .filter(|key| secrets[*key].default.is_some())
         .cloned()
         .collect();
+    for key in &pending {
+        note_default_use(profile, key, &secrets[key]);
+    }
     let mut resolved = HashSet::new();
 
     while !pending.is_empty() {
@@ -885,6 +968,7 @@ async fn resolve_interpolated_default_value(
         return Ok(None);
     }
 
+    note_default_use(profile, key, secret_config);
     let secrets = config.get_secrets(profile)?;
     if !secrets.contains_key(key) {
         return Ok(None);
@@ -901,7 +985,8 @@ async fn resolve_interpolated_default_value(
     root.set_value(None);
     root.sync = None;
 
-    let mut resolved = resolve_secrets_batch(config, profile, &subset).await?;
+    // Boxed: a daemon worker's stack cannot hold this inline in debug builds
+    let mut resolved = Box::pin(resolve_secrets_batch(config, profile, &subset)).await?;
     if let Some(Some(value)) = resolved.shift_remove(key) {
         return Ok(Some(value));
     }
@@ -1139,12 +1224,12 @@ fn handle_missing_secret(
     let detail = message.clone();
     match if_missing {
         IfMissing::Error if collecting_leniently() => {
-            collect_problem(key, detail, message);
+            collect_problem(key, detail, message, true);
             Ok(None)
         }
         IfMissing::Error => Err(FnoxError::Config(message)),
         IfMissing::Warn => {
-            if !collect_problem(key, detail, message.clone()) {
+            if !collect_problem(key, detail, message.clone(), false) {
                 eprintln!("Warning: {}", message);
             }
             Ok(None)
@@ -1164,6 +1249,7 @@ fn resolve_default_value(
     };
 
     tracing::debug!("Using default value for secret '{}'", key);
+    note_default_use(profile, key, secret_config);
     let default = rendered_default(profile, key, default)?;
     let value = if has_default_interpolation(&default) {
         note_built_on_fallback(
@@ -1397,19 +1483,59 @@ async fn resolve_secrets_batch_in_scope(
         .collect();
 
     let resolve_in_order = async {
+        // Secrets a lenient resolution left unset though they are required.
+        // Nothing is built from them: an empty value would replace a working
+        // one in the environment, and could be cached as if it were whole.
+        let mut unreadable: HashSet<String> = HashSet::new();
+
         for ready in &levels {
+            let (blocked, ready): (Vec<String>, Vec<String>) =
+                ready.iter().cloned().partition(|key| {
+                    hard_default_deps
+                        .get(key)
+                        .is_some_and(|refs| refs.iter().any(|dep| unreadable.contains(dep)))
+                });
+            for key in &blocked {
+                note_default_use(profile, key, &secrets[key]);
+            }
             let level_results = resolve_level(
                 config,
                 profile,
                 secrets,
                 &secret_provider,
                 &no_provider,
-                ready,
+                &ready,
                 &temp_results,
             )
             .await?;
 
             note_read_with_fallback(&providers, &secret_provider, &level_results);
+            if collecting_leniently() {
+                for (key, value) in &level_results {
+                    let is_required = || {
+                        secrets.get(key).is_some_and(|secret| {
+                            matches!(
+                                resolve_if_missing_behavior(secret, config),
+                                IfMissing::Error
+                            )
+                        })
+                    };
+                    // Optional or not, one whose fallback was passed over, or
+                    // whose provider could not be set up, is unreadable too: a
+                    // secret built from it must not see it as empty
+                    let lost_its_fallback = || {
+                        default_deps
+                            .get(key)
+                            .is_some_and(|refs| refs.iter().any(|dep| unreadable.contains(dep)))
+                    };
+                    if value.is_none()
+                        && (is_required() || lost_its_fallback() || failed_fatally(key))
+                    {
+                        unreadable.insert(key.clone());
+                    }
+                }
+            }
+            unreadable.extend(blocked);
 
             // Set resolved env vars so next level's providers can see them
             for (key, value) in &level_results {
@@ -1418,7 +1544,13 @@ async fn resolve_secrets_batch_in_scope(
                 }
             }
 
-            temp_results.extend(level_results);
+            // An unreadable secret is left out, not recorded as empty, so that
+            // a `default` referring to it is passed over too
+            temp_results.extend(
+                level_results
+                    .into_iter()
+                    .filter(|(key, _)| !unreadable.contains(key)),
+            );
         }
 
         // Handle any remaining secrets (cycles) - resolve best-effort
@@ -1456,6 +1588,7 @@ async fn resolve_secrets_batch_in_scope(
             note_read_with_fallback(&providers, &secret_provider, &level_results);
             temp_results.extend(level_results);
         }
+        temp_results.extend(unreadable.into_iter().map(|key| (key, None)));
 
         Ok::<_, FnoxError>(())
     };

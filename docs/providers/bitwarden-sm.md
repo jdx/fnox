@@ -47,7 +47,7 @@ For local use, store the token as a fnox secret with another provider, such as [
 fnox set BWS_ACCESS_TOKEN --provider age
 ```
 
-`fnox exec` resolves `BWS_ACCESS_TOKEN` before it uses the Bitwarden provider. For a single `fnox get`, export the token in the environment first.
+Commands that read secrets, such as `fnox exec`, `fnox get`, `fnox export`, `fnox check` and `fnox ci-redact`, resolve a configured `BWS_ACCESS_TOKEN` before they use the Bitwarden provider. It takes precedence over a `BWS_ACCESS_TOKEN` already in the environment. Set `env = false` on it to keep the token out of your shell and the commands `fnox exec` runs.
 
 In CI, supply the token from the CI secret store:
 

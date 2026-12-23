@@ -1,4 +1,4 @@
-use crate::commands::Cli;
+use crate::commands::{Cli, provider_credentials};
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 use crate::shell;
@@ -150,8 +150,18 @@ impl ExportCommand {
                 &profile_secrets,
                 &self.key,
             )?;
-        } else if !self.all {
-            profile_secrets.retain(|_, sc| sc.env_mode().in_shell());
+        } else {
+            if !self.all {
+                profile_secrets.retain(|_, sc| sc.env_mode().in_shell());
+            }
+            provider_credentials::load_hidden(
+                cli,
+                &config,
+                &profile,
+                &profile_secrets,
+                crate::daemon::Purpose::Export,
+            )
+            .await;
         }
 
         let resolved_secrets = crate::daemon::resolve_batch(
