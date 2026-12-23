@@ -56,11 +56,8 @@ impl InfisicalProvider {
         let api_url = infisical_api_url();
         // A token is good only for the login that produced it. The daemon
         // serves callers with different credentials from one process.
-        let login = [
-            client_id.clone(),
-            client_secret.clone(),
-            api_url.clone().unwrap_or_default(),
-        ];
+        // An unset URL and an empty one are different logins to the CLI
+        let login = ([client_id.clone(), client_secret.clone()], api_url.clone());
 
         // Acquire lock for the entire check-and-login operation to prevent race condition
         // where multiple threads might all see no cached token and perform expensive login operations
@@ -480,7 +477,7 @@ fn infisical_api_url() -> Option<String> {
 
 // Cache login token to avoid repeated login calls
 /// The last login's client ID, client secret and API URL, with its token.
-type CachedLogin = ([String; 3], String);
+type CachedLogin = (([String; 2], Option<String>), String);
 static CACHED_LOGIN_TOKEN: LazyLock<Mutex<Option<CachedLogin>>> =
     LazyLock::new(|| Mutex::new(None));
 

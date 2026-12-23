@@ -960,6 +960,42 @@ EOT
 	assert_output "read-with-token-of-second"
 }
 
+@test "daemon logs in to Infisical again when an unset API URL becomes empty" {
+	mkdir -p bin
+	cat >bin/infisical <<'SH'
+#!/bin/sh
+if [ "$1" = login ]; then
+	case "$*" in *--domain*) echo token-with-domain ;; *) echo token-without-domain ;; esac
+else
+	printf '[{"secretKey":"REF","secretValue":"read-with-%s"}]\n' "$INFISICAL_TOKEN"
+fi
+SH
+	chmod +x bin/infisical
+	export PATH="$PWD/bin:$PATH"
+	cat >fnox.toml <<'EOT'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.infisical]
+type = "infisical"
+
+[secrets]
+API_KEY = { provider = "infisical", value = "REF" }
+EOT
+	unset INFISICAL_TOKEN FNOX_INFISICAL_TOKEN FNOX_INFISICAL_CLIENT_ID FNOX_INFISICAL_CLIENT_SECRET
+	unset INFISICAL_API_URL FNOX_INFISICAL_API_URL
+	export INFISICAL_CLIENT_ID=id INFISICAL_CLIENT_SECRET=secret
+
+	run "$FNOX_BIN" --non-interactive get API_KEY
+	assert_success
+	assert_output "read-with-token-without-domain"
+	INFISICAL_API_URL="" run "$FNOX_BIN" --non-interactive get API_KEY
+	assert_success
+	assert_output "read-with-token-with-domain"
+}
+
 @test "daemon does not serve a gopass entry read from another store" {
 	mkdir -p bin
 	cat >bin/gopass <<'SH'
