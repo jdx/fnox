@@ -924,3 +924,50 @@ EOF2
 	run "$FNOX_BIN" daemon status
 	assert_output --partial "fnox daemon running"
 }
+
+@test "daemon does not cache a default that covered a failed read" {
+	export FNOX_DAEMON_TEST_VALUE="$TEST_TEMP_DIR/value"
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	cat >"$TEST_TEMP_DIR/bin/pass" <<'EOF'
+#!/usr/bin/env bash
+cat "$FNOX_DAEMON_TEST_VALUE"
+EOF
+	chmod +x "$TEST_TEMP_DIR/bin/pass"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	cat >fnox.toml <<'EOF'
+root = true
+
+[daemon]
+enabled = true
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+WARNED = { provider = "pass", value = "warned", default = "backup" }
+SILENT = { provider = "pass", value = "silent", default = "quiet", if_missing = "ignore" }
+BUILT = { default = "url-${WARNED}" }
+EOF
+
+	# The read fails: there is no value file yet
+	for interactive in "" --non-interactive; do
+		run "$FNOX_BIN" $interactive export
+		assert_success
+		assert_output --partial "url-backup"
+		assert_output --partial "quiet"
+		run "$FNOX_BIN" daemon status --verbose
+		assert_output --partial "cached_entries: 0"
+	done
+	run "$FNOX_BIN" get WARNED
+	assert_output --partial "backup"
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 0"
+
+	# Once it works again, nothing stale is served
+	echo real >"$FNOX_DAEMON_TEST_VALUE"
+	run "$FNOX_BIN" export
+	assert_success
+	assert_output --partial "url-real"
+	run "$FNOX_BIN" daemon status --verbose
+	assert_output --partial "cached_entries: 3"
+}

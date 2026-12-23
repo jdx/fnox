@@ -429,6 +429,41 @@ struct ProblemSink {
 
 tokio::task_local! {
     static PROBLEMS: ProblemSink;
+    /// The secrets whose `default` covered a failed provider read.
+    static FALLBACKS: std::sync::Arc<std::sync::Mutex<HashSet<String>>>;
+}
+
+/// Runs `future` and returns the keys of the secrets whose `default` covered a
+/// failed provider read, with those whose `default` is built from one of them.
+/// Such values stand in for the real ones, so must not be cached. `secrets`
+/// holds every secret a `default` may refer to.
+pub async fn collect_fallbacks<F: std::future::Future>(
+    profile: &[String],
+    secrets: &IndexMap<String, SecretConfig>,
+    future: F,
+) -> (F::Output, HashSet<String>) {
+    let fallbacks = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
+    // Boxed, so the layer does not add to the stack of the task that runs it
+    let output = FALLBACKS.scope(fallbacks.clone(), Box::pin(future)).await;
+    let mut keys = std::mem::take(&mut *fallbacks.lock().unwrap_or_else(|e| e.into_inner()));
+    loop {
+        let built: Vec<String> = secrets
+            .iter()
+            .filter(|(key, secret)| {
+                !keys.contains(*key)
+                    && secret.default.as_deref().is_some_and(|default| {
+                        default_references(profile, key, default)
+                            .iter()
+                            .any(|reference| keys.contains(reference))
+                    })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if built.is_empty() {
+            return (output, keys);
+        }
+        keys.extend(built);
+    }
 }
 
 /// Runs `future`, collecting the per-secret problems that resolution would
@@ -564,6 +599,13 @@ pub fn handle_provider_error(
 }
 
 fn log_provider_default_fallback(key: &str, error: &FnoxError, if_missing: IfMissing) {
+    // Noted whether or not it is reported
+    let _ = FALLBACKS.try_with(|fallbacks| {
+        fallbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_string());
+    });
     if if_missing == IfMissing::Ignore
         || matches!(
             error,

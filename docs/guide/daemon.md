@@ -113,6 +113,10 @@ The cache is also dropped automatically when:
 - an entry's `cache_ttl` or `max_cache_ttl` runs out (only that entry);
 - a config file, the selected profile, a provider setting, or a relevant `FNOX_*` or provider credential variable (such as `AWS_*`) changes.
 
+A `default` used because a provider read failed is not cached, and neither is a
+`default` built from it. The next read tries the provider again, and warns again
+if it still fails.
+
 ## Expire cached secrets
 
 By default a cached value stays until the daemon exits, and every request, including the shell hook's, keeps the daemon running. To make a secret behind a passphrase or hardware key ask again, give entries a time limit. The two timers work like gpg-agent's `default-cache-ttl` and `max-cache-ttl`:

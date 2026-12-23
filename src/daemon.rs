@@ -558,13 +558,19 @@ pub async fn resolve_batch_with_context(
                 .filter(|(key, _)| foreground_keys.contains(*key))
                 .map(|(key, secret)| (key.clone(), secret.clone()))
                 .collect();
-            let mut foreground_values = resolve_secrets_batch_with_pre_resolved(
-                config,
+            let all_secrets = config.get_secrets(profile)?;
+            let (foreground_values, fallbacks) = crate::secret_resolver::collect_fallbacks(
                 profile,
-                &foreground_secrets,
-                &cached_values,
+                &all_secrets,
+                resolve_secrets_batch_with_pre_resolved(
+                    config,
+                    profile,
+                    &foreground_secrets,
+                    &cached_values,
+                ),
             )
-            .await?;
+            .await;
+            let mut foreground_values = foreground_values?;
             let mut values = IndexMap::new();
             for key in secrets.keys() {
                 if let Some(value) = cached_values.swap_remove(key) {
@@ -597,7 +603,7 @@ pub async fn resolve_batch_with_context(
                     // `max_cache_ttl` window; only fresh values are written back.
                     values
                         .iter()
-                        .filter(|(key, _)| !cached_keys.contains(*key))
+                        .filter(|(key, _)| !cached_keys.contains(*key) && !fallbacks.contains(*key))
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect(),
                 )
@@ -723,8 +729,14 @@ pub async fn resolve_one_with_context(
             ..
         } => {
             log_cache_misses(&cache_misses);
-            let value =
-                crate::secret_resolver::resolve_secret(config, profile, key, secret_config).await?;
+            let all_secrets = config.get_secrets(profile)?;
+            let (value, fallbacks) = crate::secret_resolver::collect_fallbacks(
+                profile,
+                &all_secrets,
+                crate::secret_resolver::resolve_secret(config, profile, key, secret_config),
+            )
+            .await;
+            let value = value?;
             audit_one(
                 config,
                 profile,
@@ -749,8 +761,10 @@ pub async fn resolve_one_with_context(
                 env: one_request.env,
                 timeout_ms: one_request.timeout_ms,
             };
-            // A `default` used because the read timed out is not cached
-            if !fnox_core::read_timeout::fired()
+            // A `default` that covered a failed read, or a timed-out one, is
+            // not cached
+            if !fallbacks.contains(key)
+                && !fnox_core::read_timeout::fired()
                 && let Err(error) =
                     store_foreground_values(ctx, config, batch_request, fingerprint, epoch, values)
                         .await
@@ -2360,7 +2374,13 @@ async fn resolve_with_cache_tracking(
                 }
             }
         };
-        let (resolved, problems) = crate::secret_resolver::collect_problems(false, resolve).await;
+        let all_secrets = config.get_secrets(profile)?;
+        let ((resolved, problems), fallbacks) = crate::secret_resolver::collect_fallbacks(
+            profile,
+            &all_secrets,
+            crate::secret_resolver::collect_problems(false, resolve),
+        )
+        .await;
         let resolved = match resolved {
             Ok(resolved) => resolved,
             // The client gets only the error's text, so it carries the
@@ -2385,8 +2405,10 @@ async fn resolve_with_cache_tracking(
             .collect();
         let mut state = state.lock().await;
         for (key, value) in resolved {
-            // A fallback used because a read timed out is not cached
+            // A `default` that covered a failed read is not cached, nor is one
+            // built from it. A fallback used because a read timed out neither
             if let Some(cache_key) = miss_keys.remove(&key)
+                && !fallbacks.contains(&key)
                 && !fnox_core::read_timeout::fired()
                 && let Some(value) = &value
                 && let Some(secret) = secrets.get(&key)
