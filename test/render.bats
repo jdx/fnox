@@ -155,6 +155,34 @@ api_key: made-up-key"
 	refute_output --partial "a="
 }
 
+@test "render: a provider failure is the reason given, whatever the if_missing" {
+	cat >>fnox.toml <<'TOML'
+
+[providers.age]
+type = "age"
+recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
+
+[secrets.BROKEN_WARN]
+provider = "age"
+value = "not-age-ciphertext"
+if_missing = "warn"
+
+[secrets.BROKEN_IGNORE]
+provider = "age"
+value = "not-age-ciphertext"
+if_missing = "ignore"
+TOML
+	for name in BROKEN_WARN BROKEN_IGNORE; do
+		echo "{{ DB_PASSWORD }}{{ $name }}" >t.tmpl
+		run fnox render t.tmpl
+		assert_failure
+		assert_error "No value for $name, which the template needs"
+		assert_error "$name: "
+		assert_error "age"
+		refute_output --partial "made-up"
+	done
+}
+
 @test "render: an unknown secret fails with a suggestion" {
 	echo "{{ DB_PASWORD }}" >t.tmpl
 	run fnox render t.tmpl

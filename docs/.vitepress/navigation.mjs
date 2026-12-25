@@ -178,7 +178,10 @@ const targets = [
 
 export function sidebar(commands) {
   const commandGroups = [
-    ["Read and run", ["get", "list", "exec", "env", "check", "export", "render", "tui"]],
+    [
+      "Read and run",
+      ["get", "list", "exec", "env", "check", "export", "render", "tui"],
+    ],
     [
       "Configure and write",
       [

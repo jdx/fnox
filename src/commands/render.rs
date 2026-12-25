@@ -7,6 +7,7 @@ use crate::commands::Cli;
 use crate::config::Config;
 use crate::error::{FnoxError, Result};
 use crate::files::{self, WriteOutcome};
+use crate::secret_resolver;
 use crate::suggest::{find_similar, format_suggestions};
 use crate::template::SecretTemplate;
 
@@ -185,8 +186,9 @@ impl RenderCommand {
     }
 }
 
-/// Resolve the named secrets. One without a value is an error, whatever its
-/// `if_missing` says, because a blank in a config file is easy to miss.
+/// Resolve the named secrets. One without a value is an error that says why,
+/// whatever its `if_missing` says, because a blank in a config file is easy to
+/// miss.
 async fn resolve(
     cli: &Cli,
     config: &Config,
@@ -194,31 +196,58 @@ async fn resolve(
     profile_secrets: &IndexMap<String, crate::config::SecretConfig>,
     names: &[String],
 ) -> Result<IndexMap<String, String>> {
+    use crate::daemon::Purpose::Render;
+
     // The named secrets plus whatever they interpolate or need for provider auth
-    let closure =
-        crate::secret_resolver::dependency_closure(config, profiles, profile_secrets, names)?;
-    let mut resolved = crate::daemon::resolve_batch(
-        cli,
-        config,
-        profiles,
-        &closure,
-        crate::daemon::Purpose::Render,
-        true,
+    let closure = secret_resolver::dependency_closure(config, profiles, profile_secrets, names)?;
+    let (resolved, problems) = secret_resolver::collect_problems(
+        false,
+        crate::daemon::resolve_batch(cli, config, profiles, &closure, Render, true),
     )
-    .await?;
+    .await;
+    let has_value = |name: &String| {
+        let resolved = resolved.as_ref().ok();
+        resolved.is_some_and(|values| values.get(name).is_some_and(Option::is_some))
+    };
+    // A cause that ends up in the error below isn't also printed as a warning
+    let (causes, others): (Vec<_>, Vec<_>) = problems.into_iter().partition(|problem| {
+        resolved.is_ok() && names.contains(&problem.key) && !has_value(&problem.key)
+    });
+    for problem in others {
+        secret_resolver::relay_problem(problem);
+    }
+
+    let mut resolved = resolved?;
     let mut secrets = IndexMap::new();
     let mut missing = Vec::new();
+    let mut details = String::new();
     for name in names {
-        match resolved.shift_remove(name).flatten() {
-            Some(value) => {
-                secrets.insert(name.clone(), value);
-            }
-            None => missing.push(name.as_str()),
+        if let Some(value) = resolved.shift_remove(name).flatten() {
+            secrets.insert(name.clone(), value);
+            continue;
+        }
+        missing.push(name.as_str());
+        let cause = match causes.iter().find(|problem| problem.key == *name) {
+            Some(problem) => Some(problem.detail.clone()),
+            // `if_missing = "ignore"` hides the failure of a batch, but not of
+            // a secret read alone
+            None => match closure.get(name) {
+                Some(secret) => {
+                    crate::daemon::resolve_one(cli, config, profiles, name, secret, Render)
+                        .await
+                        .err()
+                        .map(|error| secret_resolver::warning_detail(&error))
+                }
+                None => None,
+            },
+        };
+        if let Some(cause) = cause {
+            details.push_str(&format!("\n{name}: {cause}"));
         }
     }
     if !missing.is_empty() {
         return Err(FnoxError::Config(format!(
-            "No value for {}, which the template needs; nothing was rendered",
+            "No value for {}, which the template needs; nothing was rendered{details}",
             missing.join(", ")
         )));
     }
