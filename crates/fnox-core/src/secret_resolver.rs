@@ -688,7 +688,7 @@ pub fn relay_problem(problem: ResolutionProblem) {
 /// The text of a warning for `error`. The warning is all the user sees, so a
 /// left-out provider's warning keeps its rebuild guidance and an auth failure
 /// keeps its setup hint.
-pub fn warning_detail(error: &FnoxError) -> String {
+fn warning_detail(error: &FnoxError) -> String {
     match error {
         FnoxError::NotInBuild { help, .. } => format!("{error}\n{help}"),
         FnoxError::ProviderAuthFailed { hint, .. } if !hint.is_empty() => {

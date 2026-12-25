@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 
 use crate::commands::Cli;
-use crate::config::Config;
+use crate::config::{Config, IfMissing};
 use crate::error::{FnoxError, Result};
 use crate::files::{self, WriteOutcome};
 use crate::secret_resolver;
@@ -229,17 +229,17 @@ async fn resolve(
         missing.push(name.as_str());
         let cause = match causes.iter().find(|problem| problem.key == *name) {
             Some(problem) => Some(problem.detail.clone()),
-            // `if_missing = "ignore"` hides the failure of a batch, but not of
-            // a secret read alone
-            None => match closure.get(name) {
-                Some(secret) => {
-                    crate::daemon::resolve_one(cli, config, profiles, name, secret, Render)
-                        .await
-                        .err()
-                        .map(|error| secret_resolver::warning_detail(&error))
-                }
-                None => None,
-            },
+            None => closure
+                .get(name)
+                .filter(|secret| {
+                    secret_resolver::resolve_if_missing_behavior(secret, config)
+                        == IfMissing::Ignore
+                })
+                .map(|_| {
+                    "`if_missing = \"ignore\"` hides the reason; \
+                     add `--if-missing warn` to see it"
+                        .to_string()
+                }),
         };
         if let Some(cause) = cause {
             details.push_str(&format!("\n{name}: {cause}"));
