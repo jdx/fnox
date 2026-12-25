@@ -40,6 +40,32 @@ The wrapper makes each task's secrets explicit and independent of how the callin
 
 `mise activate` and `fnox activate` can both be in your shell startup file; they don't interfere. Keep the `fnox exec` wrapper in tasks anyway. To keep secrets out of the interactive shell entirely, set `env = "exec"` in `fnox.toml` (see [running commands](/guide/running-commands#choose-which-secrets-reach-a-command)).
 
+### Keep the age key in mise's `[env]`
+
+If fnox decrypts with an [age](/providers/age) key, keep the key in a file rather than putting `FNOX_AGE_KEY` in `mise.toml`. fnox then reads the key itself, so it doesn't matter which shell hook runs first. It looks in `~/.config/fnox/age.txt` by default; set `key_file` on the provider for another path:
+
+```toml
+# fnox.toml
+[providers.age]
+type = "age"
+recipients = ["age1..."]
+key_file = "~/.config/my-team/age.txt"
+```
+
+To keep the key in mise's `[env]` instead, let the mise hook run before the fnox hook. In the wrong order, fnox still loads the secrets, but first warns that it can't find an age identity when you enter the project.
+
+- **zsh**: fnox puts its hook first whichever tool you activate first, so move it to the end after both lines:
+
+  ```sh
+  eval "$(mise activate zsh)"
+  eval "$(fnox activate zsh)"
+  precmd_functions=(${precmd_functions:#_fnox_hook} _fnox_hook)
+  chpwd_functions=(${chpwd_functions:#_fnox_hook} _fnox_hook)
+  ```
+
+- **Fish**: put `mise activate fish | source` before `fnox activate fish | source`.
+- **Bash**: either order works.
+
 ## Speed up remote providers
 
 If tasks read from a remote vault and feel slow, turn on a fnox cache. Both work with tasks that call `fnox exec`:
