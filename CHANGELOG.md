@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.56.0](https://github.com/jdx/fnox/compare/v1.55.0..v1.56.0) - 2026-12-25
+
+### 🚀 Features
+
+- **(render)** fill secrets into a config file template by [@jdx](https://github.com/jdx) in [#1441](https://github.com/jdx/fnox/pull/1441)
+
+### 📚 Documentation
+
+- **(age)** explain hook order when mise sets the age key by [@jdx](https://github.com/jdx) in [#1442](https://github.com/jdx/fnox/pull/1442)
+
+### 🔍 Other Changes
+
+- cancel a pull request's perf measurement once it is merged or closed by [@jdx](https://github.com/jdx) in [#1444](https://github.com/jdx/fnox/pull/1444)
+
 ## [1.55.0](https://github.com/jdx/fnox/compare/v1.54.0..v1.55.0) - 2026-12-25
 
 ### 🚀 Features
