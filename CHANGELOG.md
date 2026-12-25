@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.55.0](https://github.com/jdx/fnox/compare/v1.54.0..v1.55.0) - 2026-12-25
+
+### 🚀 Features
+
+- **(provider)** support hidden variables in the gitlab-ci push target by [@jdx](https://github.com/jdx) in [#1427](https://github.com/jdx/fnox/pull/1427)
+- **(proxy)** let the sandbox open selected loopback ports by [@jdx](https://github.com/jdx) in [#1420](https://github.com/jdx/fnox/pull/1420)
+
+### 🐛 Bug Fixes
+
+- **(bitwarden)** run one bw command at a time so parallel lookups can't log you out by [@jdx](https://github.com/jdx) in [#1430](https://github.com/jdx/fnox/pull/1430)
+- **(env)** load provider tokens kept as config secrets in check, export, hook-env and ci-redact by [@jdx](https://github.com/jdx) in [#1424](https://github.com/jdx/fnox/pull/1424)
+- **(env)** retry the provider after a default covered a failed read, instead of caching it by [@jdx](https://github.com/jdx) in [#1428](https://github.com/jdx/fnox/pull/1428)
+- **(mcp)** open the request_secret page for MCP 2026-07-28 clients by [@jdx](https://github.com/jdx) in [#1422](https://github.com/jdx/fnox/pull/1422)
+
+### 📚 Documentation
+
+- tell agents to end fix replies with a 👍 request by [@jdx](https://github.com/jdx) in [#1439](https://github.com/jdx/fnox/pull/1439)
+
+### 🛡️ Security
+
+- **(proxy)** block the macOS Keychain in the sandbox by [@jdx](https://github.com/jdx) in [#1426](https://github.com/jdx/fnox/pull/1426)
+- ask for a 👍 instead of a comment on other people's reports by [@jdx](https://github.com/jdx) in [#1429](https://github.com/jdx/fnox/pull/1429)
+
+### 📦️ Dependency Updates
+
+- bump mbx to 2.4.0 by [@jdx](https://github.com/jdx) in [#1415](https://github.com/jdx/fnox/pull/1415)
+- update rust crate usage-rs to v7.7.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1417](https://github.com/jdx/fnox/pull/1417)
+- update github actions by [@renovate[bot]](https://github.com/renovate[bot]) in [#1431](https://github.com/jdx/fnox/pull/1431)
+- update dependency usage to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1432](https://github.com/jdx/fnox/pull/1432)
+- update rust crate rusqlite to 0.44 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1433](https://github.com/jdx/fnox/pull/1433)
+- update rust crate keeper-secrets-manager-core to v18 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1434](https://github.com/jdx/fnox/pull/1434)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1435](https://github.com/jdx/fnox/pull/1435)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1436](https://github.com/jdx/fnox/pull/1436)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1437](https://github.com/jdx/fnox/pull/1437)
+- update rust crate demand to v2.4.4 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1440](https://github.com/jdx/fnox/pull/1440)
+
 ## [1.54.0](https://github.com/jdx/fnox/compare/v1.53.0..v1.54.0) - 2026-12-18
 
 ### 🚀 Features
