@@ -79,7 +79,7 @@ Every secret the template names must be configured and have a value. Otherwise `
 - On macOS and Linux, the file has mode `0600`, whatever the old file or your umask allowed. On Windows, fnox does not restrict it: a new file inherits the permissions its folder sets for files in it, which can differ from who can open the folder. Check those first, or check the file with `icacls`.
 - It is written next to the target and renamed into place, so a failure never leaves half a file. A symlink at that path is replaced, not followed.
 - A file that already has the right content is not rewritten. On macOS and Linux access for other users is still removed, also through any hard link to it; on Windows it keeps the permissions it has, so check them.
-- The template itself is refused as the output, also through a link or when you redirect it into stdin (`<`). On Windows, a hard link to the template or a template on stdin is not recognized.
+- The template itself is refused as the output, also through a symlink or hard link, or when you redirect it into stdin (`<`).
 - A directory, pipe, or device is refused. To print the result, leave out `--output`.
 
 `fnox render` does not delete the file. Remove it when you no longer need it, and render again after a secret changes.

@@ -92,6 +92,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
 rustls-native-certs = "0.8"
+same-file = "1"
 schemars = { version = "1", features = ["indexmap2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -206,8 +207,10 @@ which = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }
 
-# Keeping fnox alive on Ctrl-C while its child command handles it.
 [target.'cfg(windows)'.dependencies]
+# Telling whether `render --output` is the template.
+same-file = { workspace = true }
+# Keeping fnox alive on Ctrl-C while its child command handles it.
 windows-sys = { workspace = true }
 
 [dev-dependencies]

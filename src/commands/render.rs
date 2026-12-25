@@ -201,37 +201,43 @@ impl Source {
     }
 }
 
-/// The template being rendered, with the path it was opened at. The standard library
-/// has no stable way to identify the file behind a Windows handle, so a template on
-/// stdin can't be compared with the output.
-#[cfg(not(unix))]
-struct Source(Option<(File, PathBuf)>);
+/// The template being rendered. The standard library has no stable way to identify the
+/// file behind a Windows handle, so `same-file` does.
+#[cfg(windows)]
+struct Source {
+    handle: same_file::Handle,
+    is_stdin: bool,
+}
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl Source {
     fn open(path: &Path) -> std::io::Result<Self> {
-        let file = File::open(path)?;
-        Ok(Self(Some((file, path.canonicalize()?))))
+        Ok(Self {
+            handle: same_file::Handle::from_file(File::open(path)?)?,
+            is_stdin: false,
+        })
     }
 
     fn stdin() -> std::io::Result<Self> {
-        Ok(Self(None))
+        Ok(Self {
+            handle: same_file::Handle::stdin()?,
+            is_stdin: true,
+        })
     }
 
     fn read(&mut self) -> std::io::Result<String> {
         let mut text = String::new();
-        match &mut self.0 {
-            Some((file, _)) => file.read_to_string(&mut text)?,
-            None => std::io::stdin().read_to_string(&mut text)?,
-        };
+        if self.is_stdin {
+            // Reading the handle itself would not decode what is typed in a console
+            std::io::stdin().read_to_string(&mut text)?;
+        } else {
+            self.handle.as_file_mut().read_to_string(&mut text)?;
+        }
         Ok(text)
     }
 
     fn is(&self, output: &Path) -> std::io::Result<bool> {
-        match &self.0 {
-            Some((_, path)) => Ok(output.canonicalize()? == *path),
-            None => Ok(false),
-        }
+        Ok(same_file::Handle::from_path(output)? == self.handle)
     }
 }
 
@@ -244,9 +250,11 @@ fn check_output(output: &Path, source: &Source) -> Result<()> {
             output.display()
         )))
     };
-    let checked = output
-        .metadata()
-        .and_then(|meta| Ok((meta, source.is(output)?)));
+    let checked = output.metadata().and_then(|meta| {
+        // Opening a pipe or device to compare it could block
+        let same = meta.is_file() && source.is(output)?;
+        Ok((meta, same))
+    });
     match checked {
         Ok((meta, _)) if meta.is_dir() => refuse("is a directory; name a file"),
         Ok((meta, _)) if !meta.is_file() => {
