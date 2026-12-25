@@ -154,17 +154,20 @@ impl RenderCommand {
                 output.display()
             )));
         }
-        if self.reads_stdin() {
-            return Ok(());
-        }
-        let template = files::cli_path(&self.template)?;
-        if let (Ok(output), Ok(template)) = (output.canonicalize(), template.canonicalize())
-            && output == template
-        {
+        let is_template = if self.reads_stdin() {
+            stdin_is(output)
+        } else {
+            let template = files::cli_path(&self.template)?;
+            matches!(
+                (output.canonicalize(), template.canonicalize()),
+                (Ok(output), Ok(template)) if output == template
+            )
+        };
+        if is_template {
             return Err(FnoxError::Config(format!(
-                "--output is the template itself ({}); it would be replaced by a file \
+                "--output {} is the template itself; it would be replaced by a file \
                  with secret values",
-                self.template.display()
+                output.display()
             )));
         }
         Ok(())
@@ -186,6 +189,25 @@ impl RenderCommand {
             println!("  {name}");
         }
     }
+}
+
+/// Whether stdin is redirected from the file at `path`.
+#[cfg(unix)]
+fn stdin_is(path: &Path) -> bool {
+    use std::os::{fd::AsFd as _, unix::fs::MetadataExt as _};
+
+    let stdin = std::io::stdin().as_fd().try_clone_to_owned();
+    let stdin = stdin.and_then(|fd| std::fs::File::from(fd).metadata());
+    matches!(
+        (stdin, path.metadata()),
+        (Ok(stdin), Ok(file)) if (stdin.dev(), stdin.ino()) == (file.dev(), file.ino())
+    )
+}
+
+/// The standard library has no stable way to identify the file behind a Windows handle.
+#[cfg(not(unix))]
+fn stdin_is(_: &Path) -> bool {
+    false
 }
 
 /// Resolve the named secrets. One without a value is an error that says why,

@@ -209,7 +209,10 @@ fn after_expression<'a>(body: &'a str, close: &str) -> &'a str {
 /// What follows the tag if `body`, the text after its `{%`, is a tag of only `word`.
 fn after_word_tag<'a>(body: &'a str, word: &str) -> Option<&'a str> {
     let body = body.strip_prefix('-').unwrap_or(body);
-    let body = body.trim_start().strip_prefix(word)?.trim_start();
+    let body = body
+        .trim_ascii_start()
+        .strip_prefix(word)?
+        .trim_ascii_start();
     body.strip_prefix('-').unwrap_or(body).strip_prefix("%}")
 }
 
@@ -356,6 +359,10 @@ mod tests {
             ("{# {% set A = 1 %} #}{{ B }}", vec!["B"]),
             ("{% raw %}{# {% set A = 1 %}{% endraw %}{{ B }}", vec!["B"]),
             ("{%- raw -%}{% set A = 1 %}{%- endraw -%}{{ B }}", vec!["B"]),
+            (
+                "{% raw %}{%\u{a0}endraw %}{% set A = 1 %}{% endraw %}{{ B }}",
+                vec!["B"],
+            ),
             ("{# {% raw %} #}{% set A = 1 %}{{ B }}", vec!["A", "B"]),
             (
                 "{% raw %}{#{% endraw %}{% set A = 1 %}{{ B }}",

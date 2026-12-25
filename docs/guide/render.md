@@ -79,7 +79,7 @@ Every secret the template names must be configured and have a value. Otherwise `
 - The file has mode `0600`, whatever the old file or your umask allowed.
 - It is written next to the target and renamed into place, so a failure never leaves half a file. A symlink at that path is replaced, not followed.
 - A file that already has the right content is left alone.
-- The template itself is refused as the output.
+- The template itself is refused as the output, also when you redirect it into stdin (`<`). On Windows, only a template named on the command line is checked.
 
 `fnox render` does not delete the file. Remove it when you no longer need it, and render again after a secret changes.
 

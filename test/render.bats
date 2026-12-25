@@ -131,6 +131,9 @@ api_key: made-up-key"
 	ln -s app.yaml.tmpl link
 	run fnox render app.yaml.tmpl -o link
 	assert_failure
+	run bash -c 'fnox render - -o app.yaml.tmpl <app.yaml.tmpl'
+	assert_failure
+	assert_error "is the template itself"
 	run cmp before app.yaml.tmpl
 	assert_success
 
