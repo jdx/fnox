@@ -1296,14 +1296,14 @@ Templates use Tera, as config values do: `{{ fnox.profile }}` is the active prof
 
 Every secret the template names must have a value. If one is unknown or missing, even with `if_missing = "warn"` or `"ignore"`, the command fails and writes nothing.
 
-`--output` replaces an existing file. The new file has mode `0600` and is renamed into place, so a symlink at the path is replaced, not followed.
+`--output` replaces an existing file. The new file has mode `0600`, or the folder's permissions on Windows, and is renamed into place, so a symlink at the path is replaced, not followed.
 """#
     after_long_help #"""
 See also:
 - Config templates: https://fnox.jdx.dev/guide/render
 """#
     flag "-n --dry-run" help="List the secrets the template names without resolving them or writing anything"
-    flag "-o --output" help="Write to this file, with mode `0600`, instead of stdout" {
+    flag "-o --output" help="Write to this file, with mode `0600` on Unix, instead of stdout" {
         arg <OUTPUT>
     }
     flag --timeout help="Stop waiting on providers after DURATION, such as `5s` or `1m`" env=FNOX_TIMEOUT {
@@ -1318,7 +1318,7 @@ One deadline for the whole command, not for each read. If a provider read is sti
     arg <TEMPLATE> help="Template file to read, or `-` for stdin"
     complete template type=path
     example "fnox render config.yaml.tmpl" header="Print the rendered template"
-    example "fnox render config.yaml.tmpl -o config.yaml" header="Write it to a private file"
+    example "fnox render config.yaml.tmpl -o config.yaml" header="Write it to a file"
     example "fnox render config.yaml.tmpl --dry-run" header="List the secrets a template needs"
 }
 cmd sandbox-bridge help="Internal command used by `fnox proxy run --sandbox`" hide=#true {

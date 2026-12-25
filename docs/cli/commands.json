@@ -4369,8 +4369,8 @@
           {
             "name": "output",
             "usage": "-o --output <OUTPUT>",
-            "help": "Write to this file, with mode `0600`, instead of stdout",
-            "help_first_line": "Write to this file, with mode `0600`, instead of stdout",
+            "help": "Write to this file, with mode `0600` on Unix, instead of stdout",
+            "help_first_line": "Write to this file, with mode `0600` on Unix, instead of stdout",
             "short": ["o"],
             "long": ["output"],
             "hide": false,
@@ -4420,7 +4420,7 @@
         "hide": false,
         "args_override_self": true,
         "help": "Fill the secrets into a config file template",
-        "help_long": "Fill the secrets into a config file template\n\nReads TEMPLATE, replaces each `{{ NAME }}` with the value of the secret NAME, and prints the result, or writes it to `--output`. The template holds no secret values, so you can commit it.\n\nTemplates use Tera, as config values do: `{{ fnox.profile }}` is the active profile, `{{ NAME | json_encode }}` quotes a value for JSON or YAML, and `{% raw %}` keeps literal braces. Only the secrets the template names are resolved, whatever their `env` setting. An `as_file` secret is filled in as its value.\n\nEvery secret the template names must have a value. If one is unknown or missing, even with `if_missing = \"warn\"` or `\"ignore\"`, the command fails and writes nothing.\n\n`--output` replaces an existing file. The new file has mode `0600` and is renamed into place, so a symlink at the path is replaced, not followed.",
+        "help_long": "Fill the secrets into a config file template\n\nReads TEMPLATE, replaces each `{{ NAME }}` with the value of the secret NAME, and prints the result, or writes it to `--output`. The template holds no secret values, so you can commit it.\n\nTemplates use Tera, as config values do: `{{ fnox.profile }}` is the active profile, `{{ NAME | json_encode }}` quotes a value for JSON or YAML, and `{% raw %}` keeps literal braces. Only the secrets the template names are resolved, whatever their `env` setting. An `as_file` secret is filled in as its value.\n\nEvery secret the template names must have a value. If one is unknown or missing, even with `if_missing = \"warn\"` or `\"ignore\"`, the command fails and writes nothing.\n\n`--output` replaces an existing file. The new file has mode `0600`, or the folder's permissions on Windows, and is renamed into place, so a symlink at the path is replaced, not followed.",
         "name": "render",
         "aliases": [],
         "hidden_aliases": [],
@@ -4434,7 +4434,7 @@
           },
           {
             "code": "fnox render config.yaml.tmpl -o config.yaml",
-            "header": "Write it to a private file",
+            "header": "Write it to a file",
             "help": null,
             "lang": ""
           },

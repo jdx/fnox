@@ -1,4 +1,4 @@
-use std::io::{Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -27,14 +27,15 @@ use crate::template::SecretTemplate;
 /// missing, even with `if_missing = "warn"` or `"ignore"`, the command fails and
 /// writes nothing.
 ///
-/// `--output` replaces an existing file. The new file has mode `0600` and is
-/// renamed into place, so a symlink at the path is replaced, not followed.
+/// `--output` replaces an existing file. The new file has mode `0600`, or the
+/// folder's permissions on Windows, and is renamed into place, so a symlink at the
+/// path is replaced, not followed.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox render config.yaml.tmpl", header = "Print the rendered template"),
     example(
         "fnox render config.yaml.tmpl -o config.yaml",
-        header = "Write it to a private file"
+        header = "Write it to a file"
     ),
     example(
         "fnox render config.yaml.tmpl --dry-run",
@@ -51,7 +52,7 @@ pub struct RenderCommand {
     #[usage(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Write to this file, with mode `0600`, instead of stdout
+    /// Write to this file, with mode `0600` on Unix, instead of stdout
     #[usage(short = 'o', long)]
     pub output: Option<PathBuf>,
 
@@ -158,10 +159,20 @@ impl RenderCommand {
             stdin_is(output)
         } else {
             let template = files::cli_path(&self.template)?;
-            matches!(
-                (output.canonicalize(), template.canonicalize()),
-                (Ok(output), Ok(template)) if output == template
-            )
+            output
+                .canonicalize()
+                .and_then(|output| Ok(output == template.canonicalize()?))
+        };
+        let is_template = match is_template {
+            // Nothing is there to replace
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            // Not knowing is no reason to risk the template
+            other => other.map_err(|e| {
+                FnoxError::Config(format!(
+                    "Failed to check that --output {} is not the template: {e}",
+                    output.display()
+                ))
+            })?,
         };
         if is_template {
             return Err(FnoxError::Config(format!(
@@ -193,21 +204,19 @@ impl RenderCommand {
 
 /// Whether stdin is redirected from the file at `path`.
 #[cfg(unix)]
-fn stdin_is(path: &Path) -> bool {
+fn stdin_is(path: &Path) -> std::io::Result<bool> {
     use std::os::{fd::AsFd as _, unix::fs::MetadataExt as _};
 
-    let stdin = std::io::stdin().as_fd().try_clone_to_owned();
-    let stdin = stdin.and_then(|fd| std::fs::File::from(fd).metadata());
-    matches!(
-        (stdin, path.metadata()),
-        (Ok(stdin), Ok(file)) if (stdin.dev(), stdin.ino()) == (file.dev(), file.ino())
-    )
+    let stdin = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let stdin = std::fs::File::from(stdin).metadata()?;
+    let file = path.metadata()?;
+    Ok((stdin.dev(), stdin.ino()) == (file.dev(), file.ino()))
 }
 
 /// The standard library has no stable way to identify the file behind a Windows handle.
 #[cfg(not(unix))]
-fn stdin_is(_: &Path) -> bool {
-    false
+fn stdin_is(_: &Path) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// Resolve the named secrets. One without a value is an error that says why,

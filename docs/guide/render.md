@@ -1,5 +1,5 @@
 ---
-description: "Fill secrets into a config file template you can commit with fnox render, and write the result to a private file or stdout."
+description: "Fill secrets into a config file template you can commit with fnox render, and write the result to a file or stdout."
 ---
 
 # Config templates
@@ -76,7 +76,7 @@ Every secret the template names must be configured and have a value. Otherwise `
 
 `--output` replaces an existing file without asking:
 
-- The file has mode `0600`, whatever the old file or your umask allowed.
+- On macOS and Linux, the file has mode `0600`, whatever the old file or your umask allowed. On Windows, fnox does not restrict it: it gets the permissions of its folder, so write to a folder that only you can read.
 - It is written next to the target and renamed into place, so a failure never leaves half a file. A symlink at that path is replaced, not followed.
 - A file that already has the right content is left alone.
 - The template itself is refused as the output, also when you redirect it into stdin (`<`). On Windows, only a template named on the command line is checked.

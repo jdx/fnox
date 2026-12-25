@@ -137,6 +137,15 @@ api_key: made-up-key"
 	run cmp before app.yaml.tmpl
 	assert_success
 
+	# An output that can't be compared with the template is refused too
+	ln -s loop loop
+	run fnox render app.yaml.tmpl -o loop
+	assert_failure
+	assert_error "Failed to check that --output"
+	run bash -c 'fnox render - -o loop <app.yaml.tmpl'
+	assert_failure
+	assert_error "Failed to check that --output"
+
 	mkdir dir
 	run fnox render app.yaml.tmpl -o dir
 	assert_failure

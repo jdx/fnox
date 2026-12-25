@@ -16,7 +16,7 @@ Templates use Tera, as config values do: <code v-pre>{{ fnox.profile }}</code> i
 
 Every secret the template names must have a value. If one is unknown or missing, even with `if_missing = "warn"` or `"ignore"`, the command fails and writes nothing.
 
-`--output` replaces an existing file. The new file has mode `0600` and is renamed into place, so a symlink at the path is replaced, not followed.
+`--output` replaces an existing file. The new file has mode `0600`, or the folder's permissions on Windows, and is renamed into place, so a symlink at the path is replaced, not followed.
 
 ## Arguments
 
@@ -25,7 +25,7 @@ Every secret the template names must have a value. If one is unknown or missing,
 ## Flags
 
 - **`-n --dry-run`** — List the secrets the template names without resolving them or writing anything
-- **`-o --output <OUTPUT>`** — Write to this file, with mode `0600`, instead of stdout
+- **`-o --output <OUTPUT>`** — Write to this file, with mode `0600` on Unix, instead of stdout
 - **`--timeout <DURATION>`** — Stop waiting on providers after DURATION, such as `5s` or `1m`
 
   One deadline for the whole command, not for each read. If a provider read is still running when it passes and the secret has no `default`, `render` fails. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
@@ -42,7 +42,7 @@ Every secret the template names must have a value. If one is unknown or missing,
 fnox render config.yaml.tmpl
 ```
 
-**Write it to a private file**
+**Write it to a file**
 
 ```sh
 fnox render config.yaml.tmpl -o config.yaml
