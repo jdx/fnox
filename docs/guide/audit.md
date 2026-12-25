@@ -25,21 +25,21 @@ Put `[audit]` in your global config rather than a project's `fnox.toml`: a proje
 
 ## What is recorded
 
-The audit covers `fnox exec`, `get`, `export`, `env --json`, `list --values`, `check`, shell integration (`hook-env`), `mcp`, `proxy run`, and the TUI, including reads served by the [daemon](/guide/daemon).
+The audit covers `fnox exec`, `get`, `export`, `render`, `env --json`, `list --values`, `check`, shell integration (`hook-env`), `mcp`, `proxy run`, and the TUI, including reads served by the [daemon](/guide/daemon).
 
 ```json
 {"ts":"2026-10-23T18:20:21.060Z","command":"get","profile":["default"],"config":"/home/me/app/fnox.toml","secret":"DATABASE_URL","provider":"age","cached":false}
 ```
 
-| Field      | Meaning                                                                              |
-| ---------- | ------------------------------------------------------------------------------------ |
-| `ts`       | UTC time, RFC 3339.                                                                  |
-| `command`  | The reading command: `exec`, `get`, `export`, `hook-env`, `mcp`, `proxy`, and so on. |
-| `profile`  | Active profiles.                                                                     |
-| `config`   | The config file that defines the secret.                                             |
-| `secret`   | The secret's name.                                                                   |
-| `provider` | The provider it is read through, or `null` for a default or environment value.       |
-| `cached`   | `true` when the daemon answered from memory without calling the provider.            |
+| Field      | Meaning                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------- |
+| `ts`       | UTC time, RFC 3339.                                                                            |
+| `command`  | The reading command: `exec`, `get`, `export`, `render`, `hook-env`, `mcp`, `proxy`, and so on. |
+| `profile`  | Active profiles.                                                                               |
+| `config`   | The config file that defines the secret.                                                       |
+| `secret`   | The secret's name.                                                                             |
+| `provider` | The provider it is read through, or `null` for a default or environment value.                 |
+| `cached`   | `true` when the daemon answered from memory without calling the provider.                      |
 
 While `fnox proxy run` is active, each request it serves or refuses is also appended, with a `request` object in place of `secret`:
 

@@ -4340,6 +4340,119 @@
         ],
         "headings": []
       },
+      "render": {
+        "full_cmd": ["render"],
+        "usage": "render [FLAGS] <TEMPLATE>",
+        "subcommands": {},
+        "args": [
+          {
+            "name": "TEMPLATE",
+            "usage": "<TEMPLATE>",
+            "help": "Template file to read, or `-` for stdin",
+            "help_first_line": "Template file to read, or `-` for stdin",
+            "required": true,
+            "double_dash": "Optional",
+            "hide": false
+          }
+        ],
+        "flags": [
+          {
+            "name": "dry-run",
+            "usage": "-n --dry-run",
+            "help": "List the secrets the template names without resolving them or writing anything",
+            "help_first_line": "List the secrets the template names without resolving them or writing anything",
+            "short": ["n"],
+            "long": ["dry-run"],
+            "hide": false,
+            "global": false
+          },
+          {
+            "name": "output",
+            "usage": "-o --output <OUTPUT>",
+            "help": "Write to this file, with mode `0600`, instead of stdout",
+            "help_first_line": "Write to this file, with mode `0600`, instead of stdout",
+            "short": ["o"],
+            "long": ["output"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "OUTPUT",
+              "usage": "<OUTPUT>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "timeout",
+            "usage": "--timeout <DURATION>",
+            "help": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "help_long": "Stop waiting on providers after DURATION, such as `5s` or `1m`\n\nOne deadline for the whole command, not for each read. If a provider read is still running when it passes and the secret has no `default`, `render` fails. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.",
+            "help_first_line": "Stop waiting on providers after DURATION, such as `5s` or `1m`",
+            "short": [],
+            "long": ["timeout"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DURATION",
+              "usage": "<DURATION>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            },
+            "env": "FNOX_TIMEOUT"
+          },
+          {
+            "name": "help",
+            "usage": "-h --help",
+            "help": "Print help",
+            "help_first_line": "Print help",
+            "short": ["h"],
+            "long": ["help"],
+            "hide": false,
+            "global": false,
+            "action": "help",
+            "builtin": true
+          }
+        ],
+        "mounts": [],
+        "unknown_flags": null,
+        "hide": false,
+        "args_override_self": true,
+        "help": "Fill the secrets into a config file template",
+        "help_long": "Fill the secrets into a config file template\n\nReads TEMPLATE, replaces each `{{ NAME }}` with the value of the secret NAME, and prints the result, or writes it to `--output`. The template holds no secret values, so you can commit it.\n\nTemplates use Tera, as config values do: `{{ fnox.profile }}` is the active profile, `{{ NAME | json_encode }}` quotes a value for JSON or YAML, and `{% raw %}` keeps literal braces. Only the secrets the template names are resolved, whatever their `env` setting. An `as_file` secret is filled in as its value.\n\nEvery secret the template names must have a value. If one is unknown or missing, even with `if_missing = \"warn\"` or `\"ignore\"`, the command fails and writes nothing.\n\n`--output` replaces an existing file. The new file has mode `0600` and is renamed into place, so a symlink at the path is replaced, not followed.",
+        "name": "render",
+        "aliases": [],
+        "hidden_aliases": [],
+        "after_help_long": "See also:\n- Config templates: https://fnox.jdx.dev/guide/render",
+        "examples": [
+          {
+            "code": "fnox render config.yaml.tmpl",
+            "header": "Print the rendered template",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "fnox render config.yaml.tmpl -o config.yaml",
+            "header": "Write it to a private file",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "fnox render config.yaml.tmpl --dry-run",
+            "header": "List the secrets a template needs",
+            "help": null,
+            "lang": ""
+          }
+        ],
+        "headings": [],
+        "complete": {
+          "template": {
+            "name": "template",
+            "type_": "path"
+          }
+        }
+      },
       "sandbox-bridge": {
         "full_cmd": ["sandbox-bridge"],
         "usage": "sandbox-bridge <FLAGS> [COMMAND]…",
@@ -6030,7 +6143,7 @@
     }
   },
   "about": "Load secrets from encrypted files, password managers, and cloud secret stores",
-  "about_long": "Load secrets from encrypted files, password managers, and cloud secret stores\n\nfnox reads `fnox.toml` from the current directory and its parents, resolves each secret through the provider it names, and hands the values to your shell or to the command you run.\n\nCommands by task:\n\n - Read and run: get, list, exec, env, export, check\n - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files\n - Configure: init, provider, plugin, profiles, config-files\n - Shell and tools: activate, deactivate, completion, tui, mcp, forward\n - Diagnose: doctor, scan\n - Cache and broker: daemon, lease, proxy\n\nPut fnox options before the `--` that starts a child command, as in `fnox -P prod exec -- npm start`. Everything after `--` belongs to the child command.",
+  "about_long": "Load secrets from encrypted files, password managers, and cloud secret stores\n\nfnox reads `fnox.toml` from the current directory and its parents, resolves each secret through the provider it names, and hands the values to your shell or to the command you run.\n\nCommands by task:\n\n - Read and run: get, list, exec, env, export, render, check\n - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files\n - Configure: init, provider, plugin, profiles, config-files\n - Shell and tools: activate, deactivate, completion, tui, mcp, forward\n - Diagnose: doctor, scan\n - Cache and broker: daemon, lease, proxy\n\nPut fnox options before the `--` that starts a child command, as in `fnox -P prod exec -- npm start`. Everything after `--` belongs to the child command.",
   "after_help_long": "See also:\n- Quick start: https://fnox.jdx.dev/guide/quick-start\n- Configuration reference: https://fnox.jdx.dev/reference/configuration",
   "min_usage_version": "1.3",
   "examples": [

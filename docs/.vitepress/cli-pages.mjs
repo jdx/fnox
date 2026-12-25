@@ -1,6 +1,6 @@
 // Finish the pages `usage g markdown` writes to docs/cli. Run by `mise run render:usage`.
 // Help text and examples live in src/commands; this only adapts the output to the site:
-// a frontmatter description, a language on code fences, and links for "See also" lists.
+// a frontmatter description, a language on code fences, literal braces, and links for "See also" lists.
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +58,12 @@ for (const file of walk(root).filter((file) => file.endsWith(".md"))) {
       }
       if (fence) return line;
       if (line === "See also:") return "## See also\n";
+      // Vue would evaluate `{{ }}` in inline code.
+      line = line.replace(
+        /`([^`]*\{\{[^`]*)`/g,
+        (_, code) =>
+          `<code v-pre>${code.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</code>`,
+      );
       return line.replace(
         /^- (.+?): (https?:\/\/\S+)$/,
         (_, name, url) =>

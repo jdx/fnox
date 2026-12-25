@@ -36,6 +36,7 @@ pub mod push;
 pub mod reencrypt;
 pub mod remove;
 pub mod rename;
+pub mod render;
 pub mod sandbox_bridge;
 pub mod scan;
 pub mod schema;
@@ -54,7 +55,7 @@ pub mod version;
 ///
 /// Commands by task:
 ///
-///  - Read and run: get, list, exec, env, export, check
+///  - Read and run: get, list, exec, env, export, render, check
 ///  - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files
 ///  - Configure: init, provider, plugin, profiles, config-files
 ///  - Shell and tools: activate, deactivate, completion, tui, mcp, forward
@@ -220,6 +221,8 @@ pub enum Commands {
     Remove(remove::RemoveCommand),
 
     Rename(rename::RenameCommand),
+
+    Render(render::RenderCommand),
 
     /// Internal command used by `fnox proxy run --sandbox`
     #[usage(hide)]
@@ -431,6 +434,7 @@ impl Commands {
             Commands::Env(cmd) => cmd.run(cli).await,
             Commands::Remove(cmd) => cmd.run(cli).await,
             Commands::Rename(cmd) => cmd.run(cli).await,
+            Commands::Render(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Exec(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Set(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Sync(cmd) => cmd.run(cli, self.load_config(cli)?).await,

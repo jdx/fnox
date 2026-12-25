@@ -15,10 +15,18 @@
 //!
 //! - `fnox.profile`: the highest-priority selected profile (`default` when none)
 //! - `fnox.profiles`: every selected profile, lowest priority first
+//!
+//! [`SecretTemplate`] is the template of `fnox render`: a whole file, whose context
+//! also holds the secrets it names.
 
 use crate::error::{FnoxError, Result};
+use indexmap::IndexMap;
 use std::borrow::Cow;
-use tera::{Context, Tera};
+use tera::{Context, Kwargs, State, Tera, TeraResult, Value};
+
+/// The context name that holds the profile selection. A secret of the same name
+/// can't be read in a template.
+const FNOX: &str = "fnox";
 
 /// Returns true if `input` contains a Tera expression, statement or comment
 /// delimiter. Any of them makes the whole string a template, so a literal
@@ -36,7 +44,7 @@ fn build_context(profiles: &[String]) -> Context {
     };
     let mut context = Context::new();
     context.insert(
-        "fnox",
+        FNOX,
         &serde_json::json!({ "profile": profile, "profiles": profiles }),
     );
     context
@@ -58,6 +66,87 @@ pub fn render<'a>(input: &'a str, profiles: &[String], field: &str) -> Result<Co
                 error_chain(&e)
             ))
         })
+}
+
+/// What stands in for a secret's value while looking for an error to show.
+const REDACTED: &str = "[redacted]";
+
+/// A file template that names secrets as top-level variables, such as
+/// `{{ DATABASE_URL }}`.
+pub struct SecretTemplate {
+    tera: Tera,
+    name: String,
+}
+
+impl SecretTemplate {
+    /// Parse `input`. `name` stands for the template in error messages.
+    pub fn parse(input: &str, name: &str) -> Result<Self> {
+        let mut tera = Tera::default();
+        // Escaping depends on the template's name otherwise, and HTML entities
+        // would corrupt a secret
+        tera.autoescape_on(Vec::<&str>::new());
+        tera.register_filter("json_encode", json_encode);
+        tera.add_raw_template(name, input)
+            .map_err(|e| render_error(name, &error_chain(&e)))?;
+        Ok(Self {
+            tera,
+            name: name.to_string(),
+        })
+    }
+
+    /// The secrets the template names, sorted. Every branch counts, whether or not
+    /// rendering takes it.
+    pub fn secret_names(&self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = self
+            .tera
+            .get_template_variables(&self.name)
+            .map_err(|e| render_error(&self.name, &error_chain(&e)))?
+            .into_iter()
+            .filter(|name| *name != FNOX)
+            .map(str::to_string)
+            .collect();
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    /// Render with `secrets`, which must hold every one of [`Self::secret_names`].
+    ///
+    /// An error never contains a secret's value. A Tera error can quote the value it
+    /// failed on, so the error shown is the one the same template gives with
+    /// placeholders for the values.
+    pub fn render(
+        &self,
+        profiles: &[String],
+        secrets: &IndexMap<String, String>,
+    ) -> Result<String> {
+        let render = |secrets: &mut dyn Iterator<Item = (&String, &str)>| {
+            let mut context = Context::new();
+            for (name, value) in secrets {
+                context.insert(name.clone(), value);
+            }
+            context.extend(build_context(profiles));
+            self.tera.render(&self.name, &context)
+        };
+        if let Ok(output) = render(&mut secrets.iter().map(|(k, v)| (k, v.as_str()))) {
+            return Ok(output);
+        }
+        let details = match render(&mut secrets.keys().map(|k| (k, REDACTED))) {
+            Err(e) => error_chain(&e),
+            Ok(_) => "a filter, test or function does not accept the value of a secret \
+                      (details withheld because they can contain the value)"
+                .to_string(),
+        };
+        Err(render_error(&self.name, &details))
+    }
+}
+
+/// Encode a value as JSON, quotes included. The result is also a YAML scalar.
+fn json_encode(value: &Value, _: Kwargs, _: &State) -> TeraResult<String> {
+    serde_json::to_string(value).map_err(|e| tera::Error::message(e.to_string()))
+}
+
+fn render_error(name: &str, details: &str) -> FnoxError {
+    FnoxError::Config(format!("Failed to render template {name}: {details}"))
 }
 
 fn error_chain(error: &dyn std::error::Error) -> String {
@@ -162,5 +251,91 @@ mod tests {
     fn output_is_not_html_escaped() {
         let out = render("{{ fnox.profile }}", &profiles(&["a&b"]), "test").unwrap();
         assert_eq!(out, "a&b");
+    }
+
+    fn secrets(entries: &[(&str, &str)]) -> IndexMap<String, String> {
+        entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn render_file(input: &str, entries: &[(&str, &str)]) -> Result<String> {
+        SecretTemplate::parse(input, "app.tmpl")?.render(&profiles(&["prod"]), &secrets(entries))
+    }
+
+    #[test]
+    fn secret_names_come_from_every_branch() {
+        let template = SecretTemplate::parse(
+            "{# IN_COMMENT #}{% raw %}{{ IN_RAW }}{% endraw %}\
+             {% if fnox.profile == \"prod\" %}{{ B }}{% else %}{{ A | trim }}{% endif %}\
+             {% set local = C %}{{ local }}{% for p in fnox.profiles %}{{ p }}{% endfor %}\
+             {{ B }}",
+            "app.tmpl",
+        )
+        .unwrap();
+        assert_eq!(template.secret_names().unwrap(), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn file_text_is_kept_byte_for_byte() {
+        let out = render_file(
+            "# café\r\nurl = '{{ URL }}'\r\nshell: ${HOME}\n\n",
+            &[("URL", "a<b>&\"c'")],
+        )
+        .unwrap();
+        assert_eq!(out, "# café\r\nurl = 'a<b>&\"c''\r\nshell: ${HOME}\n\n");
+    }
+
+    #[test]
+    fn values_are_not_escaped_whatever_the_file_name() {
+        let out = SecretTemplate::parse("{{ A }}", "page.html")
+            .unwrap()
+            .render(&[], &secrets(&[("A", "<&>")]))
+            .unwrap();
+        assert_eq!(out, "<&>");
+    }
+
+    #[test]
+    fn a_value_with_markers_is_not_a_template() {
+        let out = render_file("{{ A }}", &[("A", "{{ B }}{% x")]).unwrap();
+        assert_eq!(out, "{{ B }}{% x");
+    }
+
+    #[test]
+    fn json_encode_quotes_a_value() {
+        let out = render_file("p: {{ A | json_encode }}", &[("A", "a\"b\\c\nd")]).unwrap();
+        assert_eq!(out, r#"p: "a\"b\\c\nd""#);
+    }
+
+    #[test]
+    fn a_secret_cannot_replace_the_profile() {
+        let out = render_file("{{ fnox.profile }}", &[("fnox", "nope")]).unwrap();
+        assert_eq!(out, "prod");
+    }
+
+    #[test]
+    fn parse_errors_name_the_template() {
+        let err = render_file("a\n{{ A", &[]).unwrap_err().to_string();
+        assert!(err.contains("app.tmpl"), "{err}");
+    }
+
+    #[test]
+    fn errors_never_contain_a_value() {
+        for (input, value) in [
+            ("{{ throw(message=A) }}", "hunter2"),
+            ("{{ A | int }}", "hunter2"),
+            ("{{ A.field }}", "hunter2"),
+            ("{{ A | nope }}", "hunter2"),
+            // Fails only for this value, not for the placeholder
+            (
+                "{% if A is starting_with(\"hunter\") %}{{ throw(message=A | upper) }}{% endif %}",
+                "hunter2",
+            ),
+        ] {
+            let err = render_file(input, &[("A", value)]).unwrap_err().to_string();
+            assert!(!err.to_lowercase().contains("hunter2"), "{input}: {err}");
+            assert!(err.contains("app.tmpl"), "{input}: {err}");
+        }
     }
 }

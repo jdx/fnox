@@ -52,7 +52,7 @@ In a terminal, fnox offers to run the provider's login command for you. That's d
 
 A provider can wait indefinitely for something only you can do, such as `op` waiting for the 1Password app to approve a read. When fnox runs where nobody sees that prompt, such as a mise `[env]` template or a shell startup hook, the shell hangs.
 
-Give `get`, `export`, or `exec` a deadline with `--timeout` or `FNOX_TIMEOUT`:
+Give `get`, `export`, `render`, or `exec` a deadline with `--timeout` or `FNOX_TIMEOUT`:
 
 ```sh
 fnox get API_KEY --timeout 5s

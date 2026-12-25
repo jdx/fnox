@@ -1,0 +1,226 @@
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+
+use crate::commands::Cli;
+use crate::config::Config;
+use crate::error::{FnoxError, Result};
+use crate::files::{self, WriteOutcome};
+use crate::suggest::{find_similar, format_suggestions};
+use crate::template::SecretTemplate;
+
+/// Fill the secrets into a config file template
+///
+/// Reads TEMPLATE, replaces each `{{ NAME }}` with the value of the secret NAME,
+/// and prints the result, or writes it to `--output`. The template holds no
+/// secret values, so you can commit it.
+///
+/// Templates use Tera, as config values do: `{{ fnox.profile }}` is the active
+/// profile, `{{ NAME | json_encode }}` quotes a value for JSON or YAML, and
+/// `{% raw %}` keeps literal braces. Only the secrets the template names are
+/// resolved, whatever their `env` setting. An `as_file` secret is filled in as its
+/// value.
+///
+/// Every secret the template names must have a value. If one is unknown or
+/// missing, even with `if_missing = "warn"` or `"ignore"`, the command fails and
+/// writes nothing.
+///
+/// `--output` replaces an existing file. The new file has mode `0600` and is
+/// renamed into place, so a symlink at the path is replaced, not followed.
+#[derive(Debug, usage_rs::Args)]
+#[usage(
+    example("fnox render config.yaml.tmpl", header = "Print the rendered template"),
+    example(
+        "fnox render config.yaml.tmpl -o config.yaml",
+        header = "Write it to a private file"
+    ),
+    example(
+        "fnox render config.yaml.tmpl --dry-run",
+        header = "List the secrets a template needs"
+    ),
+    after_long_help = "See also:\n- Config templates: https://fnox.jdx.dev/guide/render"
+)]
+pub struct RenderCommand {
+    /// Template file to read, or `-` for stdin
+    #[usage(value_hint = usage_rs::ValueHint::FilePath)]
+    pub template: PathBuf,
+
+    /// List the secrets the template names without resolving them or writing anything
+    #[usage(short = 'n', long)]
+    pub dry_run: bool,
+
+    /// Write to this file, with mode `0600`, instead of stdout
+    #[usage(short = 'o', long)]
+    pub output: Option<PathBuf>,
+
+    /// Stop waiting on providers after DURATION, such as `5s` or `1m`
+    ///
+    /// One deadline for the whole command, not for each read. If a provider read
+    /// is still running when it passes and the secret has no `default`, `render`
+    /// fails. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+    #[usage(long, env = "FNOX_TIMEOUT", value_name = "DURATION")]
+    pub timeout: Option<String>,
+}
+
+impl RenderCommand {
+    pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+        crate::commands::start_read_timeout(self.timeout.as_deref())?;
+        let profiles = Config::get_profiles(cli.profile.as_slice());
+        let output = self
+            .output
+            .as_ref()
+            .map(|path| files::cli_path(path))
+            .transpose()?;
+        if let Some(output) = &output {
+            self.check_output(output)?;
+        }
+
+        let template = SecretTemplate::parse(&self.read_template()?, &self.template_name())?;
+        let names = template.secret_names()?;
+        let profile_secrets = config.get_secrets(&profiles)?;
+        for name in &names {
+            if !profile_secrets.contains_key(name) {
+                let similar = find_similar(name, profile_secrets.keys().map(String::as_str));
+                return Err(FnoxError::SecretNotFound {
+                    key: name.clone(),
+                    profile: Config::display_profiles(&profiles),
+                    config_path: config.secret_sources.get(name).cloned(),
+                    suggestion: format_suggestions(&similar),
+                });
+            }
+        }
+
+        if self.dry_run {
+            self.print_dry_run(&names);
+            return Ok(());
+        }
+
+        let secrets = resolve(cli, &config, &profiles, &profile_secrets, &names).await?;
+        let rendered = template.render(&profiles, &secrets)?;
+
+        let (Some(path), Some(shown)) = (output, &self.output) else {
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(rendered.as_bytes())
+                .and_then(|()| stdout.flush())?;
+            return Ok(());
+        };
+        let check = console::style("✓").green();
+        let shown = console::style(shown.display()).cyan();
+        match files::write_file(&path, &rendered)? {
+            WriteOutcome::Created => println!("{check} Wrote {shown}"),
+            WriteOutcome::Updated => println!("{check} Updated {shown}"),
+            WriteOutcome::Unchanged => println!("{check} {shown} is up to date"),
+        }
+        Ok(())
+    }
+
+    fn reads_stdin(&self) -> bool {
+        self.template == Path::new("-")
+    }
+
+    fn template_name(&self) -> String {
+        if self.reads_stdin() {
+            "from stdin".to_string()
+        } else {
+            self.template.display().to_string()
+        }
+    }
+
+    fn read_template(&self) -> Result<String> {
+        let read = if self.reads_stdin() {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).map(|_| input)
+        } else {
+            std::fs::read_to_string(files::cli_path(&self.template)?)
+        };
+        read.map_err(|e| {
+            FnoxError::Config(format!(
+                "Failed to read template {}: {e}",
+                self.template_name()
+            ))
+        })
+    }
+
+    /// Refuse to replace the template with its own output, or a directory with a file.
+    fn check_output(&self, output: &Path) -> Result<()> {
+        if output.is_dir() {
+            return Err(FnoxError::Config(format!(
+                "--output {} is a directory; name a file",
+                output.display()
+            )));
+        }
+        if self.reads_stdin() {
+            return Ok(());
+        }
+        let template = files::cli_path(&self.template)?;
+        if let (Ok(output), Ok(template)) = (output.canonicalize(), template.canonicalize())
+            && output == template
+        {
+            return Err(FnoxError::Config(format!(
+                "--output is the template itself ({}); it would be replaced by a file \
+                 with secret values",
+                self.template.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn print_dry_run(&self, names: &[String]) {
+        let label = console::style("[dry-run]").yellow().bold();
+        let target = match &self.output {
+            Some(path) => format!(" to {}", console::style(path.display()).cyan()),
+            None => String::new(),
+        };
+        let count = names.len();
+        let noun = if count == 1 { "secret" } else { "secrets" };
+        println!(
+            "{label} Would render {}{target} with {count} {noun}",
+            console::style(self.template_name()).cyan()
+        );
+        for name in names {
+            println!("  {name}");
+        }
+    }
+}
+
+/// Resolve the named secrets. One without a value is an error, whatever its
+/// `if_missing` says, because a blank in a config file is easy to miss.
+async fn resolve(
+    cli: &Cli,
+    config: &Config,
+    profiles: &[String],
+    profile_secrets: &IndexMap<String, crate::config::SecretConfig>,
+    names: &[String],
+) -> Result<IndexMap<String, String>> {
+    // The named secrets plus whatever they interpolate or need for provider auth
+    let closure =
+        crate::secret_resolver::dependency_closure(config, profiles, profile_secrets, names)?;
+    let mut resolved = crate::daemon::resolve_batch(
+        cli,
+        config,
+        profiles,
+        &closure,
+        crate::daemon::Purpose::Render,
+        true,
+    )
+    .await?;
+    let mut secrets = IndexMap::new();
+    let mut missing = Vec::new();
+    for name in names {
+        match resolved.shift_remove(name).flatten() {
+            Some(value) => {
+                secrets.insert(name.clone(), value);
+            }
+            None => missing.push(name.as_str()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(FnoxError::Config(format!(
+            "No value for {}, which the template needs; nothing was rendered",
+            missing.join(", ")
+        )));
+    }
+    Ok(secrets)
+}
