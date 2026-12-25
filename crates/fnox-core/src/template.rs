@@ -151,25 +151,36 @@ impl SecretTemplate {
     }
 }
 
-/// The targets of `{% set NAME = .. %}` and `{% set_global NAME = .. %}`. Tera does not
-/// expose them. One in a comment or a raw block is found too, which at worst looks up a
-/// secret the template does not use.
+/// The targets of `{% set NAME = .. %}` and `{% set_global NAME = .. %}`, which Tera does
+/// not expose. Text in comments and raw blocks is skipped.
 fn assigned_names(input: &str) -> BTreeSet<String> {
-    input
-        .split("{%")
-        .skip(1)
-        .filter_map(|tag| {
-            let mut words = tag
-                .strip_prefix('-')
-                .unwrap_or(tag)
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|word| !word.is_empty());
-            matches!(words.next(), Some("set" | "set_global"))
-                .then(|| words.next())
-                .flatten()
-                .map(str::to_string)
-        })
-        .collect()
+    let mut names = BTreeSet::new();
+    let mut raw = false;
+    let mut rest = input;
+    while let Some(start) = rest.find("{%") {
+        if !raw && let Some(comment) = rest[..start].find("{#") {
+            // Tera has parsed the template, so the comment is closed
+            let Some(end) = rest[comment..].find("#}") else {
+                break;
+            };
+            rest = &rest[comment + end + 2..];
+            continue;
+        }
+        rest = &rest[start + 2..];
+        let mut words = rest
+            .strip_prefix('-')
+            .unwrap_or(rest)
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| !word.is_empty());
+        match words.next() {
+            Some("endraw") => raw = false,
+            _ if raw => {}
+            Some("raw") => raw = true,
+            Some("set" | "set_global") => names.extend(words.next().map(str::to_string)),
+            _ => {}
+        }
+    }
+    names
 }
 
 /// Encode a value as JSON, quotes included. The result is also a YAML scalar.
@@ -307,6 +318,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(template.secret_names(|_| false).unwrap(), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn set_in_a_comment_or_raw_block_names_nothing() {
+        for (input, expected) in [
+            ("{# {% set A = 1 %} #}{{ B }}", vec!["B"]),
+            ("{% raw %}{# {% set A = 1 %}{% endraw %}{{ B }}", vec!["B"]),
+            ("{%- raw -%}{% set A = 1 %}{%- endraw -%}{{ B }}", vec!["B"]),
+            ("{# {% raw %} #}{% set A = 1 %}{{ B }}", vec!["A", "B"]),
+            (
+                "{% raw %}{#{% endraw %}{% set A = 1 %}{{ B }}",
+                vec!["A", "B"],
+            ),
+        ] {
+            let template = SecretTemplate::parse(input, "app.tmpl").unwrap();
+            assert_eq!(
+                template.secret_names(|_| true).unwrap(),
+                expected,
+                "{input}"
+            );
+        }
     }
 
     #[test]
