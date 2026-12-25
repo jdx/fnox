@@ -59,6 +59,19 @@ mode_of() {
 	stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
 }
 
+# macOS has no coreutils `timeout`; fall back to perl's alarm so a hang stays bounded.
+run_with_timeout() {
+	local seconds="$1"
+	shift
+	if command -v timeout >/dev/null 2>&1; then
+		timeout "$seconds" "$@"
+	elif command -v gtimeout >/dev/null 2>&1; then
+		gtimeout "$seconds" "$@"
+	else
+		perl -e 'alarm shift; exec @ARGV or exit 127' "$seconds" "$@"
+	fi
+}
+
 @test "render: prints the template with its secrets, resolving no others" {
 	# UNUSED has no value and if_missing = "error", so resolving it would fail
 	run fnox render app.yaml.tmpl
@@ -158,7 +171,7 @@ api_key: made-up-key"
 	# A pipe is refused without waiting for something to write to it
 	mkfifo pipe
 	ln -s pipe pipelink
-	run timeout 20 fnox render app.yaml.tmpl -o pipelink
+	run run_with_timeout 20 fnox render app.yaml.tmpl -o pipelink
 	assert_failure
 	assert_error "is not a regular file"
 	[ -L pipelink ]
