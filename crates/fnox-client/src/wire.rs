@@ -35,6 +35,7 @@ pub enum Purpose {
     Proxy,
     CiRedact,
     Forward,
+    Render,
 }
 
 impl Purpose {
@@ -51,6 +52,7 @@ impl Purpose {
             Self::Proxy => "proxy",
             Self::CiRedact => "ci-redact",
             Self::Forward => "forward",
+            Self::Render => "render",
         }
     }
 }

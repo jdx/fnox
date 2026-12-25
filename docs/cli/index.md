@@ -16,7 +16,7 @@ fnox reads `fnox.toml` from the current directory and its parents, resolves each
 
 Commands by task:
 
-- Read and run: [get](/cli/get), [list](/cli/list), [exec](/cli/exec), [env](/cli/env), [export](/cli/export), [check](/cli/check)
+- Read and run: [get](/cli/get), [list](/cli/list), [exec](/cli/exec), [env](/cli/env), [export](/cli/export), [render](/cli/render), [check](/cli/check)
 - Store and migrate: [set](/cli/set), [remove](/cli/remove), [rename](/cli/rename), [import](/cli/import), [sync](/cli/sync), [push](/cli/push), [reencrypt](/cli/reencrypt), [edit](/cli/edit), [files](/cli/files)
 - Configure: [init](/cli/init), [provider](/cli/provider), [plugin](/cli/plugin), [profiles](/cli/profiles), [config-files](/cli/config-files)
 - Shell and tools: [activate](/cli/activate), [deactivate](/cli/deactivate), [completion](/cli/completion), [tui](/cli/tui), [mcp](/cli/mcp), [forward](/cli/forward)
@@ -118,6 +118,7 @@ Put fnox options before the `--` that starts a child command, as in `fnox -P pro
 - [`fnox reencrypt [FLAGS] [KEYS]…`](/cli/reencrypt.md)
 - [`fnox remove [FLAGS] [KEY]`](/cli/remove.md)
 - [`fnox rename [-g --global] [-n --dry-run] <OLD> <NEW>`](/cli/rename.md)
+- [`fnox render [FLAGS] <TEMPLATE>`](/cli/render.md)
 - [`fnox scan [FLAGS] [DIR]`](/cli/scan.md)
 - [`fnox set [FLAGS] [KEY] [VALUE]`](/cli/set.md)
 - [`fnox sponsors`](/cli/sponsors.md)

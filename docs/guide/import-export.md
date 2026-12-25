@@ -106,6 +106,10 @@ This uses process substitution, so run it in Bash or Zsh:
 kubectl create secret generic app-secrets --from-env-file=<(fnox export)
 ```
 
+### A config file with a few secrets
+
+To fill secrets into a YAML, JSON, or other config file, commit it as a [config template](/guide/render) and run `fnox render`.
+
 ### An onboarding template
 
 `fnox export` always writes real values, whatever the file is called. Write example files by hand:

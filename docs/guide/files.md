@@ -4,7 +4,7 @@ description: "Store whole files such as ~/.kube/config as encrypted secrets keye
 
 # Secret files
 
-Some secrets are files that must exist at a fixed path outside `fnox exec`: `~/.kube/config`, `~/.aws/credentials`, `~/.npmrc`. A file stored this way is declared by the path it belongs at, encrypted by the same providers as any secret, and never placed in the environment.
+Some secrets are files that must exist at a fixed path outside `fnox exec`: `~/.kube/config`, `~/.aws/credentials`, `~/.npmrc`. A file stored this way is declared by the path it belongs at, encrypted by the same providers as any secret, and never placed in the environment. For a file that is mostly public and holds a few secrets, use a [config template](/guide/render) instead.
 
 ## Store a file
 

@@ -33,6 +33,7 @@ const guide = [
       page("Config files", "/guide/config-files"),
       page("Missing secrets", "/guide/missing-secrets"),
       page("Import and export", "/guide/import-export"),
+      page("Config templates", "/guide/render"),
       page("Terminal UI", "/guide/tui"),
     ],
   },
@@ -177,7 +178,10 @@ const targets = [
 
 export function sidebar(commands) {
   const commandGroups = [
-    ["Read and run", ["get", "list", "exec", "env", "check", "export", "tui"]],
+    [
+      "Read and run",
+      ["get", "list", "exec", "env", "check", "export", "render", "tui"],
+    ],
     [
       "Configure and write",
       [

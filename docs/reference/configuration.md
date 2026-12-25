@@ -437,6 +437,8 @@ TEMPLATE = { default = "{% raw %}{{ not rendered }}{% endraw %}" }
 
 `${NAME}` references may appear inside a template branch, and only the references in the rendered result are required. Templates do not apply to `value`, `description`, list fields such as age `recipients`, or `credential_command`, which has its own <code v-pre>{{ address }}</code>-style context. A `default` is rendered when it is used, so a bad template in an unused default does not fail a secret whose provider returns a value.
 
+To fill secrets into a whole file, see [config templates](/guide/render).
+
 ## Profiles {#profile-configuration}
 
 ```toml

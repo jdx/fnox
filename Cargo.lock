@@ -2414,6 +2414,7 @@ dependencies = [
  "rmp-serde",
  "rustls",
  "rustls-native-certs",
+ "same-file",
  "schemars 1.2.3",
  "serde",
  "serde_json",

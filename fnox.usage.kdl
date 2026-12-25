@@ -10,7 +10,7 @@ fnox reads `fnox.toml` from the current directory and its parents, resolves each
 
 Commands by task:
 
- - Read and run: get, list, exec, env, export, check
+ - Read and run: get, list, exec, env, export, render, check
  - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files
  - Configure: init, provider, plugin, profiles, config-files
  - Shell and tools: activate, deactivate, completion, tui, mcp, forward
@@ -1285,6 +1285,41 @@ See also:
     example "fnox rename OLD_TOKEN NEW_TOKEN --dry-run" header="Preview the change"
     example "fnox rename MY_SERVICE_API_KEY MYSERVICE_API_KEY" header="Rename a secret"
     example "fnox -P staging rename OLD_TOKEN NEW_TOKEN" header="Rename it in the staging profile"
+}
+cmd render help="Fill the secrets into a config file template" {
+    long_help #"""
+Fill the secrets into a config file template
+
+Reads TEMPLATE, replaces each `{{ NAME }}` with the value of the secret NAME, and prints the result, or writes it to `--output`. The template holds no secret values, so you can commit it.
+
+Templates use Tera, as config values do: `{{ fnox.profile }}` is the active profile, `{{ NAME | json_encode }}` quotes a value for JSON or YAML, and `{% raw %}` keeps literal braces. Only the secrets the template names are resolved, whatever their `env` setting. An `as_file` secret is filled in as its value.
+
+Every secret the template names must have a value. If one is unknown or missing, even with `if_missing = "warn"` or `"ignore"`, the command fails and writes nothing.
+
+`--output` replaces an existing file. The new file has mode `0600`, or the folder's permissions on Windows, and is renamed into place, so a symlink at the path is replaced, not followed.
+"""#
+    after_long_help #"""
+See also:
+- Config templates: https://fnox.jdx.dev/guide/render
+"""#
+    flag "-n --dry-run" help="List the secrets the template names without resolving them or writing anything"
+    flag "-o --output" help="Write to this file, with mode `0600` on Unix, instead of stdout" {
+        arg <OUTPUT>
+    }
+    flag --timeout help="Stop waiting on providers after DURATION, such as `5s` or `1m`" env=FNOX_TIMEOUT {
+        long_help #"""
+Stop waiting on providers after DURATION, such as `5s` or `1m`
+
+One deadline for the whole command, not for each read. If a provider read is still running when it passes and the secret has no `default`, `render` fails. Units: `s`, `m`, `h`, `d`; a bare number is seconds; `0` means no timeout.
+"""#
+        arg <DURATION>
+    }
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <TEMPLATE> help="Template file to read, or `-` for stdin"
+    complete template type=path
+    example "fnox render config.yaml.tmpl" header="Print the rendered template"
+    example "fnox render config.yaml.tmpl -o config.yaml" header="Write it to a file"
+    example "fnox render config.yaml.tmpl --dry-run" header="List the secrets a template needs"
 }
 cmd sandbox-bridge help="Internal command used by `fnox proxy run --sandbox`" hide=#true {
     long_help #"""
