@@ -152,35 +152,65 @@ impl SecretTemplate {
 }
 
 /// The targets of `{% set NAME = .. %}` and `{% set_global NAME = .. %}`, which Tera does
-/// not expose. Text in comments and raw blocks is skipped.
+/// not expose. `input` must be a template that Tera has parsed; this follows its lexer, so
+/// that markers in comments, raw blocks and quoted strings are not taken for tags.
 fn assigned_names(input: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let mut raw = false;
     let mut rest = input;
-    while let Some(start) = rest.find("{%") {
-        if !raw && let Some(comment) = rest[..start].find("{#") {
-            // Tera has parsed the template, so the comment is closed
-            let Some(end) = rest[comment..].find("#}") else {
-                break;
-            };
-            rest = &rest[comment + end + 2..];
-            continue;
-        }
-        rest = &rest[start + 2..];
-        let mut words = rest
-            .strip_prefix('-')
-            .unwrap_or(rest)
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|word| !word.is_empty());
-        match words.next() {
-            Some("endraw") => raw = false,
-            _ if raw => {}
-            Some("raw") => raw = true,
-            Some("set" | "set_global") => names.extend(words.next().map(str::to_string)),
-            _ => {}
-        }
+    while let Some(start) = rest
+        .as_bytes()
+        .windows(2)
+        .position(|marker| matches!(marker, b"{{" | b"{%" | b"{#"))
+    {
+        let (marker, body) = rest[start..].split_at(2);
+        rest = match marker {
+            "{#" => body.split_once("#}").map_or("", |(_, after)| after),
+            "{{" => after_expression(body, "}}"),
+            _ => {
+                if let Some(raw) = after_word_tag(body, "raw") {
+                    raw.match_indices("{%")
+                        .find_map(|(i, _)| after_word_tag(&raw[i + 2..], "endraw"))
+                        .unwrap_or("")
+                } else {
+                    let mut words = body
+                        .strip_prefix('-')
+                        .unwrap_or(body)
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .filter(|word| !word.is_empty());
+                    if matches!(words.next(), Some("set" | "set_global")) {
+                        names.extend(words.next().map(str::to_string));
+                    }
+                    after_expression(body, "%}")
+                }
+            }
+        };
     }
     names
+}
+
+/// What follows the first `close` in `body` that is not in a quoted string.
+fn after_expression<'a>(body: &'a str, close: &str) -> &'a str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in body.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
+            None if body[i..].starts_with(close) => return &body[i + close.len()..],
+            None => {}
+        }
+    }
+    ""
+}
+
+/// What follows the tag if `body`, the text after its `{%`, is a tag of only `word`.
+fn after_word_tag<'a>(body: &'a str, word: &str) -> Option<&'a str> {
+    let body = body.strip_prefix('-').unwrap_or(body);
+    let body = body.trim_start().strip_prefix(word)?.trim_start();
+    body.strip_prefix('-').unwrap_or(body).strip_prefix("%}")
 }
 
 /// Encode a value as JSON, quotes included. The result is also a YAML scalar.
@@ -321,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn set_in_a_comment_or_raw_block_names_nothing() {
+    fn set_names_nothing_in_a_comment_raw_block_or_string() {
         for (input, expected) in [
             ("{# {% set A = 1 %} #}{{ B }}", vec!["B"]),
             ("{% raw %}{# {% set A = 1 %}{% endraw %}{{ B }}", vec!["B"]),
@@ -330,6 +360,16 @@ mod tests {
             (
                 "{% raw %}{#{% endraw %}{% set A = 1 %}{{ B }}",
                 vec!["A", "B"],
+            ),
+            ("{{ \"{% set A = 1 %}\" }}{{ B }}", vec!["B"]),
+            ("{{ \"{#\" }}{% set A = 1 %}{{ B }}", vec!["A", "B"]),
+            (
+                "{{ '\\'}}{#' }}{% if `%}{#` %}{% endif %}{% set A = 1 %}{{ B }}",
+                vec!["A", "B"],
+            ),
+            (
+                "{% set C = \"{% raw %}\" %}{% set A = 1 %}{{ B }}",
+                vec!["A", "B", "C"],
             ),
         ] {
             let template = SecretTemplate::parse(input, "app.tmpl").unwrap();
