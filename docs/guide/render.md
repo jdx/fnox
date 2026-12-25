@@ -66,11 +66,11 @@ Only the secrets the template names are resolved, plus any that they [refer to](
 fnox render app.yaml.tmpl --dry-run
 ```
 
-A secret can be named only if its name is letters, digits, and underscores and does not start with a digit. `fnox` itself is taken by the profile. Credentials that a [lease](/guide/leases) creates are not available.
+A secret can be named only if its name is letters, digits, and underscores and does not start with a digit. `fnox` itself is taken by the profile, and Tera keeps names that start with `__tera_` for itself. Credentials that a [lease](/guide/leases) creates are not available.
 
 ## Missing secrets
 
-Every secret the template names must be configured and have a value. Otherwise `fnox render` fails, prints nothing to stdout, and leaves the output file as it was. If a provider failed, the error gives the reason; for a secret with `if_missing = "ignore"`, add `--if-missing warn` to see it. A missing value is an error even if the secret has [`if_missing`](/guide/missing-secrets) set to `warn` or `ignore`, and for names in an `if` branch that is not taken. For an optional value, give the secret a `default` in `fnox.toml`.
+Every secret the template names must be configured and have a value. Otherwise `fnox render` fails, prints nothing to stdout, and leaves the output file as it was. If a provider failed, the error gives the reason; for a secret with `if_missing = "ignore"`, add `--if-missing warn` to see it. A missing value is an error even if the secret has [`if_missing`](/guide/missing-secrets) set to `warn` or `ignore`, and for names in an `if` branch that is not taken. A secret counts as named even where the template gives its name another value with `set`. For an optional value, give the secret a `default` in `fnox.toml`.
 
 ## The output file
 

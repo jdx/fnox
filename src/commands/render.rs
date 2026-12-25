@@ -78,8 +78,8 @@ impl RenderCommand {
         }
 
         let template = SecretTemplate::parse(&self.read_template()?, &self.template_name())?;
-        let names = template.secret_names()?;
         let profile_secrets = config.get_secrets(&profiles)?;
+        let names = template.secret_names(|name| profile_secrets.contains_key(name))?;
         for name in &names {
             if !profile_secrets.contains_key(name) {
                 let similar = find_similar(name, profile_secrets.keys().map(String::as_str));
@@ -107,6 +107,8 @@ impl RenderCommand {
                 .and_then(|()| stdout.flush())?;
             return Ok(());
         };
+        // Resolving can take a while, and the path may lead elsewhere by now
+        self.check_output(&path)?;
         let check = console::style("✓").green();
         let shown = console::style(shown.display()).cyan();
         match files::write_file(&path, &rendered)? {

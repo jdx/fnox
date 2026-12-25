@@ -22,6 +22,7 @@
 use crate::error::{FnoxError, Result};
 use indexmap::IndexMap;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use tera::{Context, Kwargs, State, Tera, TeraResult, Value};
 
 /// The context name that holds the profile selection. A secret of the same name
@@ -76,6 +77,8 @@ const REDACTED: &str = "[redacted]";
 pub struct SecretTemplate {
     tera: Tera,
     name: String,
+    /// Names the template gives a value of its own with `set`
+    assigned: BTreeSet<String>,
 }
 
 impl SecretTemplate {
@@ -91,22 +94,30 @@ impl SecretTemplate {
         Ok(Self {
             tera,
             name: name.to_string(),
+            assigned: assigned_names(input),
         })
     }
 
     /// The secrets the template names, sorted. Every branch counts, whether or not
     /// rendering takes it.
-    pub fn secret_names(&self) -> Result<Vec<String>> {
-        let mut names: Vec<String> = self
+    ///
+    /// Tera leaves out a name once any branch has `set` it, though another branch may
+    /// still read the secret. Such a name counts too if `is_secret` knows it.
+    pub fn secret_names(&self, is_secret: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        let mut names: BTreeSet<&str> = self
             .tera
             .get_template_variables(&self.name)
             .map_err(|e| render_error(&self.name, &error_chain(&e)))?
             .into_iter()
-            .filter(|name| *name != FNOX)
-            .map(str::to_string)
             .collect();
-        names.sort_unstable();
-        Ok(names)
+        names.extend(
+            self.assigned
+                .iter()
+                .map(String::as_str)
+                .filter(|name| is_secret(name)),
+        );
+        names.remove(FNOX);
+        Ok(names.into_iter().map(str::to_string).collect())
     }
 
     /// Render with `secrets`, which must hold every one of [`Self::secret_names`].
@@ -138,6 +149,27 @@ impl SecretTemplate {
         };
         Err(render_error(&self.name, &details))
     }
+}
+
+/// The targets of `{% set NAME = .. %}` and `{% set_global NAME = .. %}`. Tera does not
+/// expose them. One in a comment or a raw block is found too, which at worst looks up a
+/// secret the template does not use.
+fn assigned_names(input: &str) -> BTreeSet<String> {
+    input
+        .split("{%")
+        .skip(1)
+        .filter_map(|tag| {
+            let mut words = tag
+                .strip_prefix('-')
+                .unwrap_or(tag)
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|word| !word.is_empty());
+            matches!(words.next(), Some("set" | "set_global"))
+                .then(|| words.next())
+                .flatten()
+                .map(str::to_string)
+        })
+        .collect()
 }
 
 /// Encode a value as JSON, quotes included. The result is also a YAML scalar.
@@ -274,7 +306,22 @@ mod tests {
             "app.tmpl",
         )
         .unwrap();
-        assert_eq!(template.secret_names().unwrap(), ["A", "B", "C"]);
+        assert_eq!(template.secret_names(|_| false).unwrap(), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn a_secret_that_another_branch_sets_is_still_named() {
+        for input in [
+            "{% if fnox.profile == \"dev\" %}{% set A = \"x\" %}{% endif %}{{ A }}{{ B }}",
+            "{% if fnox.profile == \"dev\" %}{%- set_global A=\"x\" -%}{% endif %}{{ A }}{{ B }}",
+            "{% if fnox.profile == \"dev\" %}{% set A | trim %}x{% endset %}{% endif %}{{ A }}{{ B }}",
+        ] {
+            let template = SecretTemplate::parse(input, "app.tmpl").unwrap();
+            let names = template.secret_names(|name| name == "A").unwrap();
+            assert_eq!(names, ["A", "B"], "{input}");
+            let out = render_file(input, &[("A", "1"), ("B", "2")]).unwrap();
+            assert_eq!(out, "12", "{input}");
+        }
     }
 
     #[test]
