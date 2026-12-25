@@ -85,6 +85,7 @@ Usually your key isn't one of the recipients the value was encrypted to.
 - Make sure you used the activation line for your actual shell; Fish, Nushell, and PowerShell don't use `eval`. See [shell integration](/guide/shell-integration).
 - Open a new terminal after editing the startup file.
 - If `fnox exec -- env` shows the secret but the shell doesn't, check `env` settings, then run with `FNOX_SHELL_OUTPUT=debug` to see what the hook does.
+- If entering a project warns about a missing age identity and the key is set in mise's `[env]`, the fnox hook ran before the mise hook. See [keep the age key in mise's `[env]`](/guide/mise-integration#keep-the-age-key-in-mise-s-env).
 
 ## A write command asks which profile to use
 
