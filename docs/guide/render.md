@@ -76,10 +76,11 @@ Every secret the template names must be configured and have a value. Otherwise `
 
 `--output` replaces an existing file without asking:
 
-- On macOS and Linux, the file has mode `0600`, whatever the old file or your umask allowed. On Windows, fnox does not restrict it: it gets the permissions of its folder, so write to a folder that only you can read.
+- On macOS and Linux, the file has mode `0600`, whatever the old file or your umask allowed. On Windows, fnox does not restrict it: a new file gets the permissions of its folder, so write to a folder that only you can read.
 - It is written next to the target and renamed into place, so a failure never leaves half a file. A symlink at that path is replaced, not followed.
-- A file that already has the right content is left alone.
-- The template itself is refused as the output, also when you redirect it into stdin (`<`). On Windows, only a template named on the command line is checked.
+- A file that already has the right content is not rewritten. On macOS and Linux its mode is still set to `0600`; on Windows it keeps the permissions it has, so check them.
+- The template itself is refused as the output, also through a link or when you redirect it into stdin (`<`). On Windows, a hard link to the template or a template on stdin is not recognized.
+- A directory, pipe, or device is refused. To print the result, leave out `--output`.
 
 `fnox render` does not delete the file. Remove it when you no longer need it, and render again after a secret changes.
 

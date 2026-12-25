@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -74,11 +75,13 @@ impl RenderCommand {
             .as_ref()
             .map(|path| files::cli_path(path))
             .transpose()?;
+        let mut source = self.open_template()?;
         if let Some(output) = &output {
-            self.check_output(output)?;
+            check_output(output, &source)?;
         }
 
-        let template = SecretTemplate::parse(&self.read_template()?, &self.template_name())?;
+        let text = source.read().map_err(|e| self.read_error(e))?;
+        let template = SecretTemplate::parse(&text, &self.template_name())?;
         let profile_secrets = config.get_secrets(&profiles)?;
         let names = template.secret_names(|name| profile_secrets.contains_key(name))?;
         for name in &names {
@@ -109,7 +112,7 @@ impl RenderCommand {
             return Ok(());
         };
         // Resolving can take a while, and the path may lead elsewhere by now
-        self.check_output(&path)?;
+        check_output(&path, &source)?;
         let check = console::style("✓").green();
         let shown = console::style(shown.display()).cyan();
         match files::write_file(&path, &rendered)? {
@@ -132,56 +135,20 @@ impl RenderCommand {
         }
     }
 
-    fn read_template(&self) -> Result<String> {
-        let read = if self.reads_stdin() {
-            let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input).map(|_| input)
+    fn open_template(&self) -> Result<Source> {
+        let source = if self.reads_stdin() {
+            Source::stdin()
         } else {
-            std::fs::read_to_string(files::cli_path(&self.template)?)
+            Source::open(&files::cli_path(&self.template)?)
         };
-        read.map_err(|e| {
-            FnoxError::Config(format!(
-                "Failed to read template {}: {e}",
-                self.template_name()
-            ))
-        })
+        source.map_err(|e| self.read_error(e))
     }
 
-    /// Refuse to replace the template with its own output, or a directory with a file.
-    fn check_output(&self, output: &Path) -> Result<()> {
-        if output.is_dir() {
-            return Err(FnoxError::Config(format!(
-                "--output {} is a directory; name a file",
-                output.display()
-            )));
-        }
-        let is_template = if self.reads_stdin() {
-            stdin_is(output)
-        } else {
-            let template = files::cli_path(&self.template)?;
-            output
-                .canonicalize()
-                .and_then(|output| Ok(output == template.canonicalize()?))
-        };
-        let is_template = match is_template {
-            // Nothing is there to replace
-            Err(e) if e.kind() == ErrorKind::NotFound => false,
-            // Not knowing is no reason to risk the template
-            other => other.map_err(|e| {
-                FnoxError::Config(format!(
-                    "Failed to check that --output {} is not the template: {e}",
-                    output.display()
-                ))
-            })?,
-        };
-        if is_template {
-            return Err(FnoxError::Config(format!(
-                "--output {} is the template itself; it would be replaced by a file \
-                 with secret values",
-                output.display()
-            )));
-        }
-        Ok(())
+    fn read_error(&self, e: std::io::Error) -> FnoxError {
+        FnoxError::Config(format!(
+            "Failed to read template {}: {e}",
+            self.template_name()
+        ))
     }
 
     fn print_dry_run(&self, names: &[String]) {
@@ -202,21 +169,101 @@ impl RenderCommand {
     }
 }
 
-/// Whether stdin is redirected from the file at `path`.
+/// The template being rendered. It stays open for the whole command, so the output
+/// is compared with the file that was read, wherever its path leads by then.
 #[cfg(unix)]
-fn stdin_is(path: &Path) -> std::io::Result<bool> {
-    use std::os::{fd::AsFd as _, unix::fs::MetadataExt as _};
+struct Source(File);
 
-    let stdin = std::io::stdin().as_fd().try_clone_to_owned()?;
-    let stdin = std::fs::File::from(stdin).metadata()?;
-    let file = path.metadata()?;
-    Ok((stdin.dev(), stdin.ino()) == (file.dev(), file.ino()))
+#[cfg(unix)]
+impl Source {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        File::open(path).map(Self)
+    }
+
+    fn stdin() -> std::io::Result<Self> {
+        use std::os::fd::AsFd as _;
+
+        let stdin = std::io::stdin().as_fd().try_clone_to_owned()?;
+        Ok(Self(stdin.into()))
+    }
+
+    fn read(&mut self) -> std::io::Result<String> {
+        let mut text = String::new();
+        self.0.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    fn is(&self, output: &Path) -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (source, output) = (self.0.metadata()?, output.metadata()?);
+        Ok((source.dev(), source.ino()) == (output.dev(), output.ino()))
+    }
 }
 
-/// The standard library has no stable way to identify the file behind a Windows handle.
+/// The template being rendered, with the path it was opened at. The standard library
+/// has no stable way to identify the file behind a Windows handle, so a template on
+/// stdin can't be compared with the output.
 #[cfg(not(unix))]
-fn stdin_is(_: &Path) -> std::io::Result<bool> {
-    Ok(false)
+struct Source(Option<(File, PathBuf)>);
+
+#[cfg(not(unix))]
+impl Source {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        Ok(Self(Some((file, path.canonicalize()?))))
+    }
+
+    fn stdin() -> std::io::Result<Self> {
+        Ok(Self(None))
+    }
+
+    fn read(&mut self) -> std::io::Result<String> {
+        let mut text = String::new();
+        match &mut self.0 {
+            Some((file, _)) => file.read_to_string(&mut text)?,
+            None => std::io::stdin().read_to_string(&mut text)?,
+        };
+        Ok(text)
+    }
+
+    fn is(&self, output: &Path) -> std::io::Result<bool> {
+        match &self.0 {
+            Some((_, path)) => Ok(output.canonicalize()? == *path),
+            None => Ok(false),
+        }
+    }
+}
+
+/// Refuse to replace the template with its own output, or a directory, pipe or
+/// device with a file.
+fn check_output(output: &Path, source: &Source) -> Result<()> {
+    let refuse = |why: &str| {
+        Err(FnoxError::Config(format!(
+            "--output {} {why}",
+            output.display()
+        )))
+    };
+    let checked = output
+        .metadata()
+        .and_then(|meta| Ok((meta, source.is(output)?)));
+    match checked {
+        Ok((meta, _)) if meta.is_dir() => refuse("is a directory; name a file"),
+        Ok((meta, _)) if !meta.is_file() => {
+            refuse("is not a regular file; leave out --output to print the result")
+        }
+        Ok((_, true)) => {
+            refuse("is the template itself; it would be replaced by a file with secret values")
+        }
+        Ok((_, false)) => Ok(()),
+        // Nothing is there to replace
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        // Not knowing is no reason to risk the template
+        Err(e) => Err(FnoxError::Config(format!(
+            "Failed to check that --output {} is not the template: {e}",
+            output.display()
+        ))),
+    }
 }
 
 /// Resolve the named secrets. One without a value is an error that says why,

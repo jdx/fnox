@@ -131,6 +131,10 @@ api_key: made-up-key"
 	ln -s app.yaml.tmpl link
 	run fnox render app.yaml.tmpl -o link
 	assert_failure
+	ln app.yaml.tmpl hardlink
+	run fnox render app.yaml.tmpl -o hardlink
+	assert_failure
+	assert_error "is the template itself"
 	run bash -c 'fnox render - -o app.yaml.tmpl <app.yaml.tmpl'
 	assert_failure
 	assert_error "is the template itself"
@@ -150,6 +154,39 @@ api_key: made-up-key"
 	run fnox render app.yaml.tmpl -o dir
 	assert_failure
 	assert_error "is a directory"
+
+	# A pipe is refused without waiting for something to write to it
+	mkfifo pipe
+	ln -s pipe pipelink
+	run timeout 20 fnox render app.yaml.tmpl -o pipelink
+	assert_failure
+	assert_error "is not a regular file"
+	[ -L pipelink ]
+}
+
+@test "render: refuses a template that is moved onto the output while secrets resolve" {
+	cat >>fnox.toml <<'TOML'
+
+[providers.slow]
+type = "password-store"
+
+[secrets.SLOW]
+provider = "slow"
+value = "made-up/slow"
+TOML
+	mkdir bin
+	cat >bin/pass <<'SH'
+#!/bin/sh
+[ -e moved.tmpl ] && mv moved.tmpl out
+echo made-up-slow
+SH
+	chmod +x bin/pass
+	echo "slow: {{ SLOW }}" >moved.tmpl
+	PATH="$PWD/bin:$PATH" run fnox render moved.tmpl -o out
+	assert_failure
+	assert_error "is the template itself"
+	run cat out
+	assert_output "slow: {{ SLOW }}"
 }
 
 @test "render: a secret with no value fails whatever its if_missing, and writes nothing" {
