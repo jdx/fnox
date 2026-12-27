@@ -250,6 +250,24 @@ sandbox_allow_read = ["fnox.toml"]
 
 `sandbox_allow_read` takes a path the sandbox hides by default, or a directory containing one.
 
+### Devices such as the GPU
+
+The command gets standard devices such as `/dev/null` and `/dev/urandom` and no others on Linux, so a program that needs the GPU can't open it. List the devices it may use in `sandbox_allow_devices`:
+
+```toml
+[proxy]
+sandbox = true
+sandbox_allow_devices = ["/dev/dri/renderD128"]
+```
+
+An entry is a device in `/dev`, a symlink to one such as `/dev/serial/by-id/...`, or a directory of devices such as `/dev/dri`. The command can read, write, and control it as far as your user can. It then talks to the hardware and its driver directly, so list only what it needs: a render node such as `renderD128` is enough to render or compute, and `/dev/dri` also opens the display devices. NVIDIA's own driver uses devices such as `/dev/nvidia0`, `/dev/nvidiactl`, and `/dev/nvidia-uvm` instead.
+
+- `sandbox_allow_write` doesn't open devices on Linux; use this setting.
+- A device that doesn't exist is skipped with a warning, so machines with different hardware can share a config. With `bwrap`, one plugged in after the command starts appears only if you listed its directory.
+- `/dev` itself, terminals (`/dev/pts`), and shared memory (`/dev/shm`) are refused. `sandbox_deny_read` still hides a path inside a listed directory.
+- This doesn't open a Wayland or X11 socket, so the command can use the GPU but can't show a window on your desktop.
+- On macOS the command can already read devices, and this lets it write them, such as a serial port at `/dev/cu.*`. The GPU isn't a file in `/dev` there, so it needs no entry.
+
 ### Reading only listed paths
 
 Hiding credentials one path at a time can't cover the ones it doesn't know about. Set `sandbox_readable` to turn the default around, so the command can read only what is listed:
@@ -346,7 +364,7 @@ Or for one run: `fnox proxy run --sandbox-backend landlock -- node agent.js`. It
 
 Instead of namespaces, the command is confined with two kernel features any process may use:
 
-- **Landlock** limits its files to the same hidden and read-only paths as above. `/tmp` and `/run` are hidden too, apart from a working directory inside them that `sandbox_deny_read` doesn't cover, and so is `/dev`, apart from standard devices such as `/dev/null` and `/dev/urandom` and the terminal the command was started in. The command gets a private temporary directory through `TMPDIR`, `TMP`, and `TEMP`.
+- **Landlock** limits its files to the same hidden and read-only paths as above. `/tmp` and `/run` are hidden too, apart from a working directory inside them that `sandbox_deny_read` doesn't cover, and so is `/dev`, apart from standard devices such as `/dev/null` and `/dev/urandom` and the terminal the command was started in, and any [devices you list](#devices-such-as-the-gpu). The command gets a private temporary directory through `TMPDIR`, `TMP`, and `TEMP`.
 - **A seccomp filter** stops every `connect()` and asks fnox. fnox makes a connection to the proxy itself and gives the command that socket; every other destination, including Unix sockets and local ports not in `sandbox_allow_loopback_ports`, fails with `EACCES`. The command can't create UDP, raw, or packet sockets, can't listen on a port, and can't use io_uring.
 
 It differs from `bwrap` in a few ways:

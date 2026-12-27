@@ -374,3 +374,24 @@ while True:
 	assert_failure
 	assert_output --partial "sandbox_allow_loopback"
 }
+
+@test "landlock sandbox opens only the devices in sandbox_allow_devices" {
+	[[ "$(uname)" == "Linux" ]] || skip "macOS has no spare device to test with"
+	# A device that anyone may open and the sandbox does not provide.
+	[[ -c /dev/fuse ]] && (: <>/dev/fuse) 2>/dev/null || skip "/dev/fuse is needed as a test device"
+	local probe='[[ -c /dev/fuse ]] && (: <>/dev/fuse) 2>/dev/null && echo device-open || echo device-denied'
+	run "$FNOX_BIN" proxy run --sandbox-backend landlock -- bash -c "$probe"
+	assert_success
+	assert_line "device-denied"
+
+	awk '{print} /^\[proxy\]$/ {print "sandbox_allow_devices = [\"/dev/fuse\", \"/dev/fnox-missing\"]"}' fnox.toml >allowed.toml
+	run "$FNOX_BIN" -c allowed.toml proxy run --sandbox-backend landlock -- bash -c "$probe"
+	assert_success
+	assert_line "device-open"
+	assert_output --partial "/dev/fnox-missing"
+
+	awk '{print} /^\[proxy\]$/ {print "sandbox_allow_devices = [\"/dev/pts\"]"}' fnox.toml >refused.toml
+	run "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+	assert_failure
+	assert_output --partial "sandbox_allow_devices"
+}

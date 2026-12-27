@@ -932,6 +932,14 @@ pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sandbox_allow_read: Vec<String>,
 
+    /// Devices under `/dev` that the sandboxed command may read, write and
+    /// control, such as `/dev/dri/renderD128` for the GPU, or a directory of
+    /// them such as `/dev/dri`. By default it gets only standard ones such as
+    /// `/dev/null`. A device that does not exist is skipped with a warning.
+    /// `/dev` itself, terminals and shared memory cannot be listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_allow_devices: Vec<String>,
+
     /// When set, the sandboxed command can read only these paths, the system
     /// directories programs need (such as `/usr`, `/etc` and `/opt`), the
     /// working directory, `sandbox_allow_write`, `sandbox_allow_read` and
@@ -979,6 +987,7 @@ impl Default for ProxyConfig {
             sandbox_allow_write: Vec::new(),
             sandbox_deny_read: Vec::new(),
             sandbox_allow_read: Vec::new(),
+            sandbox_allow_devices: Vec::new(),
             sandbox_readable: None,
             sandbox_allow_loopback: false,
             sandbox_allow_loopback_ports: Vec::new(),
