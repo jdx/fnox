@@ -2697,6 +2697,13 @@
             "type": "string"
           }
         },
+        "sandbox_allow_devices": {
+          "description": "Devices under `/dev` that the sandboxed command may read, write and\ncontrol, such as `/dev/dri/renderD128` for the GPU, or a directory of\nthem such as `/dev/dri`. By default it gets only standard ones such as\n`/dev/null`. A device that does not exist is skipped with a warning.\n`/dev` itself, terminals and shared memory cannot be listed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "sandbox_readable": {
           "description": "When set, the sandboxed command can read only these paths, the system\ndirectories programs need (such as `/usr`, `/etc` and `/opt`), the\nworking directory, `sandbox_allow_write`, `sandbox_allow_read` and\ntemporary files. Everything else, including the rest of the home\ndirectory, is unreadable. An empty list leaves only those defaults.\nPaths the sandbox hides stay hidden inside these.",
           "type": ["array", "null"],

@@ -12,6 +12,8 @@
 //!   credential directories are hidden.
 //! - **Sockets**: on Linux the whole `/run` tree is hidden, which takes the
 //!   fnox daemon, D-Bus, gpg-agent and the Docker socket with it.
+//! - **Devices**: only standard ones such as `/dev/null`, plus any that
+//!   `sandbox_allow_devices` lists.
 //! - **Keychain**: on macOS the services that serve keychain items are
 //!   blocked, unless `sandbox_allow_keychain` is set.
 //!
@@ -146,6 +148,12 @@ pub struct SandboxPolicy {
     pub loopback_ports: Vec<u16>,
     /// Whether the command may use the macOS Keychain.
     pub keychain: bool,
+    /// Devices, or directories of them, that the command may use. Hidden
+    /// paths inside these stay hidden.
+    pub devices: Vec<PathBuf>,
+    /// Symlinks in `/dev` that lead to `devices` and their targets, such as
+    /// a `/dev/serial/by-id` name.
+    pub device_links: Vec<(PathBuf, PathBuf)>,
 }
 
 impl SandboxPolicy {
@@ -351,6 +359,24 @@ impl SandboxPolicy {
         links.sort();
         links.dedup_by(|b, a| a.0 == b.0);
 
+        let mut devices = Vec::new();
+        let mut device_links = Vec::new();
+        for entry in &config.sandbox_allow_devices {
+            // `check_devices` warns about a missing one.
+            let device = resolve(entry);
+            if device.exists() {
+                devices.push(device);
+                device_links.extend(symlinks_along(&expand_literal(entry, &home, &cwd)));
+            }
+        }
+        devices.sort();
+        devices.dedup();
+        device_links.retain(|(path, _)| {
+            path.starts_with("/dev") && !devices.iter().any(|device| path.starts_with(device))
+        });
+        device_links.sort();
+        device_links.dedup_by(|b, a| a.0 == b.0);
+
         let mut loopback_ports = config.sandbox_allow_loopback_ports.clone();
         loopback_ports.sort_unstable();
         loopback_ports.dedup();
@@ -365,6 +391,8 @@ impl SandboxPolicy {
             loopback: config.sandbox_allow_loopback,
             loopback_ports,
             keychain: config.sandbox_allow_keychain,
+            devices,
+            device_links,
         }
     }
 
@@ -445,6 +473,7 @@ impl SandboxPolicy {
         if cfg!(target_os = "linux") {
             check_readable_outside_tmp(&policy, proxy, &env::HOME_DIR, &cwd)?;
         }
+        check_devices(proxy, &policy.devices, &env::HOME_DIR, &cwd)?;
         Ok(policy)
     }
 }
@@ -474,6 +503,135 @@ fn check_readable_outside_tmp(
         }
     }
     Ok(())
+}
+
+/// Parts of `/dev` that `sandbox_allow_devices` cannot open. Through another
+/// terminal the command could read what is typed there or, on some systems,
+/// type into it, and shared memory holds other processes' data.
+const REFUSED_DEVICES: &[&str] = &[
+    "/dev/pts",
+    "/dev/ptmx",
+    "/dev/console",
+    "/dev/shm",
+    "/dev/mqueue",
+];
+
+/// Whether `path` is a Linux virtual console, such as `/dev/tty1`, or its
+/// screen contents, such as `/dev/vcs1`. Serial ports, such as `/dev/ttyS0`
+/// and `/dev/ttyUSB0`, are not, and neither is the Raspberry Pi's GPU memory,
+/// `/dev/vcsm-cma`.
+fn is_virtual_console(path: &Path) -> bool {
+    let Some(name) = path
+        .strip_prefix("/dev")
+        .ok()
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    // `/dev/tty` is the command's own terminal, not a console.
+    name.strip_prefix("tty")
+        .is_some_and(|number| !number.is_empty() && digits(number))
+        || ["vcs", "vcsa", "vcsu"]
+            .iter()
+            .any(|screen| name.strip_prefix(screen).is_some_and(digits))
+}
+
+/// Fails if a `sandbox_allow_devices` entry is anything but a device, or a
+/// directory of them, that may be opened to the command. One that is missing
+/// is only warned about, so machines with different hardware can share a
+/// config.
+///
+/// `devices` holds the resolved paths the sandbox will use. They are checked as
+/// well, in case a symlink among the entries has changed since.
+fn check_devices(proxy: &ProxyConfig, devices: &[PathBuf], home: &Path, cwd: &Path) -> Result<()> {
+    let entries = proxy
+        .sandbox_allow_devices
+        .iter()
+        .map(|entry| (entry.clone(), expand(entry, home, cwd)));
+    let resolved = devices
+        .iter()
+        .map(|path| (path.display().to_string(), path.clone()));
+    for (entry, path) in entries.chain(resolved) {
+        let refuse = |reason: &str| {
+            Err(FnoxError::Config(format!(
+                "sandbox_allow_devices cannot include {entry}: {reason}"
+            )))
+        };
+        // Without this, `/dev/..` would pass as a path in /dev if missing.
+        if !path.starts_with("/dev")
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return refuse("it is not in /dev");
+        }
+        if path == Path::new("/dev") {
+            return refuse("it holds every device and terminal; list the ones the command needs");
+        }
+        if REFUSED_DEVICES
+            .iter()
+            .any(|refused| path.starts_with(refused))
+            || is_virtual_console(&path)
+        {
+            return refuse("terminals and shared memory outside the sandbox stay out of reach");
+        }
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                if let Err(reason) = check_device_dir(&path) {
+                    return refuse(&reason);
+                }
+            }
+            Ok(metadata) if is_device(&metadata) => {}
+            Ok(_) => return refuse("it is not a device"),
+            Err(error) => {
+                tracing::warn!("the sandbox skips the sandbox_allow_devices entry {entry}: {error}")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fails with the reason if `dir` holds anything, at any depth, that is neither
+/// a device nor a symlink, such as a file or a socket: listing `dir` would open
+/// that as well. A symlink opens nothing by itself. What cannot be inspected is
+/// refused too, as a file in a directory that cannot be listed can still be
+/// opened by name.
+fn check_device_dir(dir: &Path) -> std::result::Result<(), String> {
+    use std::io::ErrorKind::NotFound;
+    let failed = |path: &Path, error| Err(format!("{} cannot be checked: {error}", path.display()));
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // Unplugged since it was found.
+        Err(error) if error.kind() == NotFound => return Ok(()),
+        Err(error) => return failed(dir, error),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return failed(dir, error),
+        };
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => check_device_dir(&path)?,
+            Ok(metadata) if metadata.is_symlink() || is_device(&metadata) => {}
+            Ok(_) => return Err(format!("{} in it is not a device", path.display())),
+            Err(error) if error.kind() == NotFound => {}
+            Err(error) => return failed(&path, error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn is_device(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    let kind = metadata.file_type();
+    kind.is_char_device() || kind.is_block_device()
+}
+
+#[cfg(not(unix))]
+fn is_device(_metadata: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// The key or identity file of every provider the profiles use: a `key_file`, such as an
@@ -805,6 +963,14 @@ pub fn bwrap_args(
     for path in &policy.writable {
         push(&[s("--bind"), path.as_os_str(), path.as_os_str()]);
     }
+    // A plain `--bind` mounts without device access. A device unplugged since
+    // the policy was built is skipped, like any other missing one.
+    for path in &policy.devices {
+        push(&[s("--dev-bind-try"), path.as_os_str(), path.as_os_str()]);
+    }
+    for (path, target) in &policy.device_links {
+        push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
+    }
     for path in &policy.read_only {
         if path.exists() {
             push(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]);
@@ -992,6 +1158,10 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
         profile.push_str(&format!("  (subpath \"{temp}\")\n"));
     }
     for path in &policy.writable {
+        profile.push_str(&format!("  (subpath {})\n", quote(path)));
+    }
+    // Reading them is allowed already, with the rest of /dev.
+    for path in &policy.devices {
         profile.push_str(&format!("  (subpath {})\n", quote(path)));
     }
     profile.push_str(")\n");
@@ -1867,6 +2037,8 @@ key_file = { secret = "AGE_KEY_PATH" }
                 (PathBuf::from("/dev/fd"), PathBuf::from("self/fd")),
             ],
             keychain: false,
+            devices: Vec::new(),
+            device_links: Vec::new(),
         };
         let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/", "/"]).is_none());
@@ -1905,6 +2077,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
             keychain: false,
+            devices: Vec::new(),
+            device_links: Vec::new(),
         };
         assert!(!policy.exposes(Path::new("/dev/zero")));
         assert!(!policy.exposes(Path::new("/proc/cpuinfo")));
@@ -1915,6 +2089,144 @@ key_file = { secret = "AGE_KEY_PATH" }
         let cpuinfo = mask_target(Path::new("/proc/cpuinfo"));
         let cpuinfo = cpuinfo.to_string_lossy();
         assert!(position(&args, &["--ro-bind", "/dev/null", &cpuinfo]).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn devices_are_bound_with_device_access_before_masks() {
+        let root = tempfile::tempdir().unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_devices: vec![
+                "/dev/zero".to_string(),
+                "/dev/zero".to_string(),
+                "/dev/fnox-missing".to_string(),
+            ],
+            sandbox_deny_read: vec!["/dev/zero".to_string()],
+            ..ProxyConfig::default()
+        };
+        let policy = policy_in(root.path(), &config);
+        assert_eq!(policy.devices, [PathBuf::from("/dev/zero")]);
+        assert_eq!(policy.device_links, []);
+        let args = argv(&policy);
+        let bind = position(&args, &["--dev-bind-try", "/dev/zero", "/dev/zero"]).unwrap();
+        assert!(position(&args, &["--dev", "/dev"]).unwrap() < bind);
+        assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).unwrap() > bind);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_of_devices_holds_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("by-id");
+        std::fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", nested.join("board")).unwrap();
+        check_device_dir(root.path()).unwrap();
+        let socket = nested.join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let reason = check_device_dir(root.path()).unwrap_err();
+        assert_eq!(
+            reason,
+            format!("{} in it is not a device", socket.display())
+        );
+
+        // The socket could still be reached by name.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| {
+            std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o311);
+        // Root can list it anyway.
+        if std::fs::read_dir(&nested).is_err() {
+            let reason = check_device_dir(root.path()).unwrap_err();
+            assert!(reason.contains("cannot be checked"), "{reason}");
+        }
+        mode(0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_resolved_devices_are_checked_too() {
+        // As if a listed symlink led to a terminal when it was resolved.
+        let root = tempfile::tempdir().unwrap();
+        let devices = [PathBuf::from("/dev/tty1")];
+        let config = ProxyConfig::default();
+        let error = check_devices(&config, &devices, root.path(), root.path()).unwrap_err();
+        assert!(error.to_string().contains("terminals"), "{error}");
+    }
+
+    #[test]
+    fn a_device_link_is_recreated() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = SandboxPolicy {
+            devices: vec![PathBuf::from("/dev/ttyUSB0")],
+            device_links: vec![(
+                PathBuf::from("/dev/serial/by-id/board"),
+                PathBuf::from("../../ttyUSB0"),
+            )],
+            ..policy_in(root.path(), &ProxyConfig::default())
+        };
+        let args = argv(&policy);
+        let link = ["--symlink", "../../ttyUSB0", "/dev/serial/by-id/board"];
+        assert!(position(&args, &link).is_some());
+    }
+
+    #[test]
+    fn seatbelt_lets_the_command_write_allowed_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = SandboxPolicy {
+            devices: vec![PathBuf::from("/dev/cu.usbserial-1")],
+            ..policy_in(root.path(), &ProxyConfig::default())
+        };
+        let profile = seatbelt_profile(&policy, 1234);
+        let (_, writes) = profile.split_once("(allow file-write*").unwrap();
+        let (writes, _) = writes.split_once("\n)\n").unwrap();
+        assert!(writes.contains("(subpath \"/dev/cu.usbserial-1\")"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_devices_can_be_allowed_as_devices() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), "").unwrap();
+        std::os::unix::fs::symlink("/dev", root.path().join("link")).unwrap();
+        let check = |entry: &str| {
+            let config = ProxyConfig {
+                sandbox_allow_devices: vec![entry.to_string()],
+                ..ProxyConfig::default()
+            };
+            check_devices(&config, &[], root.path(), root.path())
+        };
+        check("/dev/zero").unwrap();
+        // Missing hardware is only a warning.
+        check("/dev/fnox-missing").unwrap();
+        for device in ["tty", "ttyS0", "ttyUSB0", "vcsm", "vcsm-cma"] {
+            assert!(
+                !is_virtual_console(&Path::new("/dev").join(device)),
+                "{device}"
+            );
+        }
+        for (entry, reason) in [
+            ("file", "not in /dev"),
+            ("/", "not in /dev"),
+            ("/dev/fnox-missing/../../etc", "not in /dev"),
+            ("/dev", "every device"),
+            ("/dev/", "every device"),
+            ("link", "every device"),
+            ("/dev/pts", "terminals"),
+            ("/dev/pts/0", "terminals"),
+            ("/dev/console", "terminals"),
+            ("/dev/tty0", "terminals"),
+            ("/dev/tty12", "terminals"),
+            ("/dev/vcs1", "terminals"),
+            ("/dev/vcs", "terminals"),
+            ("/dev/vcsa", "terminals"),
+            ("/dev/vcsu2", "terminals"),
+            ("/dev/shm", "shared memory"),
+        ] {
+            // macOS has no /dev/pts or /dev/shm; they are refused by name.
+            let error = check(entry).unwrap_err().to_string();
+            assert!(error.contains(reason), "{entry}: {error}");
+        }
     }
 
     #[test]
@@ -1935,6 +2247,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             readable: Some(vec![PathBuf::from("/usr")]),
             links: Vec::new(),
             keychain: false,
+            devices: Vec::new(),
+            device_links: Vec::new(),
         };
         let args = argv(&policy);
         let work = work.to_string_lossy().to_string();
@@ -1977,6 +2291,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             readable: None,
             links: Vec::new(),
             keychain: false,
+            devices: Vec::new(),
+            device_links: Vec::new(),
         };
         let args = argv(&policy);
         assert!(position(&args, &["--tmpfs", "/run/user/1000"]).is_none());
@@ -2038,6 +2354,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             readable: None,
             links: Vec::new(),
             keychain: false,
+            devices: Vec::new(),
+            device_links: Vec::new(),
         };
         let profile = seatbelt_profile(&policy, 4242);
         assert!(profile.contains("(deny network*)"));
@@ -2067,6 +2385,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             readable: None,
             links: Vec::new(),
             keychain: true,
+            devices: Vec::new(),
+            device_links: Vec::new(),
             loopback: false,
             loopback_ports: Vec::new(),
         };
@@ -2151,6 +2471,8 @@ key_file = { secret = "AGE_KEY_PATH" }
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
             keychain: false,
+            devices: Vec::new(),
+            device_links: Vec::new(),
         };
         let profile = seatbelt_profile(&policy, 4242);
         let deny_all = profile.find("(deny file-read*)\n").unwrap();

@@ -7,7 +7,8 @@
 //! - **Files**: Landlock. The command may read everything but the hidden
 //!   paths, `/tmp`, `/run` and most of `/dev` (or, with `sandbox_readable`,
 //!   only the paths it lists and the system ones), and may write only a private
-//!   temporary directory, `sandbox_allow_write` and a few devices. Only
+//!   temporary directory, `sandbox_allow_write`, a few devices and those in
+//!   `sandbox_allow_devices`. Only
 //!   standard input, output and error are passed on to it. Landlock
 //!   can only grant access, so it could not keep a writable working directory's
 //!   `fnox.toml` or `.git/hooks` from being replaced; the working directory is
@@ -291,14 +292,16 @@ fn check_abi() -> Result<()> {
 /// Landlock can only grant access, so a writable path can neither hold a
 /// path that stays hidden or read-only nor lie inside one: its grant would
 /// open that part up. Nor can it be in `/dev`, whose terminals must stay out
-/// of reach; the devices the command needs are granted already. Other
-/// always-hidden paths, such as a directory in `/tmp`, may be allowed.
+/// of reach; standard devices are granted already, and `sandbox_allow_devices`
+/// grants others. Other always-hidden paths, such as a directory in `/tmp`,
+/// may be allowed.
 fn check_writable(policy: &SandboxPolicy) -> Result<()> {
     for writable in &policy.writable {
         if writable.starts_with("/dev") {
             return Err(FnoxError::Config(format!(
                 "the landlock sandbox cannot let the command write {}, which would expose \
-                 other terminals in /dev; remove it from sandbox_allow_write",
+                 other terminals in /dev; remove it from sandbox_allow_write, and list \
+                 devices the command needs in sandbox_allow_devices",
                 writable.display()
             )));
         }
@@ -438,6 +441,27 @@ fn ruleset(policy: &SandboxPolicy, dir: &Path) -> Result<OwnedFd> {
             .chain(stdio_terminals())
             .map(|path| (path, device)),
     );
+    for root in &policy.devices {
+        rules.extend(
+            read_roots(root, &denied)
+                .into_iter()
+                .map(|path| (path, device | AccessFs::ReadDir)),
+        );
+        // Libraries look for devices by listing the directory they are in, as
+        // libdrm does with /dev/dri. That reveals names, not contents. The
+        // rules above leave out a directory that holds a hidden path.
+        let listed = if root.is_dir() {
+            Some(root.as_path())
+        } else {
+            root.parent()
+        };
+        if let Some(listed) = listed
+            && listed != Path::new("/dev")
+            && !denied.iter().any(|path| listed.starts_with(path))
+        {
+            rules.push((listed.to_path_buf(), AccessFs::ReadDir.into()));
+        }
+    }
     rules.push((dir.to_path_buf(), AccessFs::ReadFile | AccessFs::ReadDir));
     rules.push((dir.join("tmp"), all));
     rules.extend(policy.writable.iter().map(|path| (path.clone(), all)));
