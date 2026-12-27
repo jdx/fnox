@@ -508,7 +508,30 @@ fn check_readable_outside_tmp(
 /// Parts of `/dev` that `sandbox_allow_devices` cannot open. Through another
 /// terminal the command could read what is typed there or, on some systems,
 /// type into it, and shared memory holds other processes' data.
-const REFUSED_DEVICES: &[&str] = &["/dev/pts", "/dev/ptmx", "/dev/shm", "/dev/mqueue"];
+const REFUSED_DEVICES: &[&str] = &[
+    "/dev/pts",
+    "/dev/ptmx",
+    "/dev/console",
+    "/dev/shm",
+    "/dev/mqueue",
+];
+
+/// Whether `path` is a Linux virtual console, such as `/dev/tty1`, or its
+/// screen contents, such as `/dev/vcs1`. Serial ports, such as `/dev/ttyS0`
+/// and `/dev/ttyUSB0`, are not.
+fn is_virtual_console(path: &Path) -> bool {
+    let Some(name) = path
+        .strip_prefix("/dev")
+        .ok()
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    name.starts_with("vcs")
+        || name.strip_prefix("tty").is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
 
 /// Fails if a `sandbox_allow_devices` entry is anything but a device, or a
 /// directory of them, that may be opened to the command. One that is missing
@@ -536,6 +559,7 @@ fn check_devices(proxy: &ProxyConfig, home: &Path, cwd: &Path) -> Result<()> {
         if REFUSED_DEVICES
             .iter()
             .any(|refused| path.starts_with(refused))
+            || is_virtual_console(&path)
         {
             return refuse("terminals and shared memory outside the sandbox stay out of reach");
         }
@@ -2085,6 +2109,9 @@ key_file = { secret = "AGE_KEY_PATH" }
         check("/dev/zero").unwrap();
         // Missing hardware is only a warning.
         check("/dev/fnox-missing").unwrap();
+        // Serial ports are not terminals someone is using.
+        assert!(!is_virtual_console(Path::new("/dev/ttyS0")));
+        assert!(!is_virtual_console(Path::new("/dev/ttyUSB0")));
         for (entry, reason) in [
             ("file", "not in /dev"),
             ("/", "not in /dev"),
@@ -2094,6 +2121,11 @@ key_file = { secret = "AGE_KEY_PATH" }
             ("link", "every device"),
             ("/dev/pts", "terminals"),
             ("/dev/pts/0", "terminals"),
+            ("/dev/console", "terminals"),
+            ("/dev/tty0", "terminals"),
+            ("/dev/tty12", "terminals"),
+            ("/dev/vcs1", "terminals"),
+            ("/dev/vcsa", "terminals"),
             ("/dev/shm", "shared memory"),
         ] {
             // macOS has no /dev/pts or /dev/shm; they are refused by name.
