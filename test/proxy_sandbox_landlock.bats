@@ -397,12 +397,18 @@ while True:
 }
 
 @test "landlock sandbox lists a device directory that holds a denied device" {
-	[[ -c /dev/net/tun ]] || skip "/dev/net/tun is needed as a test device"
+	[[ -c /dev/net/tun ]] && (: <>/dev/net/tun) 2>/dev/null || skip "/dev/net/tun is needed as a test device"
+	local probe='ls /dev/net; (: <>/dev/net/tun) 2>/dev/null && echo device-open || echo device-denied'
+	# Without the denial the device opens, so the denial is what stops it.
+	awk '/^sandbox_deny_read/ {print "sandbox_allow_devices = [\"/dev/net\"]"; print "sandbox_readable = []"; next} {print}' \
+		fnox.toml >whole.toml
+	run "$FNOX_BIN" -c whole.toml proxy run --sandbox-backend landlock -- bash -c "$probe"
+	assert_success
+	assert_line "device-open"
+
 	awk '/^sandbox_deny_read/ {print "sandbox_deny_read = [\"/dev/net/tun\"]"; print "sandbox_allow_devices = [\"/dev/net\"]"; print "sandbox_readable = []"; next} {print}' \
 		fnox.toml >split.toml
-	run "$FNOX_BIN" -c split.toml proxy run --sandbox-backend landlock -- bash -c '
-		ls /dev/net
-		(: <>/dev/net/tun) 2>/dev/null && echo device-open || echo device-denied'
+	run "$FNOX_BIN" -c split.toml proxy run --sandbox-backend landlock -- bash -c "$probe"
 	assert_success
 	assert_line "tun"
 	assert_line "device-denied"

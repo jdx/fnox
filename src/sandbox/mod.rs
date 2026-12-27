@@ -578,8 +578,8 @@ fn check_devices(proxy: &ProxyConfig, devices: &[PathBuf], home: &Path, cwd: &Pa
         }
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {
-                if let Some(other) = non_device_in(&path) {
-                    return refuse(&format!("{} in it is not a device", other.display()));
+                if let Err(reason) = check_device_dir(&path) {
+                    return refuse(&reason);
                 }
             }
             Ok(metadata) if is_device(&metadata) => {}
@@ -592,25 +592,34 @@ fn check_devices(proxy: &ProxyConfig, devices: &[PathBuf], home: &Path, cwd: &Pa
     Ok(())
 }
 
-/// Something in `dir`, at any depth, that is neither a device nor a symlink,
-/// such as a file or a socket, which listing `dir` would open as well. A
-/// symlink opens nothing by itself.
-fn non_device_in(dir: &Path) -> Option<PathBuf> {
-    // The command cannot read a directory that the user cannot.
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
+/// Fails with the reason if `dir` holds anything, at any depth, that is neither
+/// a device nor a symlink, such as a file or a socket: listing `dir` would open
+/// that as well. A symlink opens nothing by itself. What cannot be inspected is
+/// refused too, as a file in a directory that cannot be listed can still be
+/// opened by name.
+fn check_device_dir(dir: &Path) -> std::result::Result<(), String> {
+    use std::io::ErrorKind::NotFound;
+    let failed = |path: &Path, error| Err(format!("{} cannot be checked: {error}", path.display()));
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // Unplugged since it was found.
+        Err(error) if error.kind() == NotFound => return Ok(()),
+        Err(error) => return failed(dir, error),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return failed(dir, error),
         };
-        if metadata.is_dir() {
-            if let Some(other) = non_device_in(&path) {
-                return Some(other);
-            }
-        } else if !metadata.is_symlink() && !is_device(&metadata) {
-            return Some(path);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => check_device_dir(&path)?,
+            Ok(metadata) if metadata.is_symlink() || is_device(&metadata) => {}
+            Ok(_) => return Err(format!("{} in it is not a device", path.display())),
+            Err(error) if error.kind() == NotFound => {}
+            Err(error) => return failed(&path, error),
         }
     }
-    None
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -2111,10 +2120,27 @@ key_file = { secret = "AGE_KEY_PATH" }
         let nested = root.path().join("by-id");
         std::fs::create_dir(&nested).unwrap();
         std::os::unix::fs::symlink("/dev/zero", nested.join("board")).unwrap();
-        assert_eq!(non_device_in(root.path()), None);
+        check_device_dir(root.path()).unwrap();
         let socket = nested.join("socket");
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        assert_eq!(non_device_in(root.path()), Some(socket));
+        let reason = check_device_dir(root.path()).unwrap_err();
+        assert_eq!(
+            reason,
+            format!("{} in it is not a device", socket.display())
+        );
+
+        // The socket could still be reached by name.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| {
+            std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o311);
+        // Root can list it anyway.
+        if std::fs::read_dir(&nested).is_err() {
+            let reason = check_device_dir(root.path()).unwrap_err();
+            assert!(reason.contains("cannot be checked"), "{reason}");
+        }
+        mode(0o755);
     }
 
     #[cfg(unix)]
