@@ -518,7 +518,8 @@ const REFUSED_DEVICES: &[&str] = &[
 
 /// Whether `path` is a Linux virtual console, such as `/dev/tty1`, or its
 /// screen contents, such as `/dev/vcs1`. Serial ports, such as `/dev/ttyS0`
-/// and `/dev/ttyUSB0`, are not.
+/// and `/dev/ttyUSB0`, are not, and neither is the Raspberry Pi's GPU memory,
+/// `/dev/vcsm-cma`.
 fn is_virtual_console(path: &Path) -> bool {
     let Some(name) = path
         .strip_prefix("/dev")
@@ -527,10 +528,13 @@ fn is_virtual_console(path: &Path) -> bool {
     else {
         return false;
     };
-    name.starts_with("vcs")
-        || name.strip_prefix("tty").is_some_and(|number| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    // `/dev/tty` is the command's own terminal, not a console.
+    name.strip_prefix("tty")
+        .is_some_and(|number| !number.is_empty() && digits(number))
+        || ["vcs", "vcsa", "vcsu"]
+            .iter()
+            .any(|screen| name.strip_prefix(screen).is_some_and(digits))
 }
 
 /// Fails if a `sandbox_allow_devices` entry is anything but a device, or a
@@ -2109,9 +2113,12 @@ key_file = { secret = "AGE_KEY_PATH" }
         check("/dev/zero").unwrap();
         // Missing hardware is only a warning.
         check("/dev/fnox-missing").unwrap();
-        // Serial ports are not terminals someone is using.
-        assert!(!is_virtual_console(Path::new("/dev/ttyS0")));
-        assert!(!is_virtual_console(Path::new("/dev/ttyUSB0")));
+        for device in ["tty", "ttyS0", "ttyUSB0", "vcsm", "vcsm-cma"] {
+            assert!(
+                !is_virtual_console(&Path::new("/dev").join(device)),
+                "{device}"
+            );
+        }
         for (entry, reason) in [
             ("file", "not in /dev"),
             ("/", "not in /dev"),
@@ -2125,7 +2132,9 @@ key_file = { secret = "AGE_KEY_PATH" }
             ("/dev/tty0", "terminals"),
             ("/dev/tty12", "terminals"),
             ("/dev/vcs1", "terminals"),
+            ("/dev/vcs", "terminals"),
             ("/dev/vcsa", "terminals"),
+            ("/dev/vcsu2", "terminals"),
             ("/dev/shm", "shared memory"),
         ] {
             // macOS has no /dev/pts or /dev/shm; they are refused by name.
