@@ -473,7 +473,7 @@ impl SandboxPolicy {
         if cfg!(target_os = "linux") {
             check_readable_outside_tmp(&policy, proxy, &env::HOME_DIR, &cwd)?;
         }
-        check_devices(proxy, &env::HOME_DIR, &cwd)?;
+        check_devices(proxy, &policy.devices, &env::HOME_DIR, &cwd)?;
         Ok(policy)
     }
 }
@@ -541,14 +541,23 @@ fn is_virtual_console(path: &Path) -> bool {
 /// directory of them, that may be opened to the command. One that is missing
 /// is only warned about, so machines with different hardware can share a
 /// config.
-fn check_devices(proxy: &ProxyConfig, home: &Path, cwd: &Path) -> Result<()> {
-    for entry in &proxy.sandbox_allow_devices {
+///
+/// `devices` holds the resolved paths the sandbox will use. They are checked as
+/// well, in case a symlink among the entries has changed since.
+fn check_devices(proxy: &ProxyConfig, devices: &[PathBuf], home: &Path, cwd: &Path) -> Result<()> {
+    let entries = proxy
+        .sandbox_allow_devices
+        .iter()
+        .map(|entry| (entry.clone(), expand(entry, home, cwd)));
+    let resolved = devices
+        .iter()
+        .map(|path| (path.display().to_string(), path.clone()));
+    for (entry, path) in entries.chain(resolved) {
         let refuse = |reason: &str| {
             Err(FnoxError::Config(format!(
                 "sandbox_allow_devices cannot include {entry}: {reason}"
             )))
         };
-        let path = expand(entry, home, cwd);
         // Without this, `/dev/..` would pass as a path in /dev if missing.
         if !path.starts_with("/dev")
             || path
@@ -568,7 +577,12 @@ fn check_devices(proxy: &ProxyConfig, home: &Path, cwd: &Path) -> Result<()> {
             return refuse("terminals and shared memory outside the sandbox stay out of reach");
         }
         match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_dir() || is_device(&metadata) => {}
+            Ok(metadata) if metadata.is_dir() => {
+                if let Some(other) = non_device_in(&path) {
+                    return refuse(&format!("{} in it is not a device", other.display()));
+                }
+            }
+            Ok(metadata) if is_device(&metadata) => {}
             Ok(_) => return refuse("it is not a device"),
             Err(error) => {
                 tracing::warn!("the sandbox skips the sandbox_allow_devices entry {entry}: {error}")
@@ -576,6 +590,27 @@ fn check_devices(proxy: &ProxyConfig, home: &Path, cwd: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Something in `dir`, at any depth, that is neither a device nor a symlink,
+/// such as a file or a socket, which listing `dir` would open as well. A
+/// symlink opens nothing by itself.
+fn non_device_in(dir: &Path) -> Option<PathBuf> {
+    // The command cannot read a directory that the user cannot.
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if let Some(other) = non_device_in(&path) {
+                return Some(other);
+            }
+        } else if !metadata.is_symlink() && !is_device(&metadata) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -919,9 +954,10 @@ pub fn bwrap_args(
     for path in &policy.writable {
         push(&[s("--bind"), path.as_os_str(), path.as_os_str()]);
     }
-    // A plain `--bind` mounts without device access.
+    // A plain `--bind` mounts without device access. A device unplugged since
+    // the policy was built is skipped, like any other missing one.
     for path in &policy.devices {
-        push(&[s("--dev-bind"), path.as_os_str(), path.as_os_str()]);
+        push(&[s("--dev-bind-try"), path.as_os_str(), path.as_os_str()]);
     }
     for (path, target) in &policy.device_links {
         push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
@@ -2063,9 +2099,33 @@ key_file = { secret = "AGE_KEY_PATH" }
         assert_eq!(policy.devices, [PathBuf::from("/dev/zero")]);
         assert_eq!(policy.device_links, []);
         let args = argv(&policy);
-        let bind = position(&args, &["--dev-bind", "/dev/zero", "/dev/zero"]).unwrap();
+        let bind = position(&args, &["--dev-bind-try", "/dev/zero", "/dev/zero"]).unwrap();
         assert!(position(&args, &["--dev", "/dev"]).unwrap() < bind);
         assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).unwrap() > bind);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_of_devices_holds_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("by-id");
+        std::fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", nested.join("board")).unwrap();
+        assert_eq!(non_device_in(root.path()), None);
+        let socket = nested.join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(non_device_in(root.path()), Some(socket));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_resolved_devices_are_checked_too() {
+        // As if a listed symlink led to a terminal when it was resolved.
+        let root = tempfile::tempdir().unwrap();
+        let devices = [PathBuf::from("/dev/tty1")];
+        let config = ProxyConfig::default();
+        let error = check_devices(&config, &devices, root.path(), root.path()).unwrap_err();
+        assert!(error.to_string().contains("terminals"), "{error}");
     }
 
     #[test]
@@ -2108,7 +2168,7 @@ key_file = { secret = "AGE_KEY_PATH" }
                 sandbox_allow_devices: vec![entry.to_string()],
                 ..ProxyConfig::default()
             };
-            check_devices(&config, root.path(), root.path())
+            check_devices(&config, &[], root.path(), root.path())
         };
         check("/dev/zero").unwrap();
         // Missing hardware is only a warning.

@@ -448,12 +448,18 @@ fn ruleset(policy: &SandboxPolicy, dir: &Path) -> Result<OwnedFd> {
                 .map(|path| (path, device | AccessFs::ReadDir)),
         );
         // Libraries look for devices by listing the directory they are in, as
-        // libdrm does with /dev/dri. That reveals names, not contents.
-        if let Some(parent) = root.parent()
-            && parent != Path::new("/dev")
-            && !denied.iter().any(|path| parent.starts_with(path))
+        // libdrm does with /dev/dri. That reveals names, not contents. The
+        // rules above leave out a directory that holds a hidden path.
+        let listed = if root.is_dir() {
+            Some(root.as_path())
+        } else {
+            root.parent()
+        };
+        if let Some(listed) = listed
+            && listed != Path::new("/dev")
+            && !denied.iter().any(|path| listed.starts_with(path))
         {
-            rules.push((parent.to_path_buf(), AccessFs::ReadDir.into()));
+            rules.push((listed.to_path_buf(), AccessFs::ReadDir.into()));
         }
     }
     rules.push((dir.to_path_buf(), AccessFs::ReadFile | AccessFs::ReadDir));

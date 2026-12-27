@@ -264,7 +264,8 @@ An entry is a device in `/dev`, a symlink to one such as `/dev/serial/by-id/...`
 
 - `sandbox_allow_write` doesn't open devices on Linux; use this setting.
 - A device that doesn't exist is skipped with a warning, so machines with different hardware can share a config. With `bwrap`, one plugged in after the command starts appears only if you listed its directory.
-- `/dev` itself, terminals (`/dev/pts`, and Linux consoles such as `/dev/tty1`), and shared memory (`/dev/shm`) are refused. `sandbox_deny_read` still hides a path inside a listed directory.
+- `/dev` itself, terminals (`/dev/pts`, and Linux consoles such as `/dev/tty1`), and shared memory (`/dev/shm`) are refused, and so is a directory that holds anything but devices, such as a socket. `sandbox_deny_read` still hides a path inside a listed directory, if it exists when the command starts.
+- A symlink inside a listed directory opens nothing by itself. List `/dev/serial/by-id/my-board`, not `/dev/serial/by-id`.
 - This doesn't open a Wayland or X11 socket, so the command can use the GPU but can't show a window on your desktop.
 - On macOS the command can already read devices, and this lets it write them, such as a serial port at `/dev/cu.*`. The GPU isn't a file in `/dev` there, so it needs no entry.
 

@@ -395,3 +395,15 @@ while True:
 	assert_failure
 	assert_output --partial "sandbox_allow_devices"
 }
+
+@test "landlock sandbox lists a device directory that holds a denied device" {
+	[[ -c /dev/net/tun ]] || skip "/dev/net/tun is needed as a test device"
+	awk '/^sandbox_deny_read/ {print "sandbox_deny_read = [\"/dev/net/tun\"]"; print "sandbox_allow_devices = [\"/dev/net\"]"; print "sandbox_readable = []"; next} {print}' \
+		fnox.toml >split.toml
+	run "$FNOX_BIN" -c split.toml proxy run --sandbox-backend landlock -- bash -c '
+		ls /dev/net
+		(: <>/dev/net/tun) 2>/dev/null && echo device-open || echo device-denied'
+	assert_success
+	assert_line "tun"
+	assert_line "device-denied"
+}
