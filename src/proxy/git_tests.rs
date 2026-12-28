@@ -106,7 +106,7 @@ impl Forge {
     /// whether it succeeded and what it printed.
     async fn git(&self, dir: &str, helper: &str, args: &[&str]) -> (bool, String) {
         let mut git = tokio::process::Command::new("git");
-        for (key, _) in std::env::vars_os() {
+        for (key, _) in crate::env::vars_os() {
             let name = key.to_string_lossy().to_ascii_lowercase();
             if name.starts_with("git_") || name.ends_with("_proxy") {
                 git.env_remove(key);
