@@ -698,18 +698,18 @@ impl Occurrences {
     }
 }
 
-/// The Basic login in a header value, if the placeholder is in its decoded
-/// text. The encoded text can then spell the placeholder only by accident. If
-/// it isn't, the header can still be `Basic` and the placeholder itself, for a
-/// secret that is an encoded login.
-fn login_with<'a>(value: &'a str, placeholder: &str) -> Option<BasicLogin<'a>> {
-    BasicLogin::parse(value).filter(|login| login.occurrences(placeholder) > 0)
+/// The Basic login in a header value, whose decoded text is where to look for
+/// the placeholder: the encoded text can spell a short one by accident. `None`
+/// if the whole login is the placeholder, for a secret that is an encoded login.
+/// That can be decoded as well, but means nothing.
+fn login_to_search<'a>(value: &'a str, placeholder: &str) -> Option<BasicLogin<'a>> {
+    BasicLogin::parse(value).filter(|login| !login.is_encoded_as(placeholder))
 }
 
 /// How often a placeholder appears in a header value, inside a Basic login or
 /// as written
 fn header_occurrences(value: &str, placeholder: &str) -> usize {
-    match login_with(value, placeholder) {
+    match login_to_search(value, placeholder) {
         Some(login) => login.occurrences(placeholder),
         None => value.matches(placeholder).count(),
     }
@@ -730,7 +730,7 @@ struct HeaderEdit {
 /// The place for a real value in a header that holds the placeholder once.
 /// `None` if that is in a login but not within one field of it.
 fn header_place(value: &str, placeholder: &str) -> Option<Place> {
-    match login_with(value, placeholder) {
+    match login_to_search(value, placeholder) {
         Some(login) => login.position(placeholder).map(Place::Login),
         None => value.find(placeholder).map(Place::AsWritten),
     }

@@ -16,6 +16,7 @@ const FORGIVING: GeneralPurposeConfig = GeneralPurposeConfig::new()
 /// bytes because its character set is up to the server.
 pub(super) struct BasicLogin<'a> {
     scheme: &'a str,
+    encoded: &'a str,
     login: Vec<u8>,
 }
 
@@ -34,7 +35,16 @@ impl<'a> BasicLogin<'a> {
                     .decode(encoded)
                     .ok()
             })?;
-        Some(Self { scheme, login })
+        Some(Self {
+            scheme,
+            encoded,
+            login,
+        })
+    }
+
+    /// Whether the login was given as `text` before decoding
+    pub(super) fn is_encoded_as(&self, text: &str) -> bool {
+        self.encoded == text
     }
 
     /// How often `placeholder` appears anywhere in the decoded login

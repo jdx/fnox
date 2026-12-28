@@ -2251,6 +2251,45 @@ fn a_placeholder_can_be_a_whole_encoded_login() {
 }
 
 #[test]
+fn an_encoded_login_that_spells_a_placeholder_does_not_hold_it() {
+    // `QUJD` is `ABC` encoded
+    for (login, expected) in [
+        ("ABC:x", "ABC:x"),
+        ("ABC:ghp_placeholder", "ABC:real-token"),
+    ] {
+        let mut config = config();
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            placeholder: Some("QUJD".to_string()),
+            ..config.rules[0].clone()
+        });
+        for _ in 0..2 {
+            config.rules.reverse();
+            let plan = ProxyPlan::new(
+                &config,
+                &[
+                    ("GITHUB_TOKEN".to_string(), "real-token".to_string()),
+                    ("OTHER".to_string(), "other-real".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+            let mut headers = login_headers(login);
+            authorize(
+                &plan,
+                "api.github.com",
+                "GET",
+                "/repos/example/fnox",
+                &mut headers,
+            )
+            .unwrap();
+            assert_eq!(headers, login_headers(expected));
+        }
+    }
+}
+
+#[test]
 fn basic_logins_without_a_placeholder_are_unchanged() {
     for value in [
         basic("me:my-own-password")
