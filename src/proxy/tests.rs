@@ -2308,7 +2308,7 @@ fn a_placeholder_in_a_basic_login_gets_every_check() {
             "GET",
             "/open/x",
             login_headers("other-one:"),
-            "can't be the username",
+            "the value of 'OTHER' has a colon",
         ),
     ] {
         let error = refusal(method, target, headers);

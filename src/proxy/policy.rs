@@ -586,7 +586,7 @@ impl ProxyPolicy {
                 *header_value = header_replaced(header_value, &rule.placeholder, &value()?)
                     .ok_or_else(|| {
                         proxy_error(format!(
-                            "'{}' has a colon, so it can't be the username of a Basic login",
+                            "the value of '{}' has a colon, so it can't be the username of a Basic login",
                             rule.source.name()
                         ))
                     })?;
