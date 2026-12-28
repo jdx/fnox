@@ -629,6 +629,8 @@ header = "private-token"
 | `rules[].paths`                | array of globs             | every path                  | Allowed URL paths. Setting it also [refuses encoded slashes](/guide/proxy#encoded-slashes-in-paths).                                                                                                                                        |
 | `rules[].placeholder`          | string                     | generated                   | Placeholder value given to the command.                                                                                                                                                                                                     |
 
+[`fnox proxy ssh`](/guide/remote-proxy) uses the same table. It applies the `sandbox_*` settings on the other machine and always sandboxes the command unless you pass `--no-sandbox`, so it ignores `sandbox`.
+
 A later config file that sets `[proxy]` replaces the whole table, so it must restate every rule it allows. See [credential proxy](/guide/proxy).
 
 ## See also

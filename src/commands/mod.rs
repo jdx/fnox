@@ -32,6 +32,7 @@ pub mod profiles;
 pub mod provider;
 pub mod provider_credentials;
 pub mod proxy;
+pub mod proxy_remote;
 pub mod push;
 pub mod reencrypt;
 pub mod remove;
@@ -214,6 +215,10 @@ pub enum Commands {
 
     Proxy(proxy::ProxyCommand),
 
+    /// Internal command that `fnox proxy ssh` starts on the other machine
+    #[usage(hide)]
+    ProxyRemote(proxy_remote::ProxyRemoteCommand),
+
     Push(push::PushCommand),
 
     Reencrypt(reencrypt::ReencryptCommand),
@@ -355,7 +360,7 @@ impl Commands {
         match self {
             Commands::Daemon(cmd) => cmd.serves_connections(),
             Commands::Proxy(cmd) => cmd.serves_connections(),
-            Commands::Forward(_) | Commands::SandboxBridge(_) => true,
+            Commands::Forward(_) | Commands::ProxyRemote(_) | Commands::SandboxBridge(_) => true,
             _ => false,
         }
     }
@@ -380,6 +385,7 @@ impl Commands {
                 .run(cli, Config::new())
                 .await
                 .map_err(|e| FnoxError::Config(e.to_string())),
+            Commands::ProxyRemote(cmd) => cmd.run(cli).await,
             Commands::SandboxBridge(cmd) => cmd.run(cli).await,
             Commands::HookEnv(cmd) => cmd
                 .run(cli)
@@ -494,6 +500,10 @@ mod tests {
         }
 
         assert!(serves(&["proxy", "run", "--", "true"]));
+        assert!(serves(&[
+            "proxy", "ssh", "host", "--dir", "x", "--", "true"
+        ]));
+        assert!(serves(&["proxy-remote", "--socket", "/tmp/fnox.sock"]));
         assert!(serves(&["daemon", "serve"]));
         assert!(serves(&["forward", "serve"]));
         assert!(serves(&[

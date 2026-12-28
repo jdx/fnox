@@ -43,6 +43,7 @@ mod handle;
 mod leases;
 mod plan;
 mod policy;
+mod remote;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,7 @@ use leases::*;
 use policy::*;
 use values::*;
 
+pub use ca::write_trust_bundle;
 pub use handle::{
     ClientStream, MCP_HOST, MCP_RELAY_ENV, MCP_RELAY_PROFILE_ENV, MCP_RELAY_WALK_UP_ENV,
     McpService, ProxyHandle, RuleInfo,
@@ -62,7 +64,10 @@ pub use handle::{
 pub use leases::{LeaseSetup, lease_credential};
 pub use plan::{ProxyPlan, deny_inspection, validate_config};
 pub use policy::target_label;
-pub use server::{ProxyListener, RunningProxy};
+#[cfg(unix)]
+pub use remote::RemoteLink;
+pub use remote::{LINK_HOST, RemoteSandbox, RemoteSession, RemoteStart};
+pub use server::{ProxyEndpoint, ProxyListener, RunningProxy};
 
 fn proxy_error(message: impl Into<String>) -> FnoxError {
     FnoxError::Config(format!("proxy: {}", message.into()))

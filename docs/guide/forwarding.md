@@ -129,5 +129,6 @@ The [daemon](/guide/daemon) socket is only for your own machine. Its clients cho
 
 ## See also
 
+- [Credential proxy over SSH](/guide/remote-proxy): let a remote command use a credential without being able to read it.
 - [`fnox forward` reference](/cli/forward)
 - [Configuration reference](/reference/configuration#forward)

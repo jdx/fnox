@@ -250,12 +250,19 @@ Tested on Linux (x86-64) against a real HTTPS API, with a placeholder in a heade
 | ------------------------------- | -------------------------------------------- |
 | curl 8.5.0                      | Works                                        |
 | wget 1.21.4                     | Works                                        |
+| wget 1.25.0, built with GnuTLS  | Works with `--ca-certificate`, see below     |
 | Python 3.12.3 (`urllib`)        | Works                                        |
 | Node 24.22.1 (`fetch`, `https`) | Works                                        |
 | Go 1.27.2 (`net/http`)          | Works                                        |
 | git 2.53.0                      | Works, see [Git over HTTPS](#git-over-https) |
 
 All of these send the proxy password from `HTTPS_PROXY`. curl, wget, Python, Node, and Go send it with the first request. git waits for the proxy to ask, and fnox asks on the same connection.
+
+GNU Wget built with GnuTLS, as on Ubuntu 26.04, ignores `SSL_CERT_FILE` and fails because it doesn't trust the certificate. `wget --version` shows `+ssl/gnutls` for such a build. Give it the CA file itself:
+
+```sh
+fnox proxy run -- sh -c 'wget --ca-certificate="$SSL_CERT_FILE" https://api.example.com/'
+```
 
 Not tested: Deno, Bun, the JVM, .NET, Rust programs that bundle their own roots, Node versions that ignore `NODE_USE_ENV_PROXY`, macOS, and Windows. A program that uses its own trust store may ignore the CA variables and fail the TLS handshake. A client that ignores the proxy variables connects directly, and the real server then receives the placeholder instead of the secret (confirmed with Node and the proxy variables removed).
 
@@ -287,9 +294,9 @@ Set `sandbox = true` under `[proxy]` to make it the default for a project, and p
 Inside the sandbox the command:
 
 - **Can reach only the proxy,** unless you open [local ports](#local-ports). Every other connection fails, including ones from clients that ignore `HTTPS_PROXY`. Local sockets are unreachable too: on Linux the sandbox has no `/run`, which takes the fnox daemon, D-Bus, gpg-agent, and the Docker socket with it, and `SSH_AUTH_SOCK` and `XDG_RUNTIME_DIR` are unset.
-- **Cannot read fnox's files or common credential directories.** Hidden: your fnox config directory, state and data directories, every `fnox.toml` (and `fnox.local.toml`, profile files, and imports) that applies to the working directory, age key files, and `~/.ssh`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.gnupg`, `~/.password-store`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/op`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`, and a few similar paths. Config files that apply but don't exist yet, such as `fnox.local.toml`, can't be created by the command either, because fnox or git would read them later outside the sandbox. On Linux that makes bwrap leave an empty placeholder file, which fnox removes when the command exits.
+- **Cannot read fnox's files or common credential directories.** Hidden: your fnox config directory, state and data directories, every `fnox.toml` (and `fnox.local.toml`, profile files, and imports) that applies to the working directory, the [files that config names](#files-your-config-names), and `~/.ssh`, `~/.aws`, `~/.azure`, `~/.keeper`, `~/.kube`, `~/.gnupg`, `~/.password-store`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/op`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`, and a few similar paths. Config files that apply but don't exist yet, such as `fnox.local.toml`, can't be created by the command either, because fnox or git would read them later outside the sandbox. On Linux that makes bwrap leave an empty placeholder file, which fnox removes when the command exits.
 - **Can write only the working directory and temporary files.** Everything else is read-only. `.git/hooks` and `.git/config` in the working directory are read-only as well, so the command can't plant code that git runs outside the sandbox. They are protected even if they don't exist yet; a repository that the command creates itself with `git init` is not.
-- **Hides the files of inherited profiles and each provider's `key_file`,** such as an age identity, along with the other config files above. A `key_file` that isn't a literal path, such as a secret reference, is an error because the sandbox can't tell which file to hide. `sandbox_allow_read` leaves a path readable but still read-only.
+- **Hides the files of inherited profiles** along with the other config files above. `sandbox_allow_read` leaves a path readable but still read-only.
 - **Can read everything else.** The rest of the filesystem, including your home directory, is readable. The hidden list is not exhaustive: a credential in a location it doesn't name is readable unless you add it, or you can [read only listed paths](#reading-only-listed-paths) instead.
 
 Adjust the defaults under `[proxy]`. Relative paths are resolved from the working directory and `~` is your home directory:
@@ -368,6 +375,20 @@ To let the command use the Keychain, including every item your user can read wit
 sandbox = true
 sandbox_allow_keychain = true
 ```
+
+### Files your config names
+
+The sandbox hides every file that your fnox config names and that holds credentials or secret values:
+
+- the key files, databases, stores and configuration files of providers and leases, such as an age `key_file`, a KeePass `database`, a pass `store_dir` or a `kubeconfig`,
+- the `file` of a `plain` provider and the `source` file of a secret,
+- the files that `[files]` deploys.
+
+If the command needs one of them, list it in `sandbox_allow_read`.
+
+A provider's path must be a literal path. A secret reference is an error, because the sandbox can't tell which file to hide. So is a directory that contains the working directory.
+
+fnox doesn't hide files it can't see in the config: ones named only by an environment variable, such as `GOOGLE_APPLICATION_CREDENTIALS`, or used by a command that the config runs. List those in `sandbox_deny_read`, or use [`sandbox_readable`](#reading-only-listed-paths) to list what may be read instead.
 
 ### Local ports
 
@@ -466,6 +487,7 @@ Enable the [audit log](/guide/audit) in the trusted launcher with `FNOX_AUDIT=on
 
 ## See also
 
+- [Credential proxy over SSH](/guide/remote-proxy): keep the proxy here and run the command on another machine.
 - [MCP server](/guide/mcp): let an agent fetch secrets or run commands through MCP.
-- [`fnox proxy` reference](/cli/proxy): `run` and `rules`.
+- [`fnox proxy` reference](/cli/proxy): `run`, `ssh`, and `rules`.
 - [Configuration reference](/reference/configuration#proxy): every proxy field.

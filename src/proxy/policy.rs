@@ -162,6 +162,8 @@ pub(super) struct ProxyPolicy {
     pub(super) leases: ProxyLeases,
     /// Serves MCP to `fnox mcp` relays that CONNECT to [`MCP_HOST`]
     pub(super) mcp: std::sync::OnceLock<McpSlot>,
+    /// The link to `fnox proxy-remote`, which CONNECTs to [`LINK_HOST`]
+    pub(super) remote: std::sync::OnceLock<Arc<RemoteSession>>,
     pub(super) client: reqwest::Client,
 }
 

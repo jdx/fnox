@@ -57,6 +57,7 @@ const guide = [
       page("Credential leases", "/guide/leases"),
       page("Git credential helper", "/guide/git-credential"),
       page("Credential proxy", "/guide/proxy"),
+      page("Credential proxy over SSH", "/guide/remote-proxy"),
       page("MCP server", "/guide/mcp"),
       page("Audit log", "/guide/audit"),
     ],

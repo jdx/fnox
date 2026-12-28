@@ -123,8 +123,8 @@ jobs:
       - name: Setup services (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          # Install gnome-keyring for keychain tests
-          .github/scripts/apt-install.sh gnome-keyring libsecret-tools
+          # Install gnome-keyring for keychain tests, and sshd for `proxy ssh` ones
+          .github/scripts/apt-install.sh gnome-keyring libsecret-tools openssh-server
           # Start D-Bus session daemon
           mkdir -p ~/.dbus-session
           dbus-daemon --session --fork --print-address=1 > ~/.dbus-session/bus-address
