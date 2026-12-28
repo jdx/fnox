@@ -515,7 +515,7 @@ CONFIG
 
 @test "proxy ssh keeps variables named by the remote machine's own config from the command" {
 	kill "$SSHD_PID"
-	REMOTE_ENV="REMOTE_SECRET=remote-value-1 OTHER_SECRET=remote-value-2 API_TOKEN=remote-value-3 KEPT=kept-value"
+	REMOTE_ENV="REMOTE_SECRET=remote-value-1 OTHER_SECRET=remote-value-2 API_TOKEN=remote-value-3 KEPT=kept-value OAUTH2_CLIENT_SECRET=remote-value-4 REMOTE_APP_TOKEN=remote-value-5"
 	cd "$TEST_TEMP_DIR"
 	start_sshd
 	cd "$TRUSTED"
@@ -525,13 +525,33 @@ root = true
 REMOTE_SECRET = { default = "" }
 CONFIG
 	printf '[secrets]\nOTHER_SECRET = { default = "" }\n' >"$REMOTE/app/fnox.other.toml"
+	# The project's config replaces the global one's lease
+	mkdir -p "$REMOTE/.config/fnox"
+	cat >"$REMOTE/.config/fnox/config.toml" <<CONFIG
+[leases.replaced]
+type = "oauth2-client-credentials"
+token_url = "https://example.com/token"
+client_id = "example"
+CONFIG
+	cat >>"$REMOTE/app/fnox.toml" <<CONFIG
+[leases.replaced]
+type = "command"
+create_command = "true"
+[leases.app]
+type = "github-app"
+app_id = "1"
+installation_id = "2"
+env_var = "REMOTE_APP_TOKEN"
+private_key_file = "~/app.pem"
+CONFIG
+	echo "remote-value-6" >"$REMOTE/app.pem"
 	run remote --no-sandbox -- env
 	assert_success
 	assert_line "KEPT=kept-value"
 	assert_line --partial "API_TOKEN="
 	refute_output --partial "remote-value"
 	_require_sandbox
-	run remote -- env
+	run remote -- sh -c 'env; cat ../app.pem; true'
 	assert_success
 	assert_line "KEPT=kept-value"
 	refute_output --partial "remote-value"

@@ -28,10 +28,14 @@
 //! unsandboxed.
 
 use crate::commands::Cli;
-use crate::config::{Config, ProxyConfig, all_config_filenames, uses_config_discovery};
+use crate::config::{
+    Config, ProviderConfig, ProxyConfig, SecretConfig, all_config_filenames, uses_config_discovery,
+};
 use crate::env;
 use crate::error::{FnoxError, Result};
+use crate::lease_backends::LeaseBackendConfig;
 use crate::proxy::{ProxyEndpoint, ProxyListener};
+use indexmap::IndexMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -432,6 +436,16 @@ impl SandboxPolicy {
         profile: &[String],
         cwd: &Path,
     ) -> Result<Vec<PathBuf>> {
+        let mut fnox_files = Self::config_files(cli, profile, cwd);
+        fnox_files.extend(config.age_key_file.clone());
+        fnox_files.extend(cli.age_key_file.clone());
+        fnox_files.extend(provider_key_files(config, profile, cwd)?);
+        fnox_files.extend(lease_key_files(config.get_leases(profile)?.values(), cwd));
+        fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
+        Ok(fnox_files)
+    }
+
+    fn config_files(cli: &Cli, profile: &[String], cwd: &Path) -> Vec<PathBuf> {
         let mut fnox_files = Vec::new();
         if uses_config_discovery(&cli.config) {
             let names = all_config_filenames(profile);
@@ -451,11 +465,7 @@ impl SandboxPolicy {
             .flat_map(|file| imported_files(file))
             .collect::<Vec<_>>();
         fnox_files.extend(imports);
-        fnox_files.extend(config.age_key_file.clone());
-        fnox_files.extend(cli.age_key_file.clone());
-        fnox_files.extend(provider_key_files(config, profile, cwd)?);
-        fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
-        Ok(fnox_files)
+        fnox_files
     }
 
     fn hiding(
@@ -524,6 +534,7 @@ impl OwnConfig {
         let mut files = Vec::new();
         let mut env = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut layers = std::collections::HashSet::new();
         let mut names = vec!["default".to_string()];
         names.extend(profiles.iter().cloned());
         // Known by name even if its file is in a directory that can't be listed
@@ -553,6 +564,19 @@ impl OwnConfig {
             // which is not worth it for every profile there is.
             files.extend(found.into_iter().filter(|file| given || file.exists()));
             names.extend(config.profiles.keys().cloned());
+            for path in SandboxPolicy::config_files(cli, &profile, &cwd) {
+                if !path.exists() || !layers.insert(path.clone()) {
+                    continue;
+                }
+                // Loading the profile has reported any error in a file it uses
+                let Ok(layer) = Config::load(&path) else {
+                    continue;
+                };
+                let (names, key_files) =
+                    layer_credentials(&layer, &path, &cwd).map_err(unreadable)?;
+                env.extend(names);
+                files.extend(key_files.into_iter().filter(|file| file.exists()));
+            }
         }
         let mut unique = std::collections::HashSet::new();
         files.retain(|file| unique.insert(file.clone()));
@@ -564,8 +588,21 @@ impl OwnConfig {
 /// its providers and leases.
 #[cfg(unix)]
 fn credential_env(config: &Config, profile: &[String]) -> Result<Vec<String>> {
-    let mut names: Vec<String> = config.get_secrets(profile)?.into_keys().collect();
-    for provider in config.get_providers(profile)?.values() {
+    Ok(section_env(
+        &config.get_secrets(profile)?,
+        &config.get_providers(profile)?,
+        &config.get_leases(profile)?,
+    ))
+}
+
+#[cfg(unix)]
+fn section_env(
+    secrets: &IndexMap<String, SecretConfig>,
+    providers: &IndexMap<String, ProviderConfig>,
+    leases: &IndexMap<String, LeaseBackendConfig>,
+) -> Vec<String> {
+    let mut names: Vec<String> = secrets.keys().cloned().collect();
+    for provider in providers.values() {
         names.extend(
             provider
                 .env_dependencies()
@@ -573,10 +610,38 @@ fn credential_env(config: &Config, profile: &[String]) -> Result<Vec<String>> {
                 .map(|key| key.to_string()),
         );
     }
-    for lease in config.get_leases(profile)?.values() {
+    for lease in leases.values() {
         names.extend(lease.consumed_env_vars().iter().map(|key| key.to_string()));
+        names.extend(lease.produced_env_vars().iter().map(|key| key.to_string()));
     }
-    Ok(names)
+    names
+}
+
+/// The variables and key files that one config file names, in any profile. A
+/// file that takes precedence over it can replace what it says, but the
+/// credentials are still there.
+#[cfg(unix)]
+fn layer_credentials(
+    layer: &Config,
+    path: &Path,
+    cwd: &Path,
+) -> Result<(Vec<String>, Vec<PathBuf>)> {
+    let mut env = Vec::new();
+    let mut files = Vec::from_iter(layer.age_key_file.clone());
+    let sections = std::iter::once((&layer.secrets, &layer.providers, &layer.leases)).chain(
+        layer
+            .profiles
+            .values()
+            .map(|profile| (&profile.secrets, &profile.providers, &profile.leases)),
+    );
+    for (secrets, providers, leases) in sections {
+        env.extend(section_env(secrets, providers, leases));
+        for (name, provider) in providers {
+            files.extend(key_files_of(name, provider, Some(path), cwd)?);
+        }
+        files.extend(lease_key_files(leases.values(), cwd));
+    }
+    Ok((env, files))
 }
 
 fn working_dir() -> Result<PathBuf> {
@@ -792,30 +857,58 @@ fn provider_key_files(config: &Config, profile: &[String], cwd: &Path) -> Result
     let providers = config.get_providers(profile)?;
     let mut files = Vec::new();
     for (name, provider) in &providers {
-        let Ok(value) = serde_json::to_value(provider) else {
-            continue;
-        };
-        for field in ["key_file", "identities_file"] {
-            match value.get(field) {
-                None | Some(serde_json::Value::Null) => {}
-                Some(serde_json::Value::String(path)) => {
-                    // A relative path is resolved from the config file that declares the
-                    // provider, which is how the provider itself reads it.
-                    let source = crate::providers::provider_source_path(config, profile, name);
-                    let resolved =
-                        crate::config_path::resolve_relative_to_file(path, source.as_deref());
-                    files.push(expand(&resolved.to_string_lossy(), &env::HOME_DIR, cwd));
-                }
-                Some(_) => {
-                    return Err(FnoxError::Config(format!(
-                        "provider '{name}' sets {field} to something other than a path, \
-                         so the sandbox cannot tell which file to hide; use a literal path"
-                    )));
-                }
+        let source = crate::providers::provider_source_path(config, profile, name);
+        files.extend(key_files_of(name, provider, source.as_deref(), cwd)?);
+    }
+    Ok(files)
+}
+
+/// The key files of a provider that the config file `source` declares.
+fn key_files_of(
+    name: &str,
+    provider: &ProviderConfig,
+    source: Option<&Path>,
+    cwd: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let Ok(value) = serde_json::to_value(provider) else {
+        return Ok(files);
+    };
+    for field in ["key_file", "identities_file"] {
+        match value.get(field) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(path)) => {
+                // A relative path is resolved from the config file that declares the
+                // provider, which is how the provider itself reads it.
+                let resolved = crate::config_path::resolve_relative_to_file(path, source);
+                files.push(expand(&resolved.to_string_lossy(), &env::HOME_DIR, cwd));
+            }
+            Some(_) => {
+                return Err(FnoxError::Config(format!(
+                    "provider '{name}' sets {field} to something other than a path, \
+                     so the sandbox cannot tell which file to hide; use a literal path"
+                )));
             }
         }
     }
     Ok(files)
+}
+
+/// The key files of leases. Relative paths are read from the working
+/// directory, as the backend does.
+fn lease_key_files<'a>(
+    leases: impl Iterator<Item = &'a LeaseBackendConfig>,
+    cwd: &Path,
+) -> Vec<PathBuf> {
+    leases
+        .filter_map(|lease| match lease {
+            LeaseBackendConfig::GithubApp {
+                private_key_file: Some(path),
+                ..
+            } => Some(expand(path, &env::HOME_DIR, cwd)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The files `path` imports, if it can be read as a fnox config.

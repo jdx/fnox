@@ -81,6 +81,8 @@ If the other machine has a fnox config of its own, the command doesn't get the v
 
 On macOS, and with `--no-sandbox` there, a process that has moved to its own session and whose parent has exited isn't found and keeps running, without the proxy. fnox doesn't wait for it.
 
+If fnox can't stop a process it did find, or can't check for them, it prints an error and exits with status 1, whatever the command's own status was.
+
 If fnox here is killed outright, it can't revoke its leases. Use `fnox lease revoke` for those; see [leases](/guide/proxy#short-lived-credentials-from-a-lease).
 
 ## What the other machine gets
