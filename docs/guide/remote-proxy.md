@@ -114,7 +114,7 @@ The proxy connects from your machine. A host in `allow_domains` or [`allow_priva
 
 The [limits](/guide/proxy#limits) of the credential proxy apply. In particular, these need the real credential on the other machine, so they don't work through it:
 
-- **Git over SSH.** Use HTTPS remotes with a rule for the Git host.
+- **Git with a login.** SSH remotes need your key. Over HTTPS, Git encodes its login, so the proxy doesn't find a placeholder in it. Public repositories work over HTTPS with their host in `allow_domains`.
 - **Commit signing** with GPG or SSH keys.
 - **AWS requests,** which are signed with the secret key instead of carrying it.
 - **Credentials in a request body,** such as an OAuth token request.
