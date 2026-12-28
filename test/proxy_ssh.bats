@@ -500,6 +500,12 @@ CONFIG
 	FNOX_PROFILE=trusted-only run remote -- sh -c 'echo ran; cat ../keys/age.txt'
 	assert_line "ran"
 	refute_output --partial "remote-key-contents"
+	# A config in here could be read by name, but not found
+	chmod 311 "$REMOTE/app"
+	run remote -- true
+	chmod 755 "$REMOTE/app"
+	assert_failure
+	assert_output --partial "which key files to hide"
 	echo "not toml [" >"$REMOTE/.config/fnox/config.toml"
 	run remote -- touch ran
 	assert_failure

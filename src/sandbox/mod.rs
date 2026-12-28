@@ -430,7 +430,9 @@ impl SandboxPolicy {
         let mut seen = std::collections::HashSet::new();
         let mut names = vec!["default".to_string()];
         names.extend(profiles.iter().cloned());
-        names.extend(profiles_with_files(&cwd));
+        // Known by name even if its file is in a directory that can't be listed
+        names.extend(Config::get_profiles(&cli.profile));
+        names.extend(profiles_with_files(&cwd)?);
         while let Some(name) = names.pop() {
             if !seen.insert(name.clone()) {
                 continue;
@@ -548,23 +550,38 @@ fn working_dir() -> Result<PathBuf> {
 }
 
 /// The profiles that have a config file of their own, such as
-/// `fnox.staging.toml`, in `cwd` or above it.
+/// `fnox.staging.toml`, in `cwd` or above it. A directory of this user that
+/// can't be listed is an error, since a file in it can still be read by name.
+/// One that belongs to someone else, as `/home` does, is skipped: many systems
+/// don't let users list those, and users don't keep their config there.
 #[cfg(unix)]
-fn profiles_with_files(cwd: &Path) -> Vec<String> {
+fn profiles_with_files(cwd: &Path) -> Result<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes no arguments and always succeeds.
+    let user = unsafe { libc::geteuid() };
     let mut names = Vec::new();
     for dir in cwd
         .ancestors()
         .flat_map(|dir| [dir.to_path_buf(), dir.join(".config")])
     {
-        // One this user can't list can't be searched for config files either
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error)
+                if std::fs::metadata(&dir)
+                    .is_ok_and(|metadata| metadata.is_dir() && metadata.uid() == user) =>
+            {
+                return Err(FnoxError::Config(format!(
+                    "the sandbox cannot tell which key files to hide, because {} can't be searched for fnox configs: {error}",
+                    dir.display()
+                )));
+            }
+            Err(_) => continue,
         };
         names.extend(
             entries.filter_map(|entry| crate::config::profile_name_from_file(&entry.ok()?.path())),
         );
     }
-    names
+    Ok(names)
 }
 
 /// On Linux the sandbox hides `/tmp` and `/run`, apart from the working
