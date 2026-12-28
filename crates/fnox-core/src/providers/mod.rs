@@ -682,6 +682,23 @@ fn field_sources(
     }
 }
 
+/// Like `field_sources`, and with the name of an entry of `identities`, the file
+/// that declares that entry
+pub fn path_sources(
+    config: &crate::config::Config,
+    profiles: &[String],
+    provider_name: &str,
+) -> impl Fn(&str, Option<&str>) -> Option<PathBuf> {
+    let layer = config.provider_layer(profiles, provider_name);
+    let source_of = field_sources(config, profiles, provider_name);
+    move |field, entry| {
+        entry
+            .filter(|_| field == "identities")
+            .and_then(|name| layer.as_ref()?.identity_source(name).cloned())
+            .or_else(|| source_of(field))
+    }
+}
+
 /// The config file that declares `provider_name`, preferring the selected profiles.
 pub fn provider_source_path(
     config: &crate::config::Config,

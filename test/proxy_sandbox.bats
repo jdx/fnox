@@ -36,8 +36,38 @@ teardown() {
 _require_sandbox() {
 	local output
 	if ! output="$("$FNOX_BIN" proxy run --sandbox -- true 2>&1)"; then
+		# macOS always has one, so there a failure is a bug
+		[[ "$(uname)" != Darwin ]] || fail "sandbox failed: $output"
 		skip "sandbox unavailable: ${output:0:200}"
 	fi
+}
+
+@test "proxy run --sandbox hides the files that secrets are read from" {
+	_require_sandbox
+	echo "TOKEN=file-secret" >values.env
+	echo "source-secret" >token.txt
+	cat >>fnox.toml <<TOML
+[providers.values]
+type = "plain"
+file = "values.env"
+format = "env"
+[providers.stored]
+type = "plain"
+[secrets.FROM_FILE]
+provider = "values"
+value = "TOKEN"
+[secrets.FROM_SOURCE]
+provider = "stored"
+source = "token.txt"
+TOML
+	assert_fnox_success get FROM_FILE
+	assert_output "file-secret"
+	assert_fnox_success get FROM_SOURCE
+	assert_output --partial "source-secret"
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c 'cat values.env token.txt; echo ran'
+	assert_line "ran"
+	refute_output --partial "file-secret"
+	refute_output --partial "source-secret"
 }
 
 @test "proxy run --sandbox hides the config and denied paths" {

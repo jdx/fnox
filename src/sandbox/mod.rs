@@ -28,10 +28,14 @@
 //! unsandboxed.
 
 use crate::commands::Cli;
-use crate::config::{Config, ProxyConfig, all_config_filenames, uses_config_discovery};
+use crate::config::{
+    Config, ProviderConfig, ProxyConfig, SecretConfig, all_config_filenames, uses_config_discovery,
+};
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::proxy::{ProxyListener, RunningProxy};
+use crate::lease_backends::LeaseBackendConfig;
+use crate::proxy::{ProxyEndpoint, ProxyListener};
+use indexmap::IndexMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +46,7 @@ pub use crate::config::SandboxBackend;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod landlock;
+mod named_files;
 
 /// Port of the bridge inside the sandbox. The sandbox has its own network
 /// namespace, so nothing else can be using it.
@@ -56,6 +61,7 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".ssh",
     ".aws",
     ".azure",
+    ".keeper",
     ".kube",
     ".gnupg",
     ".password-store",
@@ -403,20 +409,46 @@ impl SandboxPolicy {
         proxy: &ProxyConfig,
         backend: SandboxBackend,
     ) -> Result<Self> {
-        let cwd = env::current_dir()
-            .and_then(std::fs::canonicalize)
-            .map_err(|error| {
-                FnoxError::Config(format!("failed to read the working directory: {error}"))
-            })?;
         let requested = Config::get_profiles(&cli.profile);
         // Profiles that the requested ones inherit have files of their own.
         let profile = config
             .resolve_profiles(&requested)
             .unwrap_or_else(|_| requested.clone());
+        let cwd = working_dir()?;
+        let files = Self::fnox_files(cli, config, &profile, &cwd)?;
+        Self::hiding(files, proxy, backend, cwd)
+    }
 
+    /// For a command whose rules come from another machine, where `own` is
+    /// what this machine's config holds.
+    #[cfg(unix)]
+    pub fn for_remote_rules(
+        own: &OwnConfig,
+        proxy: &ProxyConfig,
+        backend: SandboxBackend,
+    ) -> Result<Self> {
+        Self::hiding(own.files.clone(), proxy, backend, working_dir()?)
+    }
+
+    /// The config files of `profile`, which includes the inherited ones, and
+    /// the files with credentials or secrets that they name.
+    fn fnox_files(
+        cli: &Cli,
+        config: &Config,
+        profile: &[String],
+        cwd: &Path,
+    ) -> Result<Vec<PathBuf>> {
+        let mut fnox_files = Self::config_files(cli, profile, cwd);
+        fnox_files.extend(cli.age_key_file.clone());
+        fnox_files.extend(named_files::of_profile(config, profile, cwd)?);
+        fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
+        Ok(fnox_files)
+    }
+
+    fn config_files(cli: &Cli, profile: &[String], cwd: &Path) -> Vec<PathBuf> {
         let mut fnox_files = Vec::new();
         if uses_config_discovery(&cli.config) {
-            let names = all_config_filenames(&profile);
+            let names = all_config_filenames(profile);
             for dir in cwd.ancestors() {
                 fnox_files.extend(names.iter().map(|name| dir.join(name)));
             }
@@ -433,11 +465,15 @@ impl SandboxPolicy {
             .flat_map(|file| imported_files(file))
             .collect::<Vec<_>>();
         fnox_files.extend(imports);
-        fnox_files.extend(config.age_key_file.clone());
-        fnox_files.extend(cli.age_key_file.clone());
-        fnox_files.extend(provider_key_files(config, &profile, &cwd)?);
-        fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
+        fnox_files
+    }
 
+    fn hiding(
+        fnox_files: Vec<PathBuf>,
+        proxy: &ProxyConfig,
+        backend: SandboxBackend,
+        cwd: PathBuf,
+    ) -> Result<Self> {
         let environment = ["XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"]
             .iter()
             .filter_map(env::var_os)
@@ -455,6 +491,11 @@ impl SandboxPolicy {
             cfg!(target_os = "macos") && !proxy.sandbox_allow_keychain,
         )?;
 
+        let dirs: Vec<PathBuf> = fnox_files
+            .iter()
+            .map(|path| canonicalize_lossy(path))
+            .filter(|path| cwd.starts_with(path))
+            .collect();
         let policy = Self::build(PolicyInputs {
             cwd: cwd.clone(),
             cwd_writable: !(cfg!(target_os = "linux") && backend == SandboxBackend::Landlock),
@@ -470,12 +511,222 @@ impl SandboxPolicy {
             system_paths,
             config: proxy,
         });
+        if let Some(dir) = dirs
+            .iter()
+            .find(|dir| policy.hide.iter().any(|hidden| hidden.path == **dir))
+        {
+            return Err(FnoxError::Config(format!(
+                "the sandbox would hide {}, which a fnox config names as holding secrets, but the \
+                 command's directory is in it; run the command elsewhere, or let it read all of \
+                 that directory with sandbox_allow_read",
+                dir.display()
+            )));
+        }
         if cfg!(target_os = "linux") {
             check_readable_outside_tmp(&policy, proxy, &env::HOME_DIR, &cwd)?;
         }
         check_devices(proxy, &policy.devices, &env::HOME_DIR, &cwd)?;
         Ok(policy)
     }
+}
+
+/// What this machine's own fnox config holds that a command run for another
+/// machine must not get.
+#[cfg(unix)]
+pub struct OwnConfig {
+    /// Config files, and the files with credentials or secrets they name
+    files: Vec<PathBuf>,
+    /// Variables that can hold a secret or a provider's credentials
+    pub env: Vec<String>,
+}
+
+#[cfg(unix)]
+impl OwnConfig {
+    /// Covers every profile this machine has a config for, as nothing says
+    /// which of them matter, and `profiles`. An error if any config can't be
+    /// read, since what it names could then reach the command.
+    pub fn of_every_profile(cli: &Cli, profiles: &[String]) -> Result<Self> {
+        let cwd = working_dir()?;
+        let mut files = Vec::new();
+        let mut env = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut layers = std::collections::HashSet::new();
+        let mut names = vec!["default".to_string()];
+        names.extend(profiles.iter().cloned());
+        // Known by name even if its file is in a directory that can't be listed
+        names.extend(Config::get_profiles(&cli.profile));
+        names.extend(profiles_with_files(&cwd)?);
+        while let Some(name) = names.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let given = name == "default" || profiles.contains(&name);
+            let profile = [name];
+            let unreadable = |error: FnoxError| {
+                FnoxError::Config(format!(
+                    "fnox cannot tell which credentials of this machine to hide, because profile '{}' of this machine's own fnox config can't be read: {error}",
+                    profile[0]
+                ))
+            };
+            let config = match Config::load_smart_for_profiles(&cli.config, &profile) {
+                Ok(config) => config,
+                Err(FnoxError::ConfigNotFound { .. }) => Config::new(),
+                Err(error) => return Err(unreadable(error)),
+            };
+            env.extend(credential_env(&config, &profile).map_err(unreadable)?);
+            let found =
+                SandboxPolicy::fnox_files(cli, &config, &profile, &cwd).map_err(unreadable)?;
+            let configs = SandboxPolicy::config_files(cli, &profile, &cwd);
+            // A missing file is hidden by making an empty one for the session,
+            // which is not worth it for the config files of every profile.
+            files.extend(
+                found
+                    .into_iter()
+                    .filter(|file| given || !configs.contains(file) || file.exists()),
+            );
+            names.extend(config.profiles.keys().cloned());
+            for path in configs {
+                if !layers.insert(path.clone()) || is_absent(&path).map_err(unreadable)? {
+                    continue;
+                }
+                // Includes files that fnox doesn't use here, such as those
+                // above one with `root = true`
+                let layer = load_as_written(&path).map_err(unreadable)?;
+                env.extend(layer_env(&layer));
+                files.extend(named_files::of_layer(&layer, &path, &cwd).map_err(unreadable)?);
+            }
+        }
+        let mut unique = std::collections::HashSet::new();
+        files.retain(|file| unique.insert(file.clone()));
+        Ok(Self { files, env })
+    }
+}
+
+/// The variables that can hold a secret of `profile`, or the credentials of
+/// its providers and leases.
+#[cfg(unix)]
+fn credential_env(config: &Config, profile: &[String]) -> Result<Vec<String>> {
+    Ok(section_env(
+        &config.get_secrets(profile)?,
+        &config.get_providers(profile)?,
+        &config.get_leases(profile)?,
+    ))
+}
+
+#[cfg(unix)]
+fn section_env(
+    secrets: &IndexMap<String, SecretConfig>,
+    providers: &IndexMap<String, ProviderConfig>,
+    leases: &IndexMap<String, LeaseBackendConfig>,
+) -> Vec<String> {
+    let mut names: Vec<String> = secrets.keys().cloned().collect();
+    for provider in providers.values() {
+        names.extend(
+            provider
+                .env_dependencies()
+                .iter()
+                .map(|key| key.to_string()),
+        );
+    }
+    for lease in leases.values() {
+        names.extend(lease.consumed_env_vars().iter().map(|key| key.to_string()));
+        names.extend(lease.produced_env_vars().iter().map(|key| key.to_string()));
+    }
+    names
+}
+
+/// Whether there is no file at `path`. An error if that can't be told, such as
+/// for a symlink into a directory this user can't enter.
+#[cfg(unix)]
+fn is_absent(path: &Path) -> Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(true),
+        Err(source) => Err(FnoxError::ConfigReadFailed {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// One config file with every entry it declares. `Config::load` checks it, but
+/// moves the top-level entries of a profile's own file into the profile, where
+/// they replace ones of the same name.
+#[cfg(unix)]
+fn load_as_written(path: &Path) -> Result<Config> {
+    let checked = Config::load(path)?;
+    let content = std::fs::read_to_string(path).map_err(|source| FnoxError::ConfigReadFailed {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut written: Config = toml_edit::de::from_str(&content)
+        .map_err(|source| FnoxError::ConfigParseError { source })?;
+    written.age_key_file = checked.age_key_file;
+    Ok(written)
+}
+
+/// The variables that one config file names, in any profile. A file that takes
+/// precedence over it can replace what it says, but the credentials are still
+/// there.
+#[cfg(unix)]
+fn layer_env(layer: &Config) -> Vec<String> {
+    let mut names = section_env(&layer.secrets, &layer.providers, &layer.leases);
+    for profile in layer.profiles.values() {
+        names.extend(section_env(
+            &profile.secrets,
+            &profile.providers,
+            &profile.leases,
+        ));
+    }
+    names
+}
+
+fn working_dir() -> Result<PathBuf> {
+    env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| {
+            FnoxError::Config(format!("failed to read the working directory: {error}"))
+        })
+}
+
+/// The profiles that have a config file of their own, such as
+/// `fnox.staging.toml`, in `cwd` or above it. A directory of this user that
+/// can't be listed is an error, since a file in it can still be read by name.
+/// One that belongs to someone else, as `/home` does, is skipped: many systems
+/// don't let users list those, and users don't keep their config there.
+#[cfg(unix)]
+fn profiles_with_files(cwd: &Path) -> Result<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes no arguments and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let unsearchable = |dir: &Path, error: std::io::Error| {
+        FnoxError::Config(format!(
+            "fnox cannot tell which credentials of this machine to hide, because {} can't be searched for fnox configs: {error}",
+            dir.display()
+        ))
+    };
+    let mut names = Vec::new();
+    for dir in cwd
+        .ancestors()
+        .flat_map(|dir| [dir.to_path_buf(), dir.join(".config")])
+    {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error)
+                if std::fs::metadata(&dir)
+                    .is_ok_and(|metadata| metadata.is_dir() && metadata.uid() == user) =>
+            {
+                return Err(unsearchable(&dir, error));
+            }
+            Err(_) => continue,
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| unsearchable(&dir, error))?;
+            names.extend(crate::config::profile_name_from_file(&entry.path()));
+        }
+    }
+    Ok(names)
 }
 
 /// On Linux the sandbox hides `/tmp` and `/run`, apart from the working
@@ -632,42 +883,6 @@ fn is_device(metadata: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_device(_metadata: &std::fs::Metadata) -> bool {
     false
-}
-
-/// The key or identity file of every provider the profiles use: a `key_file`, such as an
-/// age identity, or an `identities_file`, such as a passage identity.
-///
-/// A file setting that is not a literal path, such as a reference to a secret,
-/// names a file only once it is resolved, and the policy is built before any
-/// secret is. That is an error rather than a file left readable.
-fn provider_key_files(config: &Config, profile: &[String], cwd: &Path) -> Result<Vec<PathBuf>> {
-    let providers = config.get_providers(profile)?;
-    let mut files = Vec::new();
-    for (name, provider) in &providers {
-        let Ok(value) = serde_json::to_value(provider) else {
-            continue;
-        };
-        for field in ["key_file", "identities_file"] {
-            match value.get(field) {
-                None | Some(serde_json::Value::Null) => {}
-                Some(serde_json::Value::String(path)) => {
-                    // A relative path is resolved from the config file that declares the
-                    // provider, which is how the provider itself reads it.
-                    let source = crate::providers::provider_source_path(config, profile, name);
-                    let resolved =
-                        crate::config_path::resolve_relative_to_file(path, source.as_deref());
-                    files.push(expand(&resolved.to_string_lossy(), &env::HOME_DIR, cwd));
-                }
-                Some(_) => {
-                    return Err(FnoxError::Config(format!(
-                        "provider '{name}' sets {field} to something other than a path, \
-                         so the sandbox cannot tell which file to hide; use a literal path"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(files)
 }
 
 /// The files `path` imports, if it can be read as a fnox config.
@@ -917,10 +1132,12 @@ const SYSTEM_MOUNTS: &[&str] = &[
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
 ];
 
+/// `socket` is the proxy's, and the ones for `loopback_ports` are in `dir`.
 pub fn bwrap_args(
     policy: &SandboxPolicy,
     exe: &Path,
     socket: &Path,
+    dir: &Path,
     ca: &Path,
     command: &[String],
 ) -> Vec<OsString> {
@@ -982,17 +1199,16 @@ pub fn bwrap_args(
             ]);
         }
     }
-    let dir = Path::new(SANDBOX_DIR);
-    let (bridge_exe, bridge_socket, bridge_ca) =
-        (dir.join("fnox"), dir.join("proxy.sock"), dir.join("ca.pem"));
+    let [bridge_exe, bridge_socket, bridge_ca] =
+        ["fnox", "proxy.sock", "ca.pem"].map(|name| Path::new(SANDBOX_DIR).join(name));
     push(&[s("--ro-bind"), exe.as_os_str(), bridge_exe.as_os_str()]);
     push(&[s("--bind"), socket.as_os_str(), bridge_socket.as_os_str()]);
     push(&[s("--ro-bind"), ca.as_os_str(), bridge_ca.as_os_str()]);
     for &port in &policy.loopback_ports {
         push(&[
             s("--bind"),
-            port_socket(socket, port).as_os_str(),
-            port_socket(&bridge_socket, port).as_os_str(),
+            port_socket(dir, port).as_os_str(),
+            port_socket(Path::new(SANDBOX_DIR), port).as_os_str(),
         ]);
     }
     for hidden in &policy.hide {
@@ -1036,10 +1252,9 @@ pub fn bwrap_args(
     args
 }
 
-/// The Unix socket that carries connections to the host's `port`, beside the
-/// proxy's `socket`.
-pub(crate) fn port_socket(socket: &Path, port: u16) -> PathBuf {
-    socket.with_file_name(format!("port-{port}.sock"))
+/// The Unix socket in `dir` that carries connections to the host's `port`.
+pub(crate) fn port_socket(dir: &Path, port: u16) -> PathBuf {
+    dir.join(format!("port-{port}.sock"))
 }
 
 /// Connections to forwarded ports that may be open at once.
@@ -1075,7 +1290,7 @@ impl Drop for Slot {
 /// namespace through a socket in `dir`, which `fnox sandbox-bridge` offers on
 /// the same port inside.
 #[cfg(target_os = "linux")]
-fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
+fn forward_ports(ports: &[u16], dir: &Path) -> Result<()> {
     // Each connection costs fnox two threads, outside the sandbox, so the
     // command only gets so many at once, over all the ports together.
     let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1089,7 +1304,7 @@ fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
             )));
         }
         let listener =
-            std::os::unix::net::UnixListener::bind(port_socket(socket, port)).map_err(|error| {
+            std::os::unix::net::UnixListener::bind(port_socket(dir, port)).map_err(|error| {
                 FnoxError::Config(format!(
                     "failed to forward port {port} to the sandbox: {error}"
                 ))
@@ -1244,10 +1459,7 @@ impl Sandbox {
                                 "failed to create the sandbox directory: {error}"
                             ))
                         })?;
-                    forward_ports(
-                        &policy.loopback_ports,
-                        &socket_dir.path().join("proxy.sock"),
-                    )?;
+                    forward_ports(&policy.loopback_ports, socket_dir.path())?;
                     Backend::Bwrap { socket_dir }
                 }
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1301,7 +1513,7 @@ impl Sandbox {
     }
 
     /// Wraps `command` so it runs inside the sandbox.
-    pub fn launch(&self, running: &RunningProxy, command: &[String]) -> Result<Launch> {
+    pub fn launch(&self, proxy: &ProxyEndpoint, command: &[String]) -> Result<Launch> {
         #[cfg(target_os = "linux")]
         {
             match &self.backend {
@@ -1309,13 +1521,20 @@ impl Sandbox {
                     let exe = env::current_exe().map_err(|error| {
                         FnoxError::Config(format!("failed to locate the fnox executable: {error}"))
                     })?;
-                    let socket = socket_dir.path().join("proxy.sock");
-                    let args = bwrap_args(&self.policy, &exe, &socket, running.ca_path(), command);
+                    let socket = proxy.socket.as_ref().expect("bwrap needs a socket");
+                    let args = bwrap_args(
+                        &self.policy,
+                        &exe,
+                        socket,
+                        socket_dir.path(),
+                        &proxy.ca,
+                        command,
+                    );
                     let bridge: std::net::SocketAddr = ([127, 0, 0, 1], BRIDGE_PORT).into();
                     Ok(Launch {
                         program: "bwrap".into(),
                         args,
-                        proxy_url: running.session_url(bridge),
+                        proxy_url: proxy.session_url(bridge),
                         ca_path: Path::new(SANDBOX_DIR).join("ca.pem"),
                         mount_points: pending_mount_points(&self.policy),
                         env: Vec::new(),
@@ -1325,11 +1544,9 @@ impl Sandbox {
                 Backend::Landlock(confinement) => Ok(Launch {
                     program: command[0].clone().into(),
                     args: command[1..].iter().map(OsString::from).collect(),
-                    proxy_url: running
-                        .proxy_url()
-                        .expect("a loopback proxy has a proxy URL"),
+                    proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
                     // The CA's own directory is hidden with the rest of /tmp.
-                    ca_path: confinement.place_ca(running.ca_path())?,
+                    ca_path: confinement.place_ca(&proxy.ca)?,
                     mount_points: Vec::new(),
                     env: confinement.env(),
                 }),
@@ -1337,9 +1554,7 @@ impl Sandbox {
         }
         #[cfg(target_os = "macos")]
         {
-            let address = running
-                .local_addr()
-                .expect("a loopback proxy has an address");
+            let address = proxy.address.expect("a loopback proxy has an address");
             let mut args = vec![
                 OsString::from("-p"),
                 OsString::from(seatbelt_profile(&self.policy, address.port())),
@@ -1348,18 +1563,29 @@ impl Sandbox {
             Ok(Launch {
                 program: SANDBOX_EXEC.into(),
                 args,
-                proxy_url: running
-                    .proxy_url()
-                    .expect("a loopback proxy has a proxy URL"),
-                ca_path: running.ca_path().to_path_buf(),
+                proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
+                ca_path: proxy.ca.clone(),
                 mount_points: Vec::new(),
                 env: Vec::new(),
             })
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (running, command);
+            let _ = (proxy, command);
             unreachable!("prepare fails on this platform")
+        }
+    }
+
+    /// Whether every process of the command ends with the sandbox, as they do
+    /// in a PID namespace.
+    pub fn contains_processes(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self.backend, Backend::Bwrap { .. })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
 
@@ -1368,21 +1594,21 @@ impl Sandbox {
     pub fn confine(
         &self,
         command: &mut tokio::process::Command,
-        running: &RunningProxy,
+        proxy: &ProxyEndpoint,
     ) -> Result<()> {
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if let Backend::Landlock(confinement) = &self.backend {
-            let Some(std::net::SocketAddr::V4(proxy)) = running.local_addr() else {
+            let Some(std::net::SocketAddr::V4(proxy)) = proxy.address else {
                 return Err(FnoxError::Config(
                     "the landlock sandbox needs the proxy on 127.0.0.1".to_string(),
                 ));
             };
             return confinement.apply(command, proxy);
         }
-        let _ = (command, running);
+        let _ = (command, proxy);
         Ok(())
     }
 
@@ -1861,52 +2087,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_key_files_are_collected() {
-        let config: Config = toml_edit::de::from_str(
-            r#"
-[providers.age]
-type = "age"
-recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
-key_file = "/keys/private-age.txt"
-"#,
-        )
-        .unwrap();
-        let files = provider_key_files(&config, &[], Path::new("/work")).unwrap();
-        assert_eq!(files, [PathBuf::from("/keys/private-age.txt")]);
-    }
-
-    #[test]
-    fn passage_identities_files_are_collected() {
-        let config: Config = toml_edit::de::from_str(
-            r#"
-[providers.passage]
-type = "passage"
-identities_file = "/keys/passage-identity"
-"#,
-        )
-        .unwrap();
-        let files = provider_key_files(&config, &[], Path::new("/work")).unwrap();
-        assert_eq!(files, [PathBuf::from("/keys/passage-identity")]);
-    }
-
-    #[test]
-    fn relative_passage_identities_files_resolve_from_the_declaring_config() {
-        let mut config: Config = toml_edit::de::from_str(
-            r#"
-[providers.passage]
-type = "passage"
-identities_file = "keys/passage"
-"#,
-        )
-        .unwrap();
-        config
-            .provider_sources
-            .insert("passage".to_string(), PathBuf::from("/work/fnox.toml"));
-        let files = provider_key_files(&config, &[], Path::new("/work/app")).unwrap();
-        assert_eq!(files, [PathBuf::from("/work/keys/passage")]);
-    }
-
-    #[test]
     fn a_missing_file_that_is_allowed_to_be_read_cannot_be_created() {
         let root = tempfile::tempdir().unwrap();
         let config = ProxyConfig {
@@ -1922,21 +2102,6 @@ identities_file = "keys/passage"
             .to_string_lossy()
             .to_string();
         assert!(position(&argv(&policy), &["--ro-bind", "/dev/null", &local]).is_some());
-    }
-
-    #[test]
-    fn a_key_file_that_is_not_a_path_is_an_error() {
-        let config: Config = toml_edit::de::from_str(
-            r#"
-[providers.age]
-type = "age"
-recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
-key_file = { secret = "AGE_KEY_PATH" }
-"#,
-        )
-        .unwrap();
-        let error = provider_key_files(&config, &[], Path::new("/work")).unwrap_err();
-        assert!(error.to_string().contains("key_file"), "{error}");
     }
 
     #[test]
@@ -1956,6 +2121,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             policy,
             Path::new("/usr/bin/fnox"),
             Path::new("/tmp/fnox-sandbox-x/proxy.sock"),
+            Path::new("/tmp/fnox-sandbox-x"),
             Path::new("/tmp/fnox-proxy-ca.pem"),
             &["node".to_string(), "agent.js".to_string()],
         )
