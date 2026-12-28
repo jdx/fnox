@@ -6,8 +6,8 @@ use std::path::PathBuf;
 ///
 /// `fnox proxy ssh` starts this over SSH. It reads the command, placeholders
 /// and proxy password from standard input, runs the command in the sandbox with
-/// SOCKET as its only way out, and stops it when the proxy goes away. It reads
-/// no fnox config.
+/// SOCKET as its only way out, and stops it when the proxy goes away. It needs
+/// no fnox config; if this machine has one, the sandbox hides its key files.
 #[derive(Debug, usage_rs::Args)]
 pub struct ProxyRemoteCommand {
     /// Unix socket that `ssh` forwards to the proxy
@@ -36,7 +36,7 @@ impl ProxyRemoteCommand {
 mod remote {
     use super::*;
     use crate::commands::proxy::{AMBIENT_CREDENTIAL_ENV_VARS, set_proxy_env};
-    use crate::commands::sandbox_bridge::{listen, offer};
+    use crate::commands::sandbox_bridge::{listen, offer_at_most};
     use crate::config::Config;
     use crate::proxy::{ProxyEndpoint, ProxyListener, RemoteLink, RemoteStart};
     use crate::sandbox::{Sandbox, SandboxPolicy};
@@ -58,10 +58,37 @@ mod remote {
         FnoxError::Config(format!("{what}: {error}"))
     }
 
-    /// Prints without panicking when the SSH connection is already gone.
+    /// Prints without panicking when the SSH connection is already gone, and
+    /// without waiting long when it is stuck.
     fn say(message: std::fmt::Arguments<'_>) {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "{message}");
+        let message = format!("{message}\n");
+        let (done, written) = std::sync::mpsc::channel();
+        let writer = std::thread::Builder::new().spawn(move || {
+            use std::io::Write;
+            let _ = std::io::stderr().write_all(message.as_bytes());
+            let _ = done.send(());
+        });
+        if writer.is_ok() {
+            let _ = written.recv_timeout(Duration::from_secs(1));
+        }
+    }
+
+    /// How many connections to relay at once. Any user of this machine can
+    /// connect to the relay, so they must not be able to use up fnox's file
+    /// descriptors, which it needs to find and stop the command's processes.
+    fn relay_limit() -> usize {
+        /// The descriptors that `relay` holds for a connection
+        const EACH: u64 = 4;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is valid to write to.
+        let known = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+        // As a u64 on every platform
+        #[allow(clippy::unnecessary_cast)]
+        let files = if known { limit.rlim_cur as u64 } else { 256 };
+        (files.saturating_sub(64) / EACH).clamp(8, 128) as usize
     }
 
     pub(super) async fn run(cli: &Cli, forwarded: &Path) -> Result<i32> {
@@ -89,7 +116,7 @@ mod remote {
             Some(sandbox) => {
                 let policy = SandboxPolicy::for_profiles(
                     cli,
-                    &Config::new(),
+                    &config_to_hide(cli, &start.profiles)?,
                     &sandbox.settings,
                     sandbox.backend,
                     start.profiles.clone(),
@@ -124,7 +151,7 @@ mod remote {
                     .local_addr()
                     .map_err(|error| failed("failed to read the proxy relay's address", error))?,
             );
-            offer(listener, socket.clone())?;
+            offer_at_most(relay_limit(), listener, socket.clone())?;
         }
 
         let (mut command, mount_points) = match &sandbox {
@@ -156,17 +183,26 @@ mod remote {
                 (command, Vec::new())
             }
         };
+        let contained = sandbox.as_ref().is_some_and(Sandbox::contains_processes);
+        let mut output = Output::default();
+        let [stdout, stderr] = if contained {
+            [Stdio::inherit(), Stdio::inherit()]
+        } else {
+            [
+                output.relay(libc::STDOUT_FILENO)?,
+                output.relay(libc::STDERR_FILENO)?,
+            ]
+        };
         command
             .env("PWD", &cwd)
             .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
+            .stdout(stdout)
+            .stderr(stderr)
             .kill_on_drop(true);
 
         // Last, so that the trusted half hears of a command only once it can
         // start, and the command never runs without a proxy.
         let mut link = RemoteLink::connect(&socket, &start.token).await?;
-        let contained = sandbox.as_ref().is_some_and(Sandbox::contains_processes);
         // Its own process group, to signal as a whole. The Linux sandboxes
         // start a session, which is one already and can't be both.
         if cfg!(target_os = "macos") || sandbox.is_none() {
@@ -189,12 +225,121 @@ mod remote {
             status = 1;
         }
         crate::sandbox::remove_mount_points(&mount_points);
+        tokio::select! {
+            () = output.finish() => {}
+            () = link.lost() => {}
+        }
         // Before the status is reported, so the files are gone by the time
         // `fnox proxy ssh` exits.
         drop(sandbox);
         drop(dir);
         link.finish(status).await;
         Ok(status)
+    }
+
+    /// This machine's own fnox config, for the key files it names, or an empty
+    /// one if there is none. One that can't be read is an error, because the
+    /// command could then read a key file that nothing hides.
+    fn config_to_hide(cli: &Cli, profiles: &[String]) -> Result<Config> {
+        match Config::load_smart_for_profiles(&cli.config, profiles) {
+            Ok(config) => Ok(config),
+            Err(FnoxError::ConfigNotFound { .. }) => Ok(Config::new()),
+            Err(error) => Err(FnoxError::Config(format!(
+                "the sandbox cannot tell which key files to hide, because this machine's own fnox config can't be read: {error}"
+            ))),
+        }
+    }
+
+    /// Passes the command's output on. A process that outlives the command,
+    /// where the sandbox can't rule that out, then holds a pipe to fnox and
+    /// not sshd's, which would keep the SSH connection open.
+    #[derive(Default)]
+    struct Output {
+        ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        relays: Vec<tokio::sync::oneshot::Receiver<()>>,
+    }
+
+    impl Output {
+        /// How often a relay without output checks whether the command ended.
+        const POLL_MS: i32 = 100;
+        /// The most output passed on after the command ended. A pipe holds
+        /// less, so more than this is from a process that is still writing.
+        const MAX_LEFT: usize = 1024 * 1024;
+
+        /// A pipe for the command to write to, whose contents go to this
+        /// process's descriptor `target`.
+        fn relay(&mut self, target: libc::c_int) -> Result<Stdio> {
+            use std::os::fd::BorrowedFd;
+            // SAFETY: standard output and error stay open for the process's life.
+            let target = unsafe { BorrowedFd::borrow_raw(target) }
+                .try_clone_to_owned()
+                .map_err(|error| failed("failed to relay the command's output", error))?;
+            let (reader, writer) = std::io::pipe()
+                .map_err(|error| failed("failed to relay the command's output", error))?;
+            let ended = self.ended.clone();
+            let (done, relay) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("fnox-remote-output".to_string())
+                .spawn(move || {
+                    Self::copy(reader, std::fs::File::from(target), &ended);
+                    let _ = done.send(());
+                })
+                .map_err(|error| failed("failed to relay the command's output", error))?;
+            self.relays.push(relay);
+            Ok(Stdio::from(writer))
+        }
+
+        fn copy(
+            mut from: std::io::PipeReader,
+            mut to: std::fs::File,
+            ended: &std::sync::atomic::AtomicBool,
+        ) {
+            use std::io::{Read, Write};
+            use std::os::fd::AsRawFd;
+            use std::sync::atomic::Ordering;
+
+            let mut buffer = [0; 16 * 1024];
+            let mut left = Self::MAX_LEFT;
+            loop {
+                // Read before the poll: what the command wrote is in the pipe
+                // by the time it has ended.
+                let was_ended = ended.load(Ordering::Acquire);
+                let mut poll = libc::pollfd {
+                    fd: from.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `poll` is one valid entry.
+                let ready = unsafe { libc::poll(&mut poll, 1, Self::POLL_MS) };
+                if ready <= 0 {
+                    if was_ended {
+                        return;
+                    }
+                    continue;
+                }
+                let read = match from.read(&mut buffer) {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => read,
+                };
+                if to.write_all(&buffer[..read]).is_err() {
+                    return;
+                }
+                if was_ended {
+                    left = left.saturating_sub(read);
+                    if left == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+
+        /// Waits until the output of a command that has ended is passed on.
+        async fn finish(&mut self) {
+            self.ended.store(true, std::sync::atomic::Ordering::Release);
+            for relay in &mut self.relays {
+                let _ = relay.await;
+            }
+        }
     }
 
     /// Reads the start message from standard input without buffering, so what
@@ -297,33 +442,45 @@ mod remote {
             }
         }
         let mut child = command.spawn()?;
+        // Closes this process's ends of the output pipes
+        drop(command);
         let group = child.id().map(|pid| pid as libc::pid_t);
         let ended = tokio::select! {
             status = child.wait() => Ok(status?),
-            () = link.lost() => {
-                say(format_args!("Error: lost the connection to the proxy; stopping the command"));
-                Err(LOST)
-            }
+            () = link.lost() => Err(LOST),
             signal = signals.next() => Err(128 + signal),
         };
         if ended.is_err() {
             if let (false, Some(group)) = (contained, group) {
-                kill_all(group);
+                let _ = kill_all(group);
             }
             let _ = child.start_kill();
+            // After the kill: a stuck connection must not delay it
+            if matches!(ended, Err(LOST)) {
+                say(format_args!(
+                    "Error: lost the connection to the proxy; stopping the command"
+                ));
+            }
             // A command stuck in the kernel may not exit even when killed
             let _ = tokio::time::timeout(STOP_TIMEOUT, child.wait()).await;
         }
         if let (false, Some(group)) = (contained, group) {
             let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
-            while kill_all(group) {
+            loop {
+                let left = kill_all(group);
+                if matches!(left, Ok(false)) {
+                    break;
+                }
                 // Ones handed to fnox stay in the group until it reaps them.
                 // SAFETY: waitpid may be given no status to fill in.
                 while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
                 if tokio::time::Instant::now() > deadline {
-                    return Err(std::io::Error::other(
-                        "some of the command's processes could not be stopped",
-                    ));
+                    return Err(std::io::Error::other(match left {
+                        Ok(_) => "some of the command's processes could not be stopped".to_string(),
+                        Err(error) => format!(
+                            "could not check whether the command left processes running: {error}"
+                        ),
+                    }));
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -338,24 +495,26 @@ mod remote {
     }
 
     /// Kills the command's process group and every process descended from
-    /// this one, and returns whether there were any. On macOS one that left
+    /// this one, and returns whether there were any, or an error if only the
+    /// group could be killed because processes can't be listed. On macOS one that left
     /// the group and whose parent has exited is not found.
-    fn kill_all(group: libc::pid_t) -> bool {
+    fn kill_all(group: libc::pid_t) -> std::io::Result<bool> {
         // Listed before the kill, while their parents are still there
         let descendants = descendants(std::process::id() as libc::pid_t);
         // SAFETY: kill takes only integers. The group can't belong to anyone
         // else while a member is left, and signalling an empty one fails.
         let any = unsafe { libc::kill(-group, libc::SIGKILL) } == 0;
+        let descendants = descendants?;
         for &pid in &descendants {
             // SAFETY: as above.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
-        any || !descendants.is_empty()
+        Ok(any || !descendants.is_empty())
     }
 
     /// The processes descended from `root`, leaving out ones that have exited.
-    fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
-        let processes = processes();
+    fn descendants(root: libc::pid_t) -> std::io::Result<Vec<libc::pid_t>> {
+        let processes = processes()?;
         let mut found = Vec::new();
         let mut parents = vec![root];
         while let Some(parent) = parents.pop() {
@@ -366,7 +525,7 @@ mod remote {
                 }
             }
         }
-        found
+        Ok(found)
     }
 
     struct Process {
@@ -376,11 +535,8 @@ mod remote {
     }
 
     #[cfg(target_os = "linux")]
-    fn processes() -> Vec<Process> {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        entries
+    fn processes() -> std::io::Result<Vec<Process>> {
+        Ok(std::fs::read_dir("/proc")?
             .filter_map(|entry| {
                 let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
                 // The name in parentheses can hold anything, so the fields are
@@ -397,25 +553,24 @@ mod remote {
                     zombie,
                 })
             })
-            .collect()
+            .collect())
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn processes() -> Vec<Process> {
-        let Ok(ps) = std::process::Command::new("ps")
+    fn processes() -> std::io::Result<Vec<Process>> {
+        // Not from `PATH`, which can name a directory the command may write
+        let ps = std::process::Command::new("/bin/ps")
             .args(["-A", "-o", "pid=,ppid=,stat="])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
-        else {
-            return Vec::new();
-        };
+            .spawn()?;
         let own = ps.id() as libc::pid_t;
-        let Ok(output) = ps.wait_with_output() else {
-            return Vec::new();
-        };
-        String::from_utf8_lossy(&output.stdout)
+        let output = ps.wait_with_output()?;
+        if !output.status.success() {
+            return Err(std::io::Error::other(format!("ps: {}", output.status)));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| {
                 let mut fields = line.split_ascii_whitespace();
@@ -426,7 +581,7 @@ mod remote {
                 })
             })
             .filter(|process| process.pid != own)
-            .collect()
+            .collect())
     }
 
     #[cfg(test)]
@@ -447,12 +602,33 @@ mod remote {
             )
             .unwrap();
             let grandchild: libc::pid_t = line.trim().parse().unwrap();
-            let found = descendants(std::process::id() as libc::pid_t);
+            let found = descendants(std::process::id() as libc::pid_t).unwrap();
             // SAFETY: the sleep started above.
             unsafe { libc::kill(grandchild, libc::SIGKILL) };
             child.wait().unwrap();
             assert!(found.contains(&(child.id() as libc::pid_t)), "{found:?}");
             assert!(found.contains(&grandchild), "{found:?}");
+        }
+
+        #[tokio::test]
+        async fn output_ends_with_the_command_even_if_the_pipe_stays_open() {
+            use std::io::{Read, Write};
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            let (mut passed_on, target) = std::io::pipe().unwrap();
+            let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = ended.clone();
+            let relay = std::thread::spawn(move || {
+                let target = std::fs::File::from(std::os::fd::OwnedFd::from(target));
+                Output::copy(reader, target, &flag);
+            });
+            writer.write_all(b"last words").unwrap();
+            ended.store(true, std::sync::atomic::Ordering::Release);
+            relay.join().unwrap();
+            let mut text = String::new();
+            passed_on.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "last words");
+            // Still open, as in a process that outlived the command
+            drop(writer);
         }
 
         #[test]

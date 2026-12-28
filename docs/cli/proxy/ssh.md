@@ -31,7 +31,9 @@ Root on HOST, or anyone there who learns the session's password, can make the re
 
   Your `~/.ssh/config` applies too.
 
-- **`--dir <PATH>`** — Directory on HOST to run the command in, which it may write
+- **`--dir <PATH>`** — Directory on HOST to run the command in
+
+  The command may write to it, except with the landlock sandbox.
 
   A relative path, or one that starts with `~/`, is in your home directory on HOST. Quote `~`, or your shell expands it on this machine.
 

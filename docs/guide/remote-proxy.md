@@ -48,7 +48,7 @@ fnox proxy ssh buildbox --dir src/app -- cargo build
 ```
 
 - **`buildbox`** is anything `ssh` accepts, such as a `Host` from `~/.ssh/config` or `me@buildbox`. Pass more options with `-o`, as in `-o Port=2222`.
-- **`--dir`** is the directory on the other machine to run in. A relative path starts at your home directory there. The command can write to it, so choose the project and not your home directory.
+- **`--dir`** is the directory on the other machine to run in. A relative path starts at your home directory there. The command can write to it, so choose the project and not your home directory. With `--sandbox-backend landlock` it is read-only, so a build can't create `target` there: create the output directory first and list it in `sandbox_allow_write`, as described [for that backend](/guide/proxy#without-user-namespaces).
 - **The command** runs as given, without a shell. To use shell syntax, write `-- sh -c 'cargo build && cargo test'`.
 
 Standard input, output, and error work as with `ssh`, and fnox exits with the command's exit status. The command gets no terminal, so full-screen programs don't work.
@@ -66,6 +66,8 @@ The `sandbox_*` settings of your config apply on the other machine. `~` and rela
 sandbox_allow_write = ["~/.cargo/registry"]
 ```
 
+If the other machine has a fnox config of its own, the sandbox also hides the files that config names, such as a provider's `key_file`. A config there that can't be read is an error, because fnox can't tell what to hide.
+
 `--no-sandbox` runs the command without it. The command still gets only placeholders, but it can use the other machine's network directly and read your files there.
 
 ## When something stops
@@ -77,7 +79,7 @@ sandbox_allow_write = ["~/.cargo/registry"]
 | The network drops, or this machine sleeps    | The other machine stops the command after 5 seconds without an answer. fnox here gives up after about 6 seconds and exits with an error.                                                               |
 | fnox on the other machine is killed outright | With `bwrap`, the command ends with it. With other sandboxes it can keep running, but without the proxy. The session's directory in `/tmp`, which holds the CA certificate and a socket, stays behind. |
 
-On macOS, and with `--no-sandbox` there, a process that has moved to its own session and whose parent has exited isn't found and keeps running, without the proxy.
+On macOS, and with `--no-sandbox` there, a process that has moved to its own session and whose parent has exited isn't found and keeps running, without the proxy. fnox doesn't wait for it.
 
 If fnox here is killed outright, it can't revoke its leases. Use `fnox lease revoke` for those; see [leases](/guide/proxy#short-lived-credentials-from-a-lease).
 
@@ -103,6 +105,8 @@ Not sent: real values, your rules, your provider settings, and the names of othe
 - anyone who gets the session's password, including programs running there as your user, which can read it from the command's environment.
 
 They also see the responses to those requests. So write rules for only the domains, methods, and paths the command needs, and prefer a [short-lived lease](/guide/proxy#short-lived-credentials-from-a-lease) or a narrow token. The sandbox limits the command. It doesn't protect against root there, or against other programs.
+
+Except with `bwrap`, the command reaches the proxy through a local port on the other machine, which its other users can connect to as well. Without the password they get nothing from it, but they can keep it busy and so stall the command's requests.
 
 The proxy connects from your machine. A host in `allow_domains` or [`allow_private`](/guide/proxy#private-networks) is reached from your network, not from the other machine's.
 

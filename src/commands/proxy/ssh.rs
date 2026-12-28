@@ -42,7 +42,9 @@ pub(super) struct ProxySshCommand {
     #[usage(short = 'o', long, value_name = "OPTION")]
     ssh_option: Vec<String>,
 
-    /// Directory on HOST to run the command in, which it may write
+    /// Directory on HOST to run the command in
+    ///
+    /// The command may write to it, except with the landlock sandbox.
     ///
     /// A relative path, or one that starts with `~/`, is in your home
     /// directory on HOST. Quote `~`, or your shell expands it on this machine.
@@ -143,7 +145,7 @@ impl ProxySshCommand {
         // Unguessable, so no other user of HOST can take the name first
         let remote_socket = format!("/tmp/fnox-{}.sock", hex::encode(rand::random::<[u8; 16]>()));
         let mut ssh = tokio::process::Command::new("ssh");
-        ssh.args(self.ssh_args(&socket, &remote_socket))
+        ssh.args(self.ssh_args(&socket, &remote_socket, has_session_options().await))
             .stdin(Stdio::from(input))
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -196,7 +198,12 @@ impl ProxySshCommand {
     /// `ssh`'s arguments. Other users can read these with `ps`, so nothing
     /// secret goes here.
     #[cfg(unix)]
-    fn ssh_args(&self, socket: &std::path::Path, remote_socket: &str) -> Vec<std::ffi::OsString> {
+    fn ssh_args(
+        &self,
+        socket: &std::path::Path,
+        remote_socket: &str,
+        session_options: bool,
+    ) -> Vec<std::ffi::OsString> {
         let mut args: Vec<std::ffi::OsString> = Vec::new();
         // ssh uses the first value it gets for an option, so these win over
         // `--ssh-option` and the user's ssh config, and the last ones only
@@ -211,6 +218,11 @@ impl ProxySshCommand {
             "RemoteCommand=none",
         ] {
             args.extend(["-o".into(), option.into()]);
+        }
+        if session_options {
+            for option in SESSION_OPTIONS {
+                args.extend(["-o".into(), option.into()]);
+            }
         }
         for option in &self.ssh_option {
             args.extend(["-o".into(), option.into()]);
@@ -237,6 +249,34 @@ impl ProxySshCommand {
             quote(&self.remote_fnox)
         )
     }
+}
+
+/// Undo settings in the user's ssh config that drop the start message, run no
+/// command, or let `ssh` exit before the command does.
+#[cfg(unix)]
+const SESSION_OPTIONS: [&str; 3] = [
+    "StdinNull=no",
+    "SessionType=default",
+    "ForkAfterAuthentication=no",
+];
+
+/// Whether `ssh` knows [`SESSION_OPTIONS`]. OpenSSH before 8.7 doesn't, so its
+/// config can't set them either, and it refuses to start if it is given them.
+#[cfg(unix)]
+async fn has_session_options() -> bool {
+    let mut ssh = tokio::process::Command::new("ssh");
+    // Prints the settings for a host without connecting to it
+    ssh.args(["-G", "-F", "/dev/null"]);
+    for option in SESSION_OPTIONS {
+        ssh.args(["-o", option]);
+    }
+    ssh.arg("localhost")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
 }
 
 /// Quotes `text` as one word for the login shell on the other machine, which
@@ -299,7 +339,11 @@ mod tests {
     #[test]
     fn ssh_args_end_options_before_the_host() {
         let args: Vec<String> = command("fnox")
-            .ssh_args(std::path::Path::new("/run/p.sock"), "/tmp/fnox-1.sock")
+            .ssh_args(
+                std::path::Path::new("/run/p.sock"),
+                "/tmp/fnox-1.sock",
+                true,
+            )
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -307,7 +351,9 @@ mod tests {
         assert_eq!(args[separator + 1], "-oProxyCommand=evil");
         assert_eq!(args.len(), separator + 3);
         assert!(args.iter().any(|arg| arg == "/tmp/fnox-1.sock:/run/p.sock"));
-        assert!(args.iter().any(|arg| arg == "Port=2222"));
+        let place = |option: &str| args.iter().position(|arg| arg == option).unwrap();
+        // ssh uses the first value it gets
+        assert!(place("SessionType=default") < place("Port=2222"));
         assert!(!args.iter().any(|arg| arg.contains("SECRET-ARG")));
     }
 

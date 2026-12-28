@@ -145,10 +145,10 @@ _require_sandbox() {
 }
 
 # Starts a session in the background whose command starts a child, and sets
-# SESSION_PID, COMMAND_PIDS and SESSION_DIR.
+# SESSION_PID, COMMAND_PIDS and SESSION_DIR. The command runs $1 first.
 start_session() {
 	# Not through `remote`, so that SESSION_PID is fnox and not a subshell
-	"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- sh -c '
+	"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- sh -c "${1:-}"'
 		sleep 300 &
 		echo "$! $$" >pids.tmp
 		dirname "$SSL_CERT_FILE" >session_dir
@@ -168,8 +168,13 @@ wait_for() {
 		sleep 0.1
 	done
 	echo "timed out waiting for: $*"
-	cat "$TEST_TEMP_DIR/session.log" 2>/dev/null
+	tail -n 20 "$TEST_TEMP_DIR/session.log" 2>/dev/null
 	return 1
+}
+
+parent_of() {
+	# Some versions of ps don't take the padding that ps itself prints
+	ps -o ppid= -p "$1" | tr -d ' '
 }
 
 session_status() {
@@ -323,6 +328,23 @@ sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
 	assert_failure
 }
 
+@test "proxy ssh does not wait for a process that detached itself" {
+	command -v perl >/dev/null 2>&1 || skip "perl is needed to detach a process"
+	run perl -e 'alarm 30; exec @ARGV' "$FNOX_BIN" proxy ssh buildbox --dir app \
+		--remote-fnox "$FNOX_BIN" --no-sandbox -- perl -MPOSIX -e '
+			$| = 1;
+			print "before\n";
+			if (!fork) { setsid; exit if fork; open F, ">pid"; print F $$; close F; sleep 60; exit }
+			wait;
+			sleep 1;
+			print "after\n";'
+	# macOS can lose track of it
+	kill -9 "$(cat "$REMOTE/app/pid")" 2>/dev/null || true
+	assert_success
+	assert_line "before"
+	assert_line "after"
+}
+
 @test "proxy ssh stops the remote command when the proxy is killed" {
 	start_session
 	kill -9 "$SESSION_PID"
@@ -333,6 +355,23 @@ sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
 	start_session
 	kill -STOP "$SESSION_PID"
 	wait_for command_stopped
+}
+
+@test "proxy ssh stops the remote command when the connection is stuck and full" {
+	start_session 'yes >&2 &'
+	kill -STOP "$SESSION_PID" "$(pgrep -P "$SESSION_PID")"
+	wait_for command_stopped
+	kill -CONT "$(pgrep -P "$SESSION_PID")"
+}
+
+@test "proxy ssh overrides ssh settings that would break the session" {
+	ssh -G -o SessionType=default localhost >/dev/null 2>&1 || skip "ssh is older than 8.7"
+	printf '  %s\n' "StdinNull yes" "SessionType none" "ForkAfterAuthentication yes" \
+		>>"$TEST_TEMP_DIR/ssh_config"
+	run perl -e 'alarm 30; exec @ARGV' "$FNOX_BIN" proxy ssh buildbox --dir app \
+		--remote-fnox "$FNOX_BIN" --no-sandbox -- sh -c 'echo ran; exit 23'
+	assert_equal "$status" 23
+	assert_line "ran"
 }
 
 @test "proxy ssh stops the remote command when it is terminated" {
@@ -356,9 +395,8 @@ sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
 
 @test "proxy ssh fails when the remote half is killed" {
 	start_session
-	pkill -9 -f "proxy-remote --socket" -P "$(ps -o ppid= -p "$(ps -o ppid= -p "${COMMAND_PIDS[1]}")")"
-	# Without a sandbox nothing on the remote is left to stop the command,
-	# which holds the connection open
+	kill -9 "$(parent_of "${COMMAND_PIDS[1]}")"
+	# Without a sandbox nothing on the remote is left to stop the command
 	kill -9 "${COMMAND_PIDS[@]}"
 	session_status
 	assert_not_equal "$STATUS" 0
@@ -422,6 +460,30 @@ sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
 	assert_line "decoy-hidden"
 	assert_line "proxied 502"
 	assert_output --partial 'injected=["API_TOKEN"]'
+}
+
+@test "proxy ssh hides the key files of the remote machine's own config" {
+	_require_sandbox
+	mkdir -p "$REMOTE/.config/fnox" "$REMOTE/keys"
+	echo "remote-key-contents" >"$REMOTE/keys/age.txt"
+	cat >"$REMOTE/.config/fnox/config.toml" <<CONFIG
+[providers.remote-age]
+type = "age"
+recipients = ["age1example"]
+key_file = "$REMOTE/keys/age.txt"
+CONFIG
+	run remote -- cat ../keys/age.txt
+	refute_output --partial "remote-key-contents"
+	# A profile that only the trusted machine defines
+	printf '[profiles.trusted-only]\n' >>"$TRUSTED/fnox.toml"
+	FNOX_PROFILE=trusted-only run remote -- sh -c 'echo ran; cat ../keys/age.txt'
+	assert_line "ran"
+	refute_output --partial "remote-key-contents"
+	echo "not toml [" >"$REMOTE/.config/fnox/config.toml"
+	run remote -- touch ran
+	assert_failure
+	assert_output --partial "which key files to hide"
+	assert_not_exist "$REMOTE/app/ran"
 }
 
 @test "proxy ssh gives a sandboxed command no direct network" {

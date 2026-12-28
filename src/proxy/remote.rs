@@ -218,6 +218,8 @@ impl RemoteSession {
 #[cfg(unix)]
 pub struct RemoteLink {
     stream: tokio::net::UnixStream,
+    /// Set by `lost`, so nothing waits for the proxy again
+    gone: bool,
 }
 
 #[cfg(unix)]
@@ -249,7 +251,10 @@ impl RemoteLink {
             Ok(stream)
         };
         match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
-            Ok(Ok(stream)) => Ok(Self { stream }),
+            Ok(Ok(stream)) => Ok(Self {
+                stream,
+                gone: false,
+            }),
             Ok(Err(error)) => Err(proxy_error(format!(
                 "could not reach the proxy through the SSH connection: {error}"
             ))),
@@ -262,13 +267,19 @@ impl RemoteLink {
     /// Returns when the proxy is gone: it hung up, or its beats stopped.
     pub async fn lost(&mut self) {
         let mut beats = [0; 64];
-        while let Ok(Ok(1..)) =
-            tokio::time::timeout(BEAT_TIMEOUT, self.stream.read(&mut beats)).await
-        {}
+        while !self.gone {
+            self.gone = !matches!(
+                tokio::time::timeout(BEAT_TIMEOUT, self.stream.read(&mut beats)).await,
+                Ok(Ok(1..))
+            );
+        }
     }
 
     /// Reports the command's exit status, and waits until the proxy has it.
     pub async fn finish(mut self, status: i32) {
+        if self.gone {
+            return;
+        }
         let _ = tokio::time::timeout(FINISH_TIMEOUT, async {
             self.stream
                 .write_all(format!("exit {status}\n").as_bytes())

@@ -1205,9 +1205,11 @@ Your `~/.ssh/config` applies too.
 """#
             arg <OPTION>
         }
-        flag --dir help="Directory on HOST to run the command in, which it may write" required=#true {
+        flag --dir help="Directory on HOST to run the command in" required=#true {
             long_help #"""
-Directory on HOST to run the command in, which it may write
+Directory on HOST to run the command in
+
+The command may write to it, except with the landlock sandbox.
 
 A relative path, or one that starts with `~/`, is in your home directory on HOST. Quote `~`, or your shell expands it on this machine.
 """#
@@ -1255,7 +1257,7 @@ cmd proxy-remote help="Internal command that `fnox proxy ssh` starts on the othe
     long_help #"""
 Run a command here for `fnox proxy ssh` on another machine (internal)
 
-`fnox proxy ssh` starts this over SSH. It reads the command, placeholders and proxy password from standard input, runs the command in the sandbox with SOCKET as its only way out, and stops it when the proxy goes away. It reads no fnox config.
+`fnox proxy ssh` starts this over SSH. It reads the command, placeholders and proxy password from standard input, runs the command in the sandbox with SOCKET as its only way out, and stops it when the proxy goes away. It needs no fnox config; if this machine has one, the sandbox hides its key files.
 """#
     flag --socket help="Unix socket that `ssh` forwards to the proxy" required=#true {
         arg <PATH>
