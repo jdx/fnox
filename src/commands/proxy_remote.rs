@@ -37,7 +37,6 @@ mod remote {
     use super::*;
     use crate::commands::proxy::{AMBIENT_CREDENTIAL_ENV_VARS, set_proxy_env};
     use crate::commands::sandbox_bridge::{listen, offer_at_most};
-    use crate::config::Config;
     use crate::proxy::{ProxyEndpoint, ProxyListener, RemoteLink, RemoteStart};
     use crate::sandbox::{Sandbox, SandboxPolicy};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -114,12 +113,11 @@ mod remote {
         let cwd = enter(&start.dir)?;
         let sandbox = match &start.sandbox {
             Some(sandbox) => {
-                let policy = SandboxPolicy::for_profiles(
+                let policy = SandboxPolicy::for_every_profile(
                     cli,
-                    &config_to_hide(cli, &start.profiles)?,
                     &sandbox.settings,
                     sandbox.backend,
-                    start.profiles.clone(),
+                    &start.profiles,
                 )?;
                 Some(Sandbox::prepare(policy, sandbox.backend)?)
             }
@@ -237,19 +235,6 @@ mod remote {
         Ok(status)
     }
 
-    /// This machine's own fnox config, for the key files it names, or an empty
-    /// one if there is none. One that can't be read is an error, because the
-    /// command could then read a key file that nothing hides.
-    fn config_to_hide(cli: &Cli, profiles: &[String]) -> Result<Config> {
-        match Config::load_smart_for_profiles(&cli.config, profiles) {
-            Ok(config) => Ok(config),
-            Err(FnoxError::ConfigNotFound { .. }) => Ok(Config::new()),
-            Err(error) => Err(FnoxError::Config(format!(
-                "the sandbox cannot tell which key files to hide, because this machine's own fnox config can't be read: {error}"
-            ))),
-        }
-    }
-
     /// Passes the command's output on. A process that outlives the command,
     /// where the sandbox can't rule that out, then holds a pipe to fnox and
     /// not sshd's, which would keep the SSH connection open.
@@ -298,6 +283,8 @@ mod remote {
             use std::os::fd::AsRawFd;
             use std::sync::atomic::Ordering;
 
+            let interrupted =
+                |error: &std::io::Error| error.kind() == std::io::ErrorKind::Interrupted;
             let mut buffer = [0; 16 * 1024];
             let mut left = Self::MAX_LEFT;
             loop {
@@ -311,6 +298,9 @@ mod remote {
                 };
                 // SAFETY: `poll` is one valid entry.
                 let ready = unsafe { libc::poll(&mut poll, 1, Self::POLL_MS) };
+                if ready < 0 && interrupted(&std::io::Error::last_os_error()) {
+                    continue;
+                }
                 if ready <= 0 {
                     if was_ended {
                         return;
@@ -318,6 +308,7 @@ mod remote {
                     continue;
                 }
                 let read = match from.read(&mut buffer) {
+                    Err(error) if interrupted(&error) => continue,
                     Ok(0) | Err(_) => return,
                     Ok(read) => read,
                 };

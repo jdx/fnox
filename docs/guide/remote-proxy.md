@@ -66,7 +66,7 @@ The `sandbox_*` settings of your config apply on the other machine. `~` and rela
 sandbox_allow_write = ["~/.cargo/registry"]
 ```
 
-If the other machine has a fnox config of its own, the sandbox also hides the files that config names, such as a provider's `key_file`. A config there that can't be read is an error, because fnox can't tell what to hide.
+If the other machine has a fnox config of its own, the sandbox also hides the files that config names, such as a provider's `key_file`. This covers every profile there, whichever one you use here. A config there that can't be read is an error, because fnox can't tell what to hide.
 
 `--no-sandbox` runs the command without it. The command still gets only placeholders, but it can use the other machine's network directly and read your files there.
 

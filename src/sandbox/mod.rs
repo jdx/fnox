@@ -408,27 +408,68 @@ impl SandboxPolicy {
         let profile = config
             .resolve_profiles(&requested)
             .unwrap_or_else(|_| requested.clone());
-        Self::for_profiles(cli, config, proxy, backend, profile)
+        let cwd = working_dir()?;
+        let files = Self::fnox_files(cli, config, &profile, &cwd)?;
+        Self::hiding(files, proxy, backend, cwd)
     }
 
-    /// As [`SandboxPolicy::from_environment`], hiding the config files of
-    /// `profile`, which includes the inherited ones.
-    pub fn for_profiles(
+    /// For a command whose rules and profiles come from another machine: hides
+    /// the config and key files of every profile this machine has a config
+    /// for, as nothing says which of them matter, and those `profiles` would
+    /// have. An error if any config can't be read, since a file it names could
+    /// then stay readable.
+    #[cfg(unix)]
+    pub fn for_every_profile(
         cli: &Cli,
-        config: &Config,
         proxy: &ProxyConfig,
         backend: SandboxBackend,
-        profile: Vec<String>,
+        profiles: &[String],
     ) -> Result<Self> {
-        let cwd = env::current_dir()
-            .and_then(std::fs::canonicalize)
-            .map_err(|error| {
-                FnoxError::Config(format!("failed to read the working directory: {error}"))
-            })?;
+        let cwd = working_dir()?;
+        let mut files = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut names = vec!["default".to_string()];
+        names.extend(profiles.iter().cloned());
+        names.extend(profiles_with_files(&cwd));
+        while let Some(name) = names.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let given = name == "default" || profiles.contains(&name);
+            let profile = [name];
+            let unreadable = |error: FnoxError| {
+                FnoxError::Config(format!(
+                    "the sandbox cannot tell which key files to hide, because profile '{}' of this machine's own fnox config can't be read: {error}",
+                    profile[0]
+                ))
+            };
+            let config = match Config::load_smart_for_profiles(&cli.config, &profile) {
+                Ok(config) => config,
+                Err(FnoxError::ConfigNotFound { .. }) => Config::new(),
+                Err(error) => return Err(unreadable(error)),
+            };
+            let found = Self::fnox_files(cli, &config, &profile, &cwd).map_err(unreadable)?;
+            // A missing file is hidden by making an empty one for the session,
+            // which is not worth it for every profile there is.
+            files.extend(found.into_iter().filter(|file| given || file.exists()));
+            names.extend(config.profiles.keys().cloned());
+        }
+        let mut unique = std::collections::HashSet::new();
+        files.retain(|file| unique.insert(file.clone()));
+        Self::hiding(files, proxy, backend, cwd)
+    }
 
+    /// The config files of `profile`, which includes the inherited ones, and
+    /// the key files they name.
+    fn fnox_files(
+        cli: &Cli,
+        config: &Config,
+        profile: &[String],
+        cwd: &Path,
+    ) -> Result<Vec<PathBuf>> {
         let mut fnox_files = Vec::new();
         if uses_config_discovery(&cli.config) {
-            let names = all_config_filenames(&profile);
+            let names = all_config_filenames(profile);
             for dir in cwd.ancestors() {
                 fnox_files.extend(names.iter().map(|name| dir.join(name)));
             }
@@ -447,9 +488,17 @@ impl SandboxPolicy {
         fnox_files.extend(imports);
         fnox_files.extend(config.age_key_file.clone());
         fnox_files.extend(cli.age_key_file.clone());
-        fnox_files.extend(provider_key_files(config, &profile, &cwd)?);
+        fnox_files.extend(provider_key_files(config, profile, cwd)?);
         fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
+        Ok(fnox_files)
+    }
 
+    fn hiding(
+        fnox_files: Vec<PathBuf>,
+        proxy: &ProxyConfig,
+        backend: SandboxBackend,
+        cwd: PathBuf,
+    ) -> Result<Self> {
         let environment = ["XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"]
             .iter()
             .filter_map(env::var_os)
@@ -488,6 +537,34 @@ impl SandboxPolicy {
         check_devices(proxy, &policy.devices, &env::HOME_DIR, &cwd)?;
         Ok(policy)
     }
+}
+
+fn working_dir() -> Result<PathBuf> {
+    env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| {
+            FnoxError::Config(format!("failed to read the working directory: {error}"))
+        })
+}
+
+/// The profiles that have a config file of their own, such as
+/// `fnox.staging.toml`, in `cwd` or above it.
+#[cfg(unix)]
+fn profiles_with_files(cwd: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for dir in cwd
+        .ancestors()
+        .flat_map(|dir| [dir.to_path_buf(), dir.join(".config")])
+    {
+        // One this user can't list can't be searched for config files either
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        names.extend(
+            entries.filter_map(|entry| crate::config::profile_name_from_file(&entry.ok()?.path())),
+        );
+    }
+    names
 }
 
 /// On Linux the sandbox hides `/tmp` and `/run`, apart from the working

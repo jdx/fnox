@@ -473,7 +473,26 @@ sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
 type = "age"
 recipients = ["age1example"]
 key_file = "$REMOTE/keys/age.txt"
+
+[profiles.remote-only.providers.remote-age]
+type = "age"
+recipients = ["age1example"]
+key_file = "$REMOTE/keys/profile.txt"
 CONFIG
+	echo "remote-key-contents" >"$REMOTE/keys/profile.txt"
+	# A profile with a file of its own, which nothing else mentions
+	cat >"$REMOTE/app/fnox.other.toml" <<CONFIG
+[providers.remote-age]
+type = "age"
+recipients = ["age1example"]
+key_file = "$REMOTE/keys/other.txt"
+CONFIG
+	echo "remote-key-contents" >"$REMOTE/keys/other.txt"
+	echo "visible" >"$REMOTE/keys/unrelated.txt"
+	run remote -- sh -c 'cat ../keys/unrelated.txt ../keys/profile.txt ../keys/other.txt fnox.other.toml'
+	assert_line "visible"
+	refute_output --partial "remote-key-contents"
+	refute_output --partial "age1example"
 	run remote -- cat ../keys/age.txt
 	refute_output --partial "remote-key-contents"
 	# A profile that only the trusted machine defines
