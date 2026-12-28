@@ -70,6 +70,60 @@ A request to `https://maps.example.com/geocode?q=Paris&key=<placeholder>` is sen
 
 Query strings often end up in server logs and in `Location` headers, so prefer a header when the API accepts one. fnox redacts both the raw and the percent-encoded form of a query secret if a response echoes it.
 
+### Basic logins
+
+Some clients send the token as a password: `git`, `curl -u`, and any URL with a login in it. HTTP Basic encodes the username and password together, so the placeholder isn't visible in the header. A `header` rule covers this too. fnox decodes the login, replaces the placeholder, and encodes it again:
+
+```sh
+fnox proxy run -- sh -c 'curl -u "me:$JENKINS_TOKEN" https://jenkins.example.com/job/app/build -X POST'
+```
+
+The placeholder can be the password or the username, because some services take an API key as the username with an empty password. All the other checks are the same: it must be in the rule's header, on an allowed method and path, and appear only once. A Basic login without a placeholder is sent unchanged. If one with a placeholder has no `:`, or the value used as the username contains one, fnox refuses the request.
+
+If a response echoes the encoded login, fnox replaces the part that encodes the real value, with two limits. Up to 4 bits of the value can remain visible at each end, because Base64 mixes neighboring bytes. A value shorter than 4 bytes is redacted only when it isn't encoded.
+
+### Git over HTTPS
+
+This lets `git` clone, fetch, and push one GitHub repository:
+
+```toml
+[[proxy.rules]]
+secret = "GITHUB_TOKEN"
+env = "GH_TOKEN"
+domain = "github.com"
+header = "authorization"
+methods = ["GET", "POST"]
+paths = [
+  "/example/app.git/info/refs",
+  "/example/app.git/git-upload-pack",
+  "/example/app.git/git-receive-pack",
+]
+```
+
+`git` then needs a credential helper that returns the placeholder. The GitHub CLI has one, which reads `GH_TOKEN`. Set it for this command only. The empty helper comes first to drop any others, which could return a real login or save the placeholder over it:
+
+```sh
+fnox proxy run -- git \
+  -c credential.https://github.com.helper= \
+  -c credential.https://github.com.helper='!gh auth git-credential' \
+  push https://github.com/example/app.git HEAD:my-branch
+```
+
+For a command that runs `git` itself, such as an agent, use Git's variables for the same two settings:
+
+```sh
+env GIT_CONFIG_COUNT=2 \
+  GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0= \
+  GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential' \
+  fnox proxy run -- your-agent
+```
+
+- **The paths must match the remote's URL.** If your remote has no `.git` at the end, leave it out of the rule too.
+- **For read-only access, leave out `git-receive-pack`.** Pushes are then refused.
+- **The proxy can't tell branches apart.** A rule that allows a push allows a push to any branch the token can write, including a force-push or a deletion. Protect branches on the server, and use a token limited to the repository.
+- **Large pushes need a larger buffer.** Git sends a push over 1 MiB in chunks, which the proxy refuses. Git then reports `HTTP 400` or `Broken pipe`. Raise the limit in the repository with `git config http.postBuffer 10485760`. That matches the proxy's own cap of 10 MiB. For larger pushes, raise both `http.postBuffer` and [`max_body_bytes`](#limits), or push fewer commits at a time.
+- **Git LFS isn't covered** by these paths.
+
 ### Subdomains
 
 A leading `*.` matches exactly one subdomain label:
@@ -180,7 +234,7 @@ With strict egress, the destination host must also be in `allow_domains`, so lis
 
 ## Limits
 
-- Substitution happens in one HTTP header or one query parameter per rule. Request bodies and the URL path are never rewritten.
+- Substitution happens in one HTTP header or one query parameter per rule. A header can hold a [Basic login](#basic-logins), but fnox looks inside no other encoding. Request bodies and the URL path are never rewritten.
 - Matched hosts must use HTTPS on port 443. Plain `http://` requests are refused.
 - Intercepted traffic uses HTTP/1.1. Request bodies need a `Content-Length` (no chunked uploads). Request bodies are capped at 10 MiB by default; raise or lower the cap with `max_body_bytes` under `[proxy]`. Bodies are held in memory, so each concurrent request can use up to that much. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
 - Domains are exact, except for a leading `*.` that matches one subdomain label.
@@ -192,15 +246,15 @@ The proxy only sees traffic from clients that honor the standard proxy and CA en
 
 Tested on Linux (x86-64) against a real HTTPS API, with a placeholder in a header. In each case the audit log showed the secret injected:
 
-| Client                          | Result                                      |
-| ------------------------------- | ------------------------------------------- |
-| curl 8.5.0                      | Works                                       |
-| wget 1.21.4                     | Works                                       |
-| wget 1.25.0, built with GnuTLS  | Works with `--ca-certificate`, see below    |
-| Python 3.12.3 (`urllib`)        | Works                                       |
-| Node 24.22.1 (`fetch`, `https`) | Works                                       |
-| Go 1.27.2 (`net/http`)          | Works                                       |
-| git 2.53.0                      | Routed through the proxy and trusted its CA |
+| Client                          | Result                                       |
+| ------------------------------- | -------------------------------------------- |
+| curl 8.5.0                      | Works                                        |
+| wget 1.21.4                     | Works                                        |
+| wget 1.25.0, built with GnuTLS  | Works with `--ca-certificate`, see below     |
+| Python 3.12.3 (`urllib`)        | Works                                        |
+| Node 24.22.1 (`fetch`, `https`) | Works                                        |
+| Go 1.27.2 (`net/http`)          | Works                                        |
+| git 2.53.0                      | Works, see [Git over HTTPS](#git-over-https) |
 
 All of these send the proxy password from `HTTPS_PROXY`. curl, wget, Python, Node, and Go send it with the first request. git waits for the proxy to ask, and fnox asks on the same connection.
 

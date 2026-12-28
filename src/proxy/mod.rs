@@ -34,8 +34,11 @@ const DEFAULT_HEADER: &str = "authorization";
 /// 407 on the same connection; give up after this many unauthenticated tries.
 const MAX_AUTH_ATTEMPTS: usize = 3;
 
+mod basic;
 mod ca;
 mod destination;
+#[cfg(all(test, unix))]
+mod git_tests;
 mod handle;
 mod leases;
 mod plan;

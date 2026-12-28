@@ -1,6 +1,7 @@
 //! Request policy: which secret may be injected where, and redaction of
 //! echoed values in responses.
 
+use super::basic::{BasicLogin, Edit, Position, splice};
 use super::*;
 
 /// What a rule injects: a secret, or one credential of a lease the proxy
@@ -200,8 +201,11 @@ pub(super) struct Redaction {
 impl Redaction {
     /// Length of the input prefix that spells this redaction's value, if any.
     pub(super) fn match_len(&self, input: &[u8]) -> Option<usize> {
-        if !self.lenient {
-            return input.starts_with(&self.value).then_some(self.value.len());
+        let as_is = input.starts_with(&self.value).then_some(self.value.len());
+        // Without a `%`, text that spells the value as it is has no other
+        // reading, so the slower search is not needed.
+        if !self.lenient || (as_is.is_some() && !self.value.contains(&b'%')) {
+            return as_is;
         }
         Self::match_lenient(&self.value, input)
     }
@@ -356,7 +360,8 @@ impl ProxyPolicy {
                     && Occurrences::count(&rule.placeholder, headers, path, &query).total == 1
                     && match &rule.target {
                         Target::Header(name) => headers.iter().any(|(header, value)| {
-                            header.eq_ignore_ascii_case(name) && value.contains(&rule.placeholder)
+                            header.eq_ignore_ascii_case(name)
+                                && header_place(value, &rule.placeholder).is_some()
                         }),
                         Target::Query(name) => query
                             .param_containing(&rule.placeholder)
@@ -507,12 +512,17 @@ impl ProxyPolicy {
 
         let mut injected = Vec::new();
         let mut checked = HashSet::new();
+        // Per header, and per segment of the query. Made together at the end,
+        // because a value next to other text, or a login that is encoded
+        // again, can spell another placeholder.
+        let mut edits: Vec<Vec<HeaderEdit>> = headers.iter().map(|_| Vec::new()).collect();
+        let query = QuerySegments::parse(url.query());
+        let mut query_edits: Vec<Vec<Edit>> = query.raw.iter().map(|_| Vec::new()).collect();
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
             }
 
-            let query = QuerySegments::parse(url.query());
             let Occurrences {
                 in_headers,
                 in_path,
@@ -564,30 +574,93 @@ impl ProxyPolicy {
                     })
             };
 
+            let overlap = || {
+                proxy_error(format!(
+                    "placeholder for '{}' overlaps another placeholder",
+                    rule.source.name()
+                ))
+            };
+
             if in_path > 0 {
                 return Err(outside());
             }
             if in_headers > 0 {
-                let (header_name, header_value) = headers
-                    .iter_mut()
-                    .find(|(_, value)| value.contains(&rule.placeholder))
+                let index = headers
+                    .iter()
+                    .position(|(_, value)| header_occurrences(value, &rule.placeholder) > 0)
                     .expect("placeholder occurrence was counted");
+                let (header_name, header_value) = &headers[index];
                 if !allows(
                     &|target| matches!(target, Target::Header(name) if header_name.eq_ignore_ascii_case(name)),
                 ) {
                     return Err(outside());
                 }
-                *header_value = header_value.replacen(&rule.placeholder, &value()?, 1);
+                let place = header_place(header_value, &rule.placeholder).ok_or_else(|| {
+                    proxy_error(format!(
+                        "placeholder for '{}' is in a malformed Basic login",
+                        rule.source.name()
+                    ))
+                })?;
+                let value = value()?;
+                if matches!(place, Place::Login(Position::Username(_))) && value.contains(':') {
+                    return Err(proxy_error(format!(
+                        "the value of '{}' has a colon, so it can't be the username of a Basic login",
+                        rule.source.name()
+                    )));
+                }
+                let (in_login, at) = match place {
+                    Place::AsWritten(at) => (false, at),
+                    Place::Login(Position::Username(at) | Position::Password(at)) => (true, at),
+                };
+                let new = HeaderEdit {
+                    in_login,
+                    edit: Edit {
+                        at,
+                        len: rule.placeholder.len(),
+                        value,
+                    },
+                };
+                if edits[index]
+                    .iter()
+                    .any(|other| other.in_login != in_login || other.edit.overlaps(&new.edit))
+                {
+                    return Err(overlap());
+                }
+                edits[index].push(new);
             } else {
-                let name = query
-                    .param_containing(&rule.placeholder)
-                    .ok_or_else(outside)?;
+                let (index, name, at) = query.place(&rule.placeholder).ok_or_else(outside)?;
                 if !allows(&|target| matches!(target, Target::Query(allowed) if *allowed == name)) {
                     return Err(outside());
                 }
-                url.set_query(Some(&query.replaced(&rule.placeholder, &value()?)));
+                let new = Edit {
+                    at,
+                    len: rule.placeholder.len(),
+                    value: value()?,
+                };
+                if query_edits[index].iter().any(|other| other.overlaps(&new)) {
+                    return Err(overlap());
+                }
+                query_edits[index].push(new);
             }
             injected.push(rule.source.label());
+        }
+        for ((_, value), edits) in headers.iter_mut().zip(edits) {
+            let Some(first) = edits.first() else {
+                continue;
+            };
+            let in_login = first.in_login;
+            let edits = edits.into_iter().map(|edit| edit.edit).collect();
+            *value = if in_login {
+                BasicLogin::parse(value)
+                    .expect("a placeholder was found in the login")
+                    .edited(edits)
+            } else {
+                String::from_utf8(splice(value.as_bytes(), edits))
+                    .expect("replacing whole strings preserves UTF-8")
+            };
+        }
+        if query_edits.iter().any(|edits| !edits.is_empty()) {
+            url.set_query(Some(&query.edited(query_edits)));
         }
         Ok(injected)
     }
@@ -612,7 +685,7 @@ impl Occurrences {
     ) -> Self {
         let in_headers: usize = headers
             .iter()
-            .map(|(_, value)| value.matches(placeholder).count())
+            .map(|(_, value)| header_occurrences(value, placeholder))
             .sum();
         let in_path = path
             .matches(placeholder)
@@ -624,6 +697,45 @@ impl Occurrences {
             in_path,
             total: in_headers + in_path + in_query,
         }
+    }
+}
+
+/// The Basic login in a header value, whose decoded text is where to look for
+/// the placeholder: the encoded text can spell a short one by accident. `None`
+/// if the placeholder is the whole encoded login or the whole header value, for a
+/// secret that holds either. Those can be decoded as well, but mean nothing.
+fn login_to_search<'a>(value: &'a str, placeholder: &str) -> Option<BasicLogin<'a>> {
+    BasicLogin::parse(value)
+        .filter(|login| value.trim() != placeholder && !login.is_encoded_as(placeholder))
+}
+
+/// How often a placeholder appears in a header value, inside a Basic login or
+/// as written
+fn header_occurrences(value: &str, placeholder: &str) -> usize {
+    match login_to_search(value, placeholder) {
+        Some(login) => login.occurrences(placeholder),
+        None => value.matches(placeholder).count(),
+    }
+}
+
+/// Where a header value holds a placeholder
+enum Place {
+    AsWritten(usize),
+    Login(Position),
+}
+
+/// A value to put into a header, at a place in its text or in its Basic login
+struct HeaderEdit {
+    in_login: bool,
+    edit: Edit,
+}
+
+/// The place for a real value in a header that holds the placeholder once.
+/// `None` if that is in a login but not within one field of it.
+fn header_place(value: &str, placeholder: &str) -> Option<Place> {
+    match login_to_search(value, placeholder) {
+        Some(login) => login.position(placeholder).map(Place::Login),
+        None => value.find(placeholder).map(Place::AsWritten),
     }
 }
 
@@ -659,22 +771,28 @@ impl QuerySegments {
     /// The decoded name of the parameter whose value holds the placeholder, or
     /// `None` when the placeholder is in a parameter name instead.
     pub(super) fn param_containing(&self, placeholder: &str) -> Option<String> {
-        self.raw
-            .iter()
-            .filter_map(|segment| Self::decoded(segment))
-            .find(|(_, value)| value.contains(placeholder))
-            .map(|(name, _)| name)
+        self.place(placeholder).map(|(_, name, _)| name)
     }
 
-    pub(super) fn replaced(&self, placeholder: &str, value: &str) -> String {
+    /// The segment whose value holds the placeholder, its decoded name, and
+    /// where in the decoded value the placeholder starts
+    fn place(&self, placeholder: &str) -> Option<(usize, String, usize)> {
+        self.raw.iter().enumerate().find_map(|(index, segment)| {
+            let (name, value) = Self::decoded(segment)?;
+            Some((index, name, value.find(placeholder)?))
+        })
+    }
+
+    /// The query with `edits`, one list per segment, made to the decoded values
+    fn edited(&self, edits: Vec<Vec<Edit>>) -> String {
         self.raw
             .iter()
-            .map(|segment| match Self::decoded(segment) {
-                Some((_, decoded)) if decoded.contains(placeholder) => {
+            .zip(edits)
+            .map(|(segment, edits)| match Self::decoded(segment) {
+                Some((_, value)) if !edits.is_empty() => {
                     let name = segment.split_once('=').map_or(segment.as_str(), |(n, _)| n);
-                    let replaced = decoded.replacen(placeholder, value, 1);
-                    let encoded: String =
-                        url::form_urlencoded::byte_serialize(replaced.as_bytes()).collect();
+                    let value = splice(value.as_bytes(), edits);
+                    let encoded: String = url::form_urlencoded::byte_serialize(&value).collect();
                     format!("{name}={encoded}")
                 }
                 _ => segment.clone(),
@@ -727,7 +845,7 @@ pub(super) fn redact_string(value: &str, redactions: &[Redaction]) -> String {
 
 pub(super) fn redact_bytes(input: &[u8], redactions: &[Redaction]) -> Vec<u8> {
     let mut output = Vec::with_capacity(input.len());
-    redact_into(input, redactions, 0, &mut output);
+    redact_into(input, redactions, 0, &mut 0, &mut output);
     output
 }
 
@@ -740,6 +858,9 @@ pub(super) fn redact_bytes(input: &[u8], redactions: &[Redaction]) -> Vec<u8> {
 #[derive(Default)]
 pub(super) struct StreamRedactor {
     pending: Vec<u8>,
+    /// How many bytes at the start of `pending` belong to a match whose
+    /// placeholder has been written
+    covered: usize,
 }
 
 impl StreamRedactor {
@@ -753,14 +874,22 @@ impl StreamRedactor {
             .unwrap_or(0);
         self.pending.extend_from_slice(chunk);
         let mut output = Vec::with_capacity(self.pending.len());
-        let consumed = redact_into(&self.pending, redactions, longest, &mut output);
+        let consumed = redact_into(
+            &self.pending,
+            redactions,
+            longest,
+            &mut self.covered,
+            &mut output,
+        );
         self.pending.drain(..consumed);
         output
     }
 
     /// Redacts the held-back tail at the end of the body.
-    pub(super) fn finish(self, redactions: &[Redaction]) -> Vec<u8> {
-        redact_bytes(&self.pending, redactions)
+    pub(super) fn finish(mut self, redactions: &[Redaction]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(self.pending.len());
+        redact_into(&self.pending, redactions, 0, &mut self.covered, &mut output);
+        output
     }
 }
 
@@ -769,10 +898,14 @@ impl StreamRedactor {
 /// turn into a match; pass 0 for input that is complete. A match never reads
 /// past [`Redaction::max_match_len`] bytes, and no match path runs out of
 /// input before the stop, so each decision is the one the whole body gives.
+///
+/// Matches that overlap are replaced as one, so that none leaves the rest of
+/// another behind. `covered` is how much of `input` the matches so far take up.
 fn redact_into(
     input: &[u8],
     redactions: &[Redaction],
     longest: usize,
+    covered: &mut usize,
     output: &mut Vec<u8>,
 ) -> usize {
     let mut offset = 0;
@@ -785,16 +918,19 @@ fn redact_into(
         {
             break;
         }
-        if let Some((redaction, length)) = redactions
-            .iter()
-            .find_map(|redaction| redaction.match_len(rest).map(|length| (redaction, length)))
-        {
-            output.extend_from_slice(&redaction.placeholder);
-            offset += length;
-        } else {
-            output.push(input[offset]);
-            offset += 1;
+        for redaction in redactions {
+            if let Some(length) = redaction.match_len(rest) {
+                if *covered == 0 {
+                    output.extend_from_slice(&redaction.placeholder);
+                }
+                *covered = length.max(*covered);
+            }
         }
+        if *covered == 0 {
+            output.push(input[offset]);
+        }
+        *covered = covered.saturating_sub(1);
+        offset += 1;
     }
     offset
 }

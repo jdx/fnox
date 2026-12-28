@@ -118,7 +118,7 @@ The proxy connects from your machine. A host in `allow_domains` or [`allow_priva
 
 The [limits](/guide/proxy#limits) of the credential proxy apply. In particular, these need the real credential on the other machine, so they don't work through it:
 
-- **Git with a login.** SSH remotes need your key. Over HTTPS, Git encodes its login, so the proxy doesn't find a placeholder in it. Public repositories work over HTTPS with their host in `allow_domains`.
+- **Git over SSH.** SSH remotes need your key. Use HTTPS instead: a token works with [the rule and credential helper](/guide/proxy#git-over-https) for `fnox proxy run`, set with `git -c` as shown there. The helper runs on the other machine, so it needs `gh`. Your own `GIT_CONFIG_*` variables aren't passed to the other machine. Public repositories need only their host in `allow_domains`.
 - **Commit signing** with GPG or SSH keys.
 - **AWS requests,** which are signed with the secret key instead of carrying it.
 - **Credentials in a request body,** such as an OAuth token request.

@@ -2187,3 +2187,381 @@ async fn requests_after_shutdown_are_not_queued_to_the_closed_audit_log() {
             .is_empty()
     );
 }
+
+/// Headers with a Basic login whose text is `login`
+fn login_headers(login: &str) -> Vec<(String, String)> {
+    vec![("Authorization".to_string(), basic(login))]
+}
+
+#[test]
+fn substitutes_inside_a_basic_login() {
+    for (login, expected) in [
+        ("me:ghp_placeholder", "me:real-token"),
+        ("ghp_placeholder:x-oauth-basic", "real-token:x-oauth-basic"),
+    ] {
+        let mut headers = login_headers(login);
+        let (injected, _) = authorize(
+            &policy(),
+            "api.github.com",
+            "GET",
+            "/repos/example/fnox",
+            &mut headers,
+        )
+        .unwrap();
+        assert_eq!(injected, ["GITHUB_TOKEN"]);
+        assert_eq!(headers, login_headers(expected));
+    }
+}
+
+#[test]
+fn a_placeholder_can_be_a_whole_encoded_login_or_header() {
+    let generated = "fnox_proxy_0123456789abcdef01234567";
+    // It can be decoded too, so that doesn't tell the two forms apart
+    assert!(super::basic::BasicLogin::parse(&format!("Basic {generated}")).is_some());
+    let login = "bWU6cmVhbA==";
+    for (placeholder, value, header, expected) in [
+        (
+            generated,
+            login,
+            format!("Basic {generated}"),
+            format!("Basic {login}"),
+        ),
+        (
+            "Basic YTpi",
+            "Basic bWU6cmVhbA==",
+            "Basic YTpi".to_string(),
+            format!("Basic {login}"),
+        ),
+        // `QUJD` is `ABC` encoded, so this one spells it twice, once by accident
+        (
+            "QUJD",
+            login,
+            basic("ABCQUJD:x"),
+            basic(&format!("ABC{login}:x")),
+        ),
+    ] {
+        let mut config = config();
+        config.rules[0].placeholder = Some(placeholder.to_string());
+        let plan = ProxyPlan::new(
+            &config,
+            &[("GITHUB_TOKEN".to_string(), value.to_string())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+        let mut headers = vec![("Authorization".to_string(), header)];
+        let (injected, _) = authorize(
+            &plan,
+            "api.github.com",
+            "GET",
+            "/repos/example/fnox",
+            &mut headers,
+        )
+        .unwrap();
+        assert_eq!(injected, ["GITHUB_TOKEN"]);
+        assert_eq!(headers[0].1, expected);
+    }
+}
+
+#[test]
+fn an_encoded_login_that_spells_a_placeholder_does_not_hold_it() {
+    // `QUJD` is `ABC` encoded
+    for (login, expected) in [
+        ("ABC:x", "ABC:x"),
+        ("ABC:ghp_placeholder", "ABC:real-token"),
+    ] {
+        let mut config = config();
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            placeholder: Some("QUJD".to_string()),
+            ..config.rules[0].clone()
+        });
+        for _ in 0..2 {
+            config.rules.reverse();
+            let plan = ProxyPlan::new(
+                &config,
+                &[
+                    ("GITHUB_TOKEN".to_string(), "real-token".to_string()),
+                    ("OTHER".to_string(), "other-real".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+            let mut headers = login_headers(login);
+            authorize(
+                &plan,
+                "api.github.com",
+                "GET",
+                "/repos/example/fnox",
+                &mut headers,
+            )
+            .unwrap();
+            assert_eq!(headers, login_headers(expected));
+        }
+    }
+}
+
+#[test]
+fn basic_logins_without_a_placeholder_are_unchanged() {
+    for value in [
+        basic("me:my-own-password")
+            .trim_end_matches('=')
+            .to_string(),
+        "Basic not base64".to_string(),
+        "basic /w==".to_string(),
+        "Basic".to_string(),
+    ] {
+        let mut headers = vec![("authorization".to_string(), value.clone())];
+        let (injected, _) = authorize(
+            &policy(),
+            "api.github.com",
+            "GET",
+            "/repos/example/fnox",
+            &mut headers,
+        )
+        .unwrap();
+        assert!(injected.is_empty());
+        assert_eq!(headers[0].1, value);
+    }
+}
+
+#[test]
+fn a_placeholder_in_a_basic_login_gets_every_check() {
+    let mut config = config();
+    // An allowed route that takes no credential
+    config.rules.push(ProxyRule {
+        secret: Some("OTHER".to_string()),
+        paths: vec!["/open/**".to_string()],
+        placeholder: Some("other-one".to_string()),
+        ..config.rules[0].clone()
+    });
+    let plan = ProxyPlan::new(
+        &config,
+        &[
+            ("GITHUB_TOKEN".to_string(), "real-token".to_string()),
+            ("OTHER".to_string(), "other:real".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let login = login_headers("me:ghp_placeholder");
+    let refusal = |method: &str, target: &str, mut headers: Vec<(String, String)>| {
+        let before = headers.clone();
+        let error = authorize(&plan, "api.github.com", method, target, &mut headers).unwrap_err();
+        assert_eq!(headers, before);
+        error.to_string()
+    };
+    let outside = "outside its allowed route or target";
+    let twice = "appeared more than once";
+    for (method, target, headers, reason) in [
+        ("GET", "/open/x", login.clone(), outside),
+        (
+            "POST",
+            "/repos/example/fnox",
+            login.clone(),
+            "allowed route",
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            vec![("x-login".to_string(), login[0].1.clone())],
+            outside,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            login_headers("ghp_placeholder:ghp_placeholder"),
+            twice,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox?q=ghp_placeholder",
+            login.clone(),
+            twice,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            [login.clone(), github_headers()].concat(),
+            twice,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            login_headers("ghp_placeholder"),
+            "malformed Basic login",
+        ),
+        (
+            "GET",
+            "/open/x",
+            login_headers("other-one:"),
+            "the value of 'OTHER' has a colon",
+        ),
+    ] {
+        let error = refusal(method, target, headers);
+        assert!(error.contains(reason), "{method} {target}: {error}");
+        assert!(!error.contains("other:real"), "{error}");
+    }
+}
+
+#[test]
+fn a_pending_secret_is_found_inside_a_basic_login() {
+    let plan = pending_plan();
+    let url = reqwest::Url::parse("https://api.github.com/repos/example/fnox").unwrap();
+    let mut headers = login_headers("me:ghp_placeholder");
+    let needed = plan
+        .policy
+        .sources_needed("api.github.com", "GET", &url, &headers);
+    assert_eq!(needed, [&Source::secret("GITHUB_TOKEN")]);
+    let error = authorize(
+        &plan,
+        "api.github.com",
+        "GET",
+        "/repos/example/fnox",
+        &mut headers,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("is not set yet"), "{error}");
+}
+
+#[test]
+fn redacts_an_echoed_basic_login() {
+    let plan = policy();
+    for login in ["me:real-token", "x-access-token:real-token", "real-token:"] {
+        let echo = format!("you sent {}", basic(login));
+        let redacted = redact_string(&echo, &plan.policy.redactions());
+        assert!(redacted.contains("ghp_placeholder"), "{redacted}");
+        assert!(!redacted.contains(&basic(login)), "{redacted}");
+        let whole = redact_streamed(
+            echo.as_bytes(),
+            &(1..echo.len()).collect::<Vec<_>>(),
+            &plan.policy.redactions(),
+        );
+        assert_eq!(whole, redacted.as_bytes());
+    }
+}
+
+#[test]
+fn encoding_a_login_again_does_not_spell_another_placeholder() {
+    for basic_first in [true, false] {
+        let mut config = config();
+        config.rules[0].placeholder = Some("first_placeholder".to_string());
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            header: Some("x-key".to_string()),
+            // How `AAA` starts a login
+            placeholder: Some("QUFB".to_string()),
+            ..config.rules[0].clone()
+        });
+        if !basic_first {
+            config.rules.reverse();
+        }
+        let values = [
+            ("GITHUB_TOKEN".to_string(), "AAA".to_string()),
+            ("OTHER".to_string(), "bbb".to_string()),
+        ];
+        let plan = ProxyPlan::new(&config, &values.into_iter().collect()).unwrap();
+        let mut headers = login_headers("first_placeholder:password");
+        headers.push(("x-key".to_string(), "QUFB".to_string()));
+        let target = "/repos/example/fnox";
+        authorize(&plan, "api.github.com", "GET", target, &mut headers).unwrap();
+        assert_eq!(headers[0].1, basic("AAA:password"));
+        assert_eq!(headers[1].1, "bbb");
+    }
+}
+
+#[test]
+fn redacts_overlapping_matches_whole() {
+    let redaction = |value: &str, placeholder: &str| Redaction {
+        value: value.as_bytes().to_vec(),
+        placeholder: placeholder.as_bytes().to_vec(),
+        lenient: false,
+    };
+    let redactions = [
+        redaction("overlapped", "[A]"),
+        redaction("ped-value", "[B]"),
+        redaction("value-tail", "[C]"),
+    ];
+    let body = b"x overlapped-value-tail y ped-value overlappedoverlapped";
+    let whole = redact_bytes(body, &redactions);
+    assert_eq!(whole, b"x [A] y [B] [A][A]");
+    for first in 0..=body.len() {
+        for second in first..=body.len() {
+            assert_eq!(redact_streamed(body, &[first, second], &redactions), whole);
+        }
+    }
+}
+
+#[test]
+fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
+    // With `x-ab` in place of `one`, the text has `ab-cd` twice
+    for one_first in [true, false] {
+        let mut config = config();
+        config.rules[0].placeholder = Some("one".to_string());
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            placeholder: Some("ab-cd".to_string()),
+            ..config.rules[0].clone()
+        });
+        if !one_first {
+            config.rules.reverse();
+        }
+        let values = [
+            ("GITHUB_TOKEN".to_string(), "x-ab".to_string()),
+            ("OTHER".to_string(), "real".to_string()),
+        ];
+        let plan = ProxyPlan::new(&config, &values.into_iter().collect()).unwrap();
+        let target = "/repos/example/fnox";
+        for encode in [|text: &str| text.to_string(), |text: &str| basic(text)] {
+            let mut headers = vec![("authorization".to_string(), encode("me:one-cd ab-cd"))];
+            authorize(&plan, "api.github.com", "GET", target, &mut headers).unwrap();
+            assert_eq!(headers[0].1, encode("me:x-ab-cd real"));
+        }
+    }
+}
+
+#[test]
+fn a_query_value_next_to_other_text_does_not_spell_another_placeholder() {
+    for reversed in [false, true] {
+        let mut config = config();
+        config.rules[0].header = None;
+        config.rules[0].query = Some("q".to_string());
+        config.rules[0].placeholder = Some("P1".to_string());
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            placeholder: Some("abZ".to_string()),
+            ..config.rules[0].clone()
+        });
+        if reversed {
+            config.rules.reverse();
+        }
+        let values = [
+            ("GITHUB_TOKEN".to_string(), "ab".to_string()),
+            ("OTHER".to_string(), "secret b".to_string()),
+        ];
+        let plan = ProxyPlan::new(&config, &values.into_iter().collect()).unwrap();
+        for (query, expected, count) in [("P1Z", "abZ", 1), ("P1Z-abZ", "abZ-secret+b", 2)] {
+            let target = format!("/repos/example/fnox?a=%20&q={query}");
+            let (injected, url) =
+                authorize(&plan, "api.github.com", "GET", &target, &mut []).unwrap();
+            assert_eq!(injected.len(), count);
+            assert!(url.ends_with(&format!("?a=%20&q={expected}")), "{url}");
+        }
+    }
+}
+
+#[test]
+fn redacts_long_runs_of_a_repeated_value_quickly() {
+    let redactions = [Redaction {
+        value: vec![b'a'; 1024],
+        placeholder: b"[A]".to_vec(),
+        lenient: true,
+    }];
+    let started = std::time::Instant::now();
+    let redacted = redact_bytes(&vec![b'a'; 65536], &redactions);
+    assert!(!redacted.contains(&b'a'));
+    // Seconds more than this if every position is searched byte by byte
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
