@@ -700,10 +700,11 @@ impl Occurrences {
 
 /// The Basic login in a header value, whose decoded text is where to look for
 /// the placeholder: the encoded text can spell a short one by accident. `None`
-/// if the whole login is the placeholder, for a secret that is an encoded login.
-/// That can be decoded as well, but means nothing.
+/// if the placeholder is the whole encoded login or the whole header value, for a
+/// secret that holds either. Those can be decoded as well, but mean nothing.
 fn login_to_search<'a>(value: &'a str, placeholder: &str) -> Option<BasicLogin<'a>> {
-    BasicLogin::parse(value).filter(|login| !login.is_encoded_as(placeholder))
+    BasicLogin::parse(value)
+        .filter(|login| value.trim() != placeholder && !login.is_encoded_as(placeholder))
 }
 
 /// How often a placeholder appears in a header value, inside a Basic login or
