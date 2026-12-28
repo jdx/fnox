@@ -1,7 +1,7 @@
 //! Request policy: which secret may be injected where, and redaction of
 //! echoed values in responses.
 
-use super::basic::BasicLogin;
+use super::basic::{BasicLogin, Edit, Position, splice};
 use super::*;
 
 /// What a rule injects: a secret, or one credential of a lease the proxy
@@ -356,7 +356,7 @@ impl ProxyPolicy {
                     && match &rule.target {
                         Target::Header(name) => headers.iter().any(|(header, value)| {
                             header.eq_ignore_ascii_case(name)
-                                && header_accepts(value, &rule.placeholder)
+                                && header_place(value, &rule.placeholder).is_some()
                         }),
                         Target::Query(name) => query
                             .param_containing(&rule.placeholder)
@@ -507,9 +507,9 @@ impl ProxyPolicy {
 
         let mut injected = Vec::new();
         let mut checked = HashSet::new();
-        // Placeholders are looked for in the headers as they came: encoding a
-        // login again can spell another one by accident.
-        let original = headers.to_vec();
+        // Per header. Made together at the end, because a value next to other
+        // text, or a login that is encoded again, can spell another placeholder.
+        let mut edits: Vec<Vec<HeaderEdit>> = headers.iter().map(|_| Vec::new()).collect();
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
@@ -520,7 +520,7 @@ impl ProxyPolicy {
                 in_headers,
                 in_path,
                 total: occurrences,
-            } = Occurrences::count(&rule.placeholder, &original, &path, &query);
+            } = Occurrences::count(&rule.placeholder, headers, &path, &query);
             if occurrences == 0 {
                 continue;
             }
@@ -571,38 +571,51 @@ impl ProxyPolicy {
                 return Err(outside());
             }
             if in_headers > 0 {
-                let index = original
+                let index = headers
                     .iter()
                     .position(|(_, value)| header_occurrences(value, &rule.placeholder) > 0)
                     .expect("placeholder occurrence was counted");
-                let (header_name, original_value) = &original[index];
+                let (header_name, header_value) = &headers[index];
                 if !allows(
                     &|target| matches!(target, Target::Header(name) if header_name.eq_ignore_ascii_case(name)),
                 ) {
                     return Err(outside());
                 }
-                let malformed = || {
+                let place = header_place(header_value, &rule.placeholder).ok_or_else(|| {
                     proxy_error(format!(
                         "placeholder for '{}' is in a malformed Basic login",
                         rule.source.name()
                     ))
-                };
-                if !header_accepts(original_value, &rule.placeholder) {
-                    return Err(malformed());
-                }
+                })?;
                 let value = value()?;
-                let as_written = original_value.contains(&rule.placeholder);
-                let header_value = &mut headers[index].1;
-                *header_value = header_replaced(header_value, &rule.placeholder, &value, as_written)
-                    .ok_or_else(|| {
-                        if as_written || !value.contains(':') {
-                            return malformed();
-                        }
-                        proxy_error(format!(
-                            "the value of '{}' has a colon, so it can't be the username of a Basic login",
-                            rule.source.name()
-                        ))
-                    })?;
+                if matches!(place, Place::Login(Position::Username(_))) && value.contains(':') {
+                    return Err(proxy_error(format!(
+                        "the value of '{}' has a colon, so it can't be the username of a Basic login",
+                        rule.source.name()
+                    )));
+                }
+                let (in_login, at) = match place {
+                    Place::AsWritten(at) => (false, at),
+                    Place::Login(Position::Username(at) | Position::Password(at)) => (true, at),
+                };
+                let new = HeaderEdit {
+                    in_login,
+                    edit: Edit {
+                        at,
+                        len: rule.placeholder.len(),
+                        value,
+                    },
+                };
+                if edits[index]
+                    .iter()
+                    .any(|other| other.in_login != in_login || other.edit.overlaps(&new.edit))
+                {
+                    return Err(proxy_error(format!(
+                        "placeholder for '{}' overlaps another placeholder",
+                        rule.source.name()
+                    )));
+                }
+                edits[index].push(new);
             } else {
                 let name = query
                     .param_containing(&rule.placeholder)
@@ -613,6 +626,21 @@ impl ProxyPolicy {
                 url.set_query(Some(&query.replaced(&rule.placeholder, &value()?)));
             }
             injected.push(rule.source.label());
+        }
+        for ((_, value), edits) in headers.iter_mut().zip(edits) {
+            let Some(first) = edits.first() else {
+                continue;
+            };
+            let in_login = first.in_login;
+            let edits = edits.into_iter().map(|edit| edit.edit).collect();
+            *value = if in_login {
+                BasicLogin::parse(value)
+                    .expect("a placeholder was found in the login")
+                    .edited(edits)
+            } else {
+                String::from_utf8(splice(value.as_bytes(), edits))
+                    .expect("replacing whole strings preserves UTF-8")
+            };
         }
         Ok(injected)
     }
@@ -659,27 +687,27 @@ fn header_occurrences(value: &str, placeholder: &str) -> usize {
         + BasicLogin::parse(value).map_or(0, |login| login.occurrences(placeholder))
 }
 
-/// Whether [`header_replaced`] has a place for the value in a header that
-/// holds the placeholder once
-fn header_accepts(value: &str, placeholder: &str) -> bool {
-    value.contains(placeholder)
-        || BasicLogin::parse(value).is_some_and(|login| login.accepts(placeholder))
+/// Where a header value holds a placeholder
+enum Place {
+    AsWritten(usize),
+    Login(Position),
 }
 
-/// A header value with its placeholder replaced, `as_written` or else inside a
-/// Basic login, which is encoded again
-fn header_replaced(
-    header: &str,
-    placeholder: &str,
-    value: &str,
-    as_written: bool,
-) -> Option<String> {
-    if as_written {
-        return header
-            .contains(placeholder)
-            .then(|| header.replacen(placeholder, value, 1));
+/// A value to put into a header, at a place in its text or in its Basic login
+struct HeaderEdit {
+    in_login: bool,
+    edit: Edit,
+}
+
+/// The place for a real value in a header that holds the placeholder once.
+/// `None` if that is in a login but not within one field of it.
+fn header_place(value: &str, placeholder: &str) -> Option<Place> {
+    match value.find(placeholder) {
+        Some(at) => Some(Place::AsWritten(at)),
+        None => BasicLogin::parse(value)?
+            .position(placeholder)
+            .map(Place::Login),
     }
-    BasicLogin::parse(header)?.replaced(placeholder, value)
 }
 
 pub(super) struct QuerySegments {

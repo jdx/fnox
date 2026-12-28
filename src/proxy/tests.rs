@@ -2404,3 +2404,31 @@ fn redacts_overlapping_matches_whole() {
         }
     }
 }
+
+#[test]
+fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
+    // With `x-ab` in place of `one`, the text has `ab-cd` twice
+    for one_first in [true, false] {
+        let mut config = config();
+        config.rules[0].placeholder = Some("one".to_string());
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            placeholder: Some("ab-cd".to_string()),
+            ..config.rules[0].clone()
+        });
+        if !one_first {
+            config.rules.reverse();
+        }
+        let values = [
+            ("GITHUB_TOKEN".to_string(), "x-ab".to_string()),
+            ("OTHER".to_string(), "real".to_string()),
+        ];
+        let plan = ProxyPlan::new(&config, &values.into_iter().collect()).unwrap();
+        let target = "/repos/example/fnox";
+        for encode in [|text: &str| text.to_string(), |text: &str| basic(text)] {
+            let mut headers = vec![("authorization".to_string(), encode("me:one-cd ab-cd"))];
+            authorize(&plan, "api.github.com", "GET", target, &mut headers).unwrap();
+            assert_eq!(headers[0].1, encode("me:x-ab-cd real"));
+        }
+    }
+}

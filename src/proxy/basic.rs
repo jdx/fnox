@@ -50,7 +50,7 @@ impl<'a> BasicLogin<'a> {
 
     /// Where `placeholder` is, if that is within the username or the password.
     /// It is not when the login has no colon.
-    fn position(&self, placeholder: &str) -> Option<Position> {
+    pub(super) fn position(&self, placeholder: &str) -> Option<Position> {
         let colon = self.login.iter().position(|&byte| byte == b':')?;
         let at = find(&self.login, placeholder.as_bytes())?;
         if at > colon {
@@ -62,28 +62,49 @@ impl<'a> BasicLogin<'a> {
         }
     }
 
-    pub(super) fn accepts(&self, placeholder: &str) -> bool {
-        self.position(placeholder).is_some()
-    }
-
-    /// The header value with `value` in place of `placeholder`. `None` if the
-    /// placeholder can't be replaced: it isn't within one field, or `value`
-    /// has a colon, which would end the username early.
-    pub(super) fn replaced(&self, placeholder: &str, value: &str) -> Option<String> {
-        let at = match self.position(placeholder)? {
-            Position::Username(_) if value.contains(':') => return None,
-            Position::Username(at) | Position::Password(at) => at,
-        };
-        let mut login = self.login[..at].to_vec();
-        login.extend_from_slice(value.as_bytes());
-        login.extend_from_slice(&self.login[at + placeholder.len()..]);
-        Some(format!("{} {}", self.scheme, STANDARD.encode(login)))
+    /// The header value with `edits` made to the login, encoded again
+    pub(super) fn edited(&self, edits: Vec<Edit>) -> String {
+        format!(
+            "{} {}",
+            self.scheme,
+            STANDARD.encode(splice(&self.login, edits))
+        )
     }
 }
 
-enum Position {
+/// Where in a decoded login a placeholder starts
+pub(super) enum Position {
+    /// A value with a colon can't go here: it would end the username early
     Username(usize),
     Password(usize),
+}
+
+/// A value to put in place of the `len` bytes at `at`
+pub(super) struct Edit {
+    pub(super) at: usize,
+    pub(super) len: usize,
+    pub(super) value: String,
+}
+
+impl Edit {
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        self.at < other.at + other.len && other.at < self.at + self.len
+    }
+}
+
+/// Makes `edits`, which don't overlap, all at the places they have in `text`,
+/// so none is affected by the text another puts in
+pub(super) fn splice(text: &[u8], mut edits: Vec<Edit>) -> Vec<u8> {
+    edits.sort_by_key(|edit| edit.at);
+    let mut result = Vec::with_capacity(text.len());
+    let mut from = 0;
+    for edit in edits {
+        result.extend_from_slice(&text[from..edit.at]);
+        result.extend_from_slice(edit.value.as_bytes());
+        from = edit.at + edit.len;
+    }
+    result.extend_from_slice(&text[from..]);
+    result
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -133,7 +154,13 @@ mod tests {
     }
 
     fn replaced(header: &str, value: &str) -> Option<String> {
-        BasicLogin::parse(header)?.replaced("PLACEHOLDER", value)
+        let login = BasicLogin::parse(header)?;
+        let (Position::Username(at) | Position::Password(at)) = login.position("PLACEHOLDER")?;
+        Some(login.edited(vec![Edit {
+            at,
+            len: "PLACEHOLDER".len(),
+            value: value.to_string(),
+        }]))
     }
 
     #[test]
@@ -146,8 +173,6 @@ mod tests {
             replaced(&basic("PLACEHOLDER:"), "real"),
             Some(basic("real:"))
         );
-        // A colon in it would move part of it into the password
-        assert_eq!(replaced(&basic("PLACEHOLDER:"), "real:value"), None);
     }
 
     #[test]
@@ -173,7 +198,7 @@ mod tests {
         ] {
             let login = BasicLogin::parse(&header).unwrap_or_else(|| panic!("{header}"));
             assert_eq!(login.occurrences("PLACEHOLDER"), 1, "{header}");
-            assert!(login.accepts("PLACEHOLDER"), "{header}");
+            assert!(login.position("PLACEHOLDER").is_some(), "{header}");
         }
     }
 
@@ -197,7 +222,7 @@ mod tests {
         let header = basic("PLACEHOLDER");
         let login = BasicLogin::parse(&header).unwrap();
         assert_eq!(login.occurrences("PLACEHOLDER"), 1);
-        assert!(!login.accepts("PLACEHOLDER"));
+        assert!(!login.position("PLACEHOLDER").is_some());
         let header = basic("a:b");
         assert_eq!(BasicLogin::parse(&header).unwrap().occurrences("::"), 0);
     }
