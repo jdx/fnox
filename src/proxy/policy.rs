@@ -1,6 +1,7 @@
 //! Request policy: which secret may be injected where, and redaction of
 //! echoed values in responses.
 
+use super::basic::BasicLogin;
 use super::*;
 
 /// What a rule injects: a secret, or one credential of a lease the proxy
@@ -354,7 +355,8 @@ impl ProxyPolicy {
                     && Occurrences::count(&rule.placeholder, headers, path, &query).total == 1
                     && match &rule.target {
                         Target::Header(name) => headers.iter().any(|(header, value)| {
-                            header.eq_ignore_ascii_case(name) && value.contains(&rule.placeholder)
+                            header.eq_ignore_ascii_case(name)
+                                && header_accepts(value, &rule.placeholder)
                         }),
                         Target::Query(name) => query
                             .param_containing(&rule.placeholder)
@@ -568,14 +570,26 @@ impl ProxyPolicy {
             if in_headers > 0 {
                 let (header_name, header_value) = headers
                     .iter_mut()
-                    .find(|(_, value)| value.contains(&rule.placeholder))
+                    .find(|(_, value)| header_occurrences(value, &rule.placeholder) > 0)
                     .expect("placeholder occurrence was counted");
                 if !allows(
                     &|target| matches!(target, Target::Header(name) if header_name.eq_ignore_ascii_case(name)),
                 ) {
                     return Err(outside());
                 }
-                *header_value = header_value.replacen(&rule.placeholder, &value()?, 1);
+                if !header_accepts(header_value, &rule.placeholder) {
+                    return Err(proxy_error(format!(
+                        "placeholder for '{}' is in a malformed Basic login",
+                        rule.source.name()
+                    )));
+                }
+                *header_value = header_replaced(header_value, &rule.placeholder, &value()?)
+                    .ok_or_else(|| {
+                        proxy_error(format!(
+                            "'{}' has a colon, so it can't be the username of a Basic login",
+                            rule.source.name()
+                        ))
+                    })?;
             } else {
                 let name = query
                     .param_containing(&rule.placeholder)
@@ -610,7 +624,7 @@ impl Occurrences {
     ) -> Self {
         let in_headers: usize = headers
             .iter()
-            .map(|(_, value)| value.matches(placeholder).count())
+            .map(|(_, value)| header_occurrences(value, placeholder))
             .sum();
         let in_path = path
             .matches(placeholder)
@@ -623,6 +637,29 @@ impl Occurrences {
             total: in_headers + in_path + in_query,
         }
     }
+}
+
+/// How often a placeholder appears in a header value, as written or inside a
+/// Basic login
+fn header_occurrences(value: &str, placeholder: &str) -> usize {
+    value.matches(placeholder).count()
+        + BasicLogin::parse(value).map_or(0, |login| login.occurrences(placeholder))
+}
+
+/// Whether [`header_replaced`] has a place for the value in a header that
+/// holds the placeholder once
+fn header_accepts(value: &str, placeholder: &str) -> bool {
+    value.contains(placeholder)
+        || BasicLogin::parse(value).is_some_and(|login| login.accepts(placeholder))
+}
+
+/// A header value with its placeholder replaced, as written or inside a Basic
+/// login, which is encoded again
+fn header_replaced(header: &str, placeholder: &str, value: &str) -> Option<String> {
+    if header.contains(placeholder) {
+        return Some(header.replacen(placeholder, value, 1));
+    }
+    BasicLogin::parse(header)?.replaced(placeholder, value)
 }
 
 pub(super) struct QuerySegments {

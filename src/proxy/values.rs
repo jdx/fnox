@@ -22,6 +22,8 @@ pub(super) struct RuleRedaction {
     pub(super) source: Source,
     pub(super) placeholder: String,
     pub(super) lenient: bool,
+    /// The rule injects into a header, which can be a Basic login
+    pub(super) header: bool,
 }
 
 #[derive(Debug, Default)]
@@ -305,8 +307,8 @@ impl Drop for InFlight {
     }
 }
 
-/// One redaction per distinct value, longest first, so a value that contains
-/// another is replaced whole
+/// One redaction per distinct value and per way a Basic login can encode it,
+/// longest first, so a value that contains another is replaced whole
 fn build_redactions(
     rules: &[RuleRedaction],
     values: &HashMap<Source, String>,
@@ -331,6 +333,18 @@ fn build_redactions(
                     placeholder: rule.placeholder.as_bytes().to_vec(),
                     lenient: rule.lenient,
                 }),
+            }
+            if !rule.header {
+                continue;
+            }
+            for form in super::basic::encoded_forms(value.as_bytes()) {
+                if !redactions.iter().any(|redaction| redaction.value == form) {
+                    redactions.push(Redaction {
+                        value: form,
+                        placeholder: rule.placeholder.as_bytes().to_vec(),
+                        lenient: false,
+                    });
+                }
             }
         }
     }

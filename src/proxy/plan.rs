@@ -245,6 +245,7 @@ impl ProxyPlan {
                 source: rule.source.clone(),
                 placeholder: rule.placeholder.clone(),
                 lenient: matches!(rule.target, Target::Query(_)),
+                header: matches!(rule.target, Target::Header(_)),
             })
             .collect();
         let known = values

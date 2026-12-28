@@ -2187,3 +2187,169 @@ async fn requests_after_shutdown_are_not_queued_to_the_closed_audit_log() {
             .is_empty()
     );
 }
+
+/// Headers with a Basic login whose text is `login`
+fn login_headers(login: &str) -> Vec<(String, String)> {
+    vec![("Authorization".to_string(), basic(login))]
+}
+
+#[test]
+fn substitutes_inside_a_basic_login() {
+    for (login, expected) in [
+        ("me:ghp_placeholder", "me:real-token"),
+        ("ghp_placeholder:x-oauth-basic", "real-token:x-oauth-basic"),
+    ] {
+        let mut headers = login_headers(login);
+        let (injected, _) = authorize(
+            &policy(),
+            "api.github.com",
+            "GET",
+            "/repos/example/fnox",
+            &mut headers,
+        )
+        .unwrap();
+        assert_eq!(injected, ["GITHUB_TOKEN"]);
+        assert_eq!(headers, login_headers(expected));
+    }
+}
+
+#[test]
+fn basic_logins_without_a_placeholder_are_unchanged() {
+    for value in [
+        basic("me:my-own-password")
+            .trim_end_matches('=')
+            .to_string(),
+        "Basic not base64".to_string(),
+        "basic /w==".to_string(),
+        "Basic".to_string(),
+    ] {
+        let mut headers = vec![("authorization".to_string(), value.clone())];
+        let (injected, _) = authorize(
+            &policy(),
+            "api.github.com",
+            "GET",
+            "/repos/example/fnox",
+            &mut headers,
+        )
+        .unwrap();
+        assert!(injected.is_empty());
+        assert_eq!(headers[0].1, value);
+    }
+}
+
+#[test]
+fn a_placeholder_in_a_basic_login_gets_every_check() {
+    let mut config = config();
+    // An allowed route that takes no credential
+    config.rules.push(ProxyRule {
+        secret: Some("OTHER".to_string()),
+        paths: vec!["/open/**".to_string()],
+        placeholder: Some("other-one".to_string()),
+        ..config.rules[0].clone()
+    });
+    let plan = ProxyPlan::new(
+        &config,
+        &[
+            ("GITHUB_TOKEN".to_string(), "real-token".to_string()),
+            ("OTHER".to_string(), "other:real".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let login = login_headers("me:ghp_placeholder");
+    let refusal = |method: &str, target: &str, mut headers: Vec<(String, String)>| {
+        let before = headers.clone();
+        let error = authorize(&plan, "api.github.com", method, target, &mut headers).unwrap_err();
+        assert_eq!(headers, before);
+        error.to_string()
+    };
+    let outside = "outside its allowed route or target";
+    let twice = "appeared more than once";
+    for (method, target, headers, reason) in [
+        ("GET", "/open/x", login.clone(), outside),
+        (
+            "POST",
+            "/repos/example/fnox",
+            login.clone(),
+            "allowed route",
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            vec![("x-login".to_string(), login[0].1.clone())],
+            outside,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            login_headers("ghp_placeholder:ghp_placeholder"),
+            twice,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox?q=ghp_placeholder",
+            login.clone(),
+            twice,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            [login.clone(), github_headers()].concat(),
+            twice,
+        ),
+        (
+            "GET",
+            "/repos/example/fnox",
+            login_headers("ghp_placeholder"),
+            "malformed Basic login",
+        ),
+        (
+            "GET",
+            "/open/x",
+            login_headers("other-one:"),
+            "can't be the username",
+        ),
+    ] {
+        let error = refusal(method, target, headers);
+        assert!(error.contains(reason), "{method} {target}: {error}");
+        assert!(!error.contains("other:real"), "{error}");
+    }
+}
+
+#[test]
+fn a_pending_secret_is_found_inside_a_basic_login() {
+    let plan = pending_plan();
+    let url = reqwest::Url::parse("https://api.github.com/repos/example/fnox").unwrap();
+    let mut headers = login_headers("me:ghp_placeholder");
+    let needed = plan
+        .policy
+        .sources_needed("api.github.com", "GET", &url, &headers);
+    assert_eq!(needed, [&Source::secret("GITHUB_TOKEN")]);
+    let error = authorize(
+        &plan,
+        "api.github.com",
+        "GET",
+        "/repos/example/fnox",
+        &mut headers,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("is not set yet"), "{error}");
+}
+
+#[test]
+fn redacts_an_echoed_basic_login() {
+    let plan = policy();
+    for login in ["me:real-token", "x-access-token:real-token", "real-token:"] {
+        let echo = format!("you sent {}", basic(login));
+        let redacted = redact_string(&echo, &plan.policy.redactions());
+        assert!(redacted.contains("ghp_placeholder"), "{redacted}");
+        assert!(!redacted.contains(&basic(login)), "{redacted}");
+        let whole = redact_streamed(
+            echo.as_bytes(),
+            &(1..echo.len()).collect::<Vec<_>>(),
+            &plan.policy.redactions(),
+        );
+        assert_eq!(whole, redacted.as_bytes());
+    }
+}
