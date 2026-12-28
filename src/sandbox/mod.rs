@@ -565,12 +565,12 @@ impl OwnConfig {
             files.extend(found.into_iter().filter(|file| given || file.exists()));
             names.extend(config.profiles.keys().cloned());
             for path in SandboxPolicy::config_files(cli, &profile, &cwd) {
-                if !path.exists() || !layers.insert(path.clone()) {
+                if !layers.insert(path.clone()) || is_absent(&path).map_err(unreadable)? {
                     continue;
                 }
                 // Includes files that fnox doesn't use here, such as those
                 // above one with `root = true`
-                let layer = Config::load(&path).map_err(unreadable)?;
+                let layer = load_as_written(&path).map_err(unreadable)?;
                 let (names, key_files) =
                     layer_credentials(&layer, &path, &cwd).map_err(unreadable)?;
                 env.extend(names);
@@ -614,6 +614,37 @@ fn section_env(
         names.extend(lease.produced_env_vars().iter().map(|key| key.to_string()));
     }
     names
+}
+
+/// Whether there is no file at `path`. An error if that can't be told, such as
+/// for a symlink into a directory this user can't enter.
+#[cfg(unix)]
+fn is_absent(path: &Path) -> Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(true),
+        Err(source) => Err(FnoxError::ConfigReadFailed {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// One config file with every entry it declares. `Config::load` checks it, but
+/// moves the top-level entries of a profile's own file into the profile, where
+/// they replace ones of the same name.
+#[cfg(unix)]
+fn load_as_written(path: &Path) -> Result<Config> {
+    let checked = Config::load(path)?;
+    let content = std::fs::read_to_string(path).map_err(|source| FnoxError::ConfigReadFailed {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut written: Config = toml_edit::de::from_str(&content)
+        .map_err(|source| FnoxError::ConfigParseError { source })?;
+    written.age_key_file = checked.age_key_file;
+    Ok(written)
 }
 
 /// The variables and key files that one config file names, in any profile. A

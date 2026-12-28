@@ -513,6 +513,17 @@ CONFIG
 	assert_failure
 	assert_output --partial "which credentials of this machine"
 	assert_not_exist "$REMOTE/app/ran"
+	# Nor one in a directory that can't be entered
+	mkdir "$REMOTE/locked"
+	mv "$REMOTE/fnox.toml" "$REMOTE/locked/fnox.toml"
+	echo "" >"$REMOTE/locked/fnox.toml"
+	ln -s locked/fnox.toml "$REMOTE/fnox.toml"
+	chmod 000 "$REMOTE/locked"
+	run remote -- touch ran
+	chmod 755 "$REMOTE/locked"
+	assert_failure
+	assert_output --partial "which credentials of this machine"
+	assert_not_exist "$REMOTE/app/ran"
 	rm "$REMOTE/fnox.toml" "$REMOTE/app/fnox.toml"
 	echo "not toml [" >"$REMOTE/.config/fnox/config.toml"
 	run remote -- touch ran
@@ -523,7 +534,7 @@ CONFIG
 
 @test "proxy ssh keeps variables named by the remote machine's own config from the command" {
 	kill "$SSHD_PID"
-	REMOTE_ENV="REMOTE_SECRET=remote-value-1 OTHER_SECRET=remote-value-2 API_TOKEN=remote-value-3 KEPT=kept-value OAUTH2_CLIENT_SECRET=remote-value-4 REMOTE_APP_TOKEN=remote-value-5"
+	REMOTE_ENV="REMOTE_SECRET=remote-value-1 OTHER_SECRET=remote-value-2 API_TOKEN=remote-value-3 KEPT=kept-value OAUTH2_CLIENT_SECRET=remote-value-4 REMOTE_APP_TOKEN=remote-value-5 REMOTE_SCOPED_TOKEN=remote-value-7"
 	cd "$TEST_TEMP_DIR"
 	start_sshd
 	cd "$TRUSTED"
@@ -532,7 +543,20 @@ root = true
 [secrets]
 REMOTE_SECRET = { default = "" }
 CONFIG
-	printf '[secrets]\nOTHER_SECRET = { default = "" }\n' >"$REMOTE/app/fnox.other.toml"
+	# In a profile's own file, a top-level lease replaces the profile's
+	cat >"$REMOTE/app/fnox.other.toml" <<CONFIG
+[secrets]
+OTHER_SECRET = { default = "" }
+[leases.scoped]
+type = "command"
+create_command = "true"
+[profiles.other.leases.scoped]
+type = "github-app"
+app_id = "1"
+installation_id = "2"
+env_var = "REMOTE_SCOPED_TOKEN"
+private_key_file = "~/scoped.pem"
+CONFIG
 	# The project's config replaces the global one's lease
 	mkdir -p "$REMOTE/.config/fnox"
 	cat >"$REMOTE/.config/fnox/config.toml" <<CONFIG
@@ -553,13 +577,14 @@ env_var = "REMOTE_APP_TOKEN"
 private_key_file = "~/app.pem"
 CONFIG
 	echo "remote-value-6" >"$REMOTE/app.pem"
+	echo "remote-value-8" >"$REMOTE/scoped.pem"
 	run remote --no-sandbox -- env
 	assert_success
 	assert_line "KEPT=kept-value"
 	assert_line --partial "API_TOKEN="
 	refute_output --partial "remote-value"
 	_require_sandbox
-	run remote -- sh -c 'env; cat ../app.pem; true'
+	run remote -- sh -c 'env; cat ../app.pem ../scoped.pem; true'
 	assert_success
 	assert_line "KEPT=kept-value"
 	refute_output --partial "remote-value"

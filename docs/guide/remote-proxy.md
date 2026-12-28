@@ -66,6 +66,8 @@ The `sandbox_*` settings of your config apply on the other machine. `~` and rela
 sandbox_allow_write = ["~/.cargo/registry"]
 ```
 
+Check `sandbox_allow_loopback` before you run on a Mac. With `bwrap`, the default on Linux, it has no effect. On a Mac it lets the command **connect to every service on that machine**, and other machines on its network can connect to ports the command opens. See [local ports](/guide/proxy#local-ports).
+
 If the other machine has a fnox config of its own, the command doesn't get the variables that config names, such as its secrets, and the sandbox hides its files, such as a provider's `key_file`. This covers every profile there, whichever one you use here. The exception is a profile whose only file is in another user's directory that you can't list. A config there that can't be read is an error, because fnox can't tell what to hide. A `sandbox_allow_read` path in your config is readable there even if it is one of those files.
 
 `--no-sandbox` runs the command without it. The command still gets only placeholders, but it can use the other machine's network directly and read your files there.
