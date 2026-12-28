@@ -46,6 +46,7 @@ pub use crate::config::SandboxBackend;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod landlock;
+mod named_files;
 
 /// Port of the bridge inside the sandbox. The sandbox has its own network
 /// namespace, so nothing else can be using it.
@@ -60,6 +61,7 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".ssh",
     ".aws",
     ".azure",
+    ".keeper",
     ".kube",
     ".gnupg",
     ".password-store",
@@ -429,7 +431,7 @@ impl SandboxPolicy {
     }
 
     /// The config files of `profile`, which includes the inherited ones, and
-    /// the key files they name.
+    /// the files with credentials or secrets that they name.
     fn fnox_files(
         cli: &Cli,
         config: &Config,
@@ -437,10 +439,8 @@ impl SandboxPolicy {
         cwd: &Path,
     ) -> Result<Vec<PathBuf>> {
         let mut fnox_files = Self::config_files(cli, profile, cwd);
-        fnox_files.extend(config.age_key_file.clone());
         fnox_files.extend(cli.age_key_file.clone());
-        fnox_files.extend(provider_key_files(config, profile, cwd)?);
-        fnox_files.extend(lease_key_files(config.get_leases(profile)?.values(), cwd));
+        fnox_files.extend(named_files::of_profile(config, profile, cwd)?);
         fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
         Ok(fnox_files)
     }
@@ -491,6 +491,11 @@ impl SandboxPolicy {
             cfg!(target_os = "macos") && !proxy.sandbox_allow_keychain,
         )?;
 
+        let dirs: Vec<PathBuf> = fnox_files
+            .iter()
+            .map(|path| canonicalize_lossy(path))
+            .filter(|path| cwd.starts_with(path))
+            .collect();
         let policy = Self::build(PolicyInputs {
             cwd: cwd.clone(),
             cwd_writable: !(cfg!(target_os = "linux") && backend == SandboxBackend::Landlock),
@@ -506,6 +511,17 @@ impl SandboxPolicy {
             system_paths,
             config: proxy,
         });
+        if let Some(dir) = dirs
+            .iter()
+            .find(|dir| policy.hide.iter().any(|hidden| hidden.path == **dir))
+        {
+            return Err(FnoxError::Config(format!(
+                "the sandbox would hide {}, which a fnox config names as holding secrets, but the \
+                 command's directory is in it; run the command elsewhere, or let it read all of \
+                 that directory with sandbox_allow_read",
+                dir.display()
+            )));
+        }
         if cfg!(target_os = "linux") {
             check_readable_outside_tmp(&policy, proxy, &env::HOME_DIR, &cwd)?;
         }
@@ -518,7 +534,7 @@ impl SandboxPolicy {
 /// machine must not get.
 #[cfg(unix)]
 pub struct OwnConfig {
-    /// Config files, and the key files they name
+    /// Config files, and the files with credentials or secrets they name
     files: Vec<PathBuf>,
     /// Variables that can hold a secret or a provider's credentials
     pub env: Vec<String>,
@@ -560,21 +576,24 @@ impl OwnConfig {
             env.extend(credential_env(&config, &profile).map_err(unreadable)?);
             let found =
                 SandboxPolicy::fnox_files(cli, &config, &profile, &cwd).map_err(unreadable)?;
+            let configs = SandboxPolicy::config_files(cli, &profile, &cwd);
             // A missing file is hidden by making an empty one for the session,
-            // which is not worth it for every profile there is.
-            files.extend(found.into_iter().filter(|file| given || file.exists()));
+            // which is not worth it for the config files of every profile.
+            files.extend(
+                found
+                    .into_iter()
+                    .filter(|file| given || !configs.contains(file) || file.exists()),
+            );
             names.extend(config.profiles.keys().cloned());
-            for path in SandboxPolicy::config_files(cli, &profile, &cwd) {
+            for path in configs {
                 if !layers.insert(path.clone()) || is_absent(&path).map_err(unreadable)? {
                     continue;
                 }
                 // Includes files that fnox doesn't use here, such as those
                 // above one with `root = true`
                 let layer = load_as_written(&path).map_err(unreadable)?;
-                let (names, key_files) =
-                    layer_credentials(&layer, &path, &cwd).map_err(unreadable)?;
-                env.extend(names);
-                files.extend(key_files.into_iter().filter(|file| file.exists()));
+                env.extend(layer_env(&layer));
+                files.extend(named_files::of_layer(&layer, &path, &cwd).map_err(unreadable)?);
             }
         }
         let mut unique = std::collections::HashSet::new();
@@ -647,31 +666,20 @@ fn load_as_written(path: &Path) -> Result<Config> {
     Ok(written)
 }
 
-/// The variables and key files that one config file names, in any profile. A
-/// file that takes precedence over it can replace what it says, but the
-/// credentials are still there.
+/// The variables that one config file names, in any profile. A file that takes
+/// precedence over it can replace what it says, but the credentials are still
+/// there.
 #[cfg(unix)]
-fn layer_credentials(
-    layer: &Config,
-    path: &Path,
-    cwd: &Path,
-) -> Result<(Vec<String>, Vec<PathBuf>)> {
-    let mut env = Vec::new();
-    let mut files = Vec::from_iter(layer.age_key_file.clone());
-    let sections = std::iter::once((&layer.secrets, &layer.providers, &layer.leases)).chain(
-        layer
-            .profiles
-            .values()
-            .map(|profile| (&profile.secrets, &profile.providers, &profile.leases)),
-    );
-    for (secrets, providers, leases) in sections {
-        env.extend(section_env(secrets, providers, leases));
-        for (name, provider) in providers {
-            files.extend(key_files_of(name, provider, Some(path), cwd)?);
-        }
-        files.extend(lease_key_files(leases.values(), cwd));
+fn layer_env(layer: &Config) -> Vec<String> {
+    let mut names = section_env(&layer.secrets, &layer.providers, &layer.leases);
+    for profile in layer.profiles.values() {
+        names.extend(section_env(
+            &profile.secrets,
+            &profile.providers,
+            &profile.leases,
+        ));
     }
-    Ok((env, files))
+    names
 }
 
 fn working_dir() -> Result<PathBuf> {
@@ -875,70 +883,6 @@ fn is_device(metadata: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_device(_metadata: &std::fs::Metadata) -> bool {
     false
-}
-
-/// The key or identity file of every provider the profiles use: a `key_file`, such as an
-/// age identity, or an `identities_file`, such as a passage identity.
-///
-/// A file setting that is not a literal path, such as a reference to a secret,
-/// names a file only once it is resolved, and the policy is built before any
-/// secret is. That is an error rather than a file left readable.
-fn provider_key_files(config: &Config, profile: &[String], cwd: &Path) -> Result<Vec<PathBuf>> {
-    let providers = config.get_providers(profile)?;
-    let mut files = Vec::new();
-    for (name, provider) in &providers {
-        let source = crate::providers::provider_source_path(config, profile, name);
-        files.extend(key_files_of(name, provider, source.as_deref(), cwd)?);
-    }
-    Ok(files)
-}
-
-/// The key files of a provider that the config file `source` declares.
-fn key_files_of(
-    name: &str,
-    provider: &ProviderConfig,
-    source: Option<&Path>,
-    cwd: &Path,
-) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let Ok(value) = serde_json::to_value(provider) else {
-        return Ok(files);
-    };
-    for field in ["key_file", "identities_file"] {
-        match value.get(field) {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(path)) => {
-                // A relative path is resolved from the config file that declares the
-                // provider, which is how the provider itself reads it.
-                let resolved = crate::config_path::resolve_relative_to_file(path, source);
-                files.push(expand(&resolved.to_string_lossy(), &env::HOME_DIR, cwd));
-            }
-            Some(_) => {
-                return Err(FnoxError::Config(format!(
-                    "provider '{name}' sets {field} to something other than a path, \
-                     so the sandbox cannot tell which file to hide; use a literal path"
-                )));
-            }
-        }
-    }
-    Ok(files)
-}
-
-/// The key files of leases. Relative paths are read from the working
-/// directory, as the backend does.
-fn lease_key_files<'a>(
-    leases: impl Iterator<Item = &'a LeaseBackendConfig>,
-    cwd: &Path,
-) -> Vec<PathBuf> {
-    leases
-        .filter_map(|lease| match lease {
-            LeaseBackendConfig::GithubApp {
-                private_key_file: Some(path),
-                ..
-            } => Some(expand(path, &env::HOME_DIR, cwd)),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The files `path` imports, if it can be read as a fnox config.
@@ -2143,52 +2087,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_key_files_are_collected() {
-        let config: Config = toml_edit::de::from_str(
-            r#"
-[providers.age]
-type = "age"
-recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
-key_file = "/keys/private-age.txt"
-"#,
-        )
-        .unwrap();
-        let files = provider_key_files(&config, &[], Path::new("/work")).unwrap();
-        assert_eq!(files, [PathBuf::from("/keys/private-age.txt")]);
-    }
-
-    #[test]
-    fn passage_identities_files_are_collected() {
-        let config: Config = toml_edit::de::from_str(
-            r#"
-[providers.passage]
-type = "passage"
-identities_file = "/keys/passage-identity"
-"#,
-        )
-        .unwrap();
-        let files = provider_key_files(&config, &[], Path::new("/work")).unwrap();
-        assert_eq!(files, [PathBuf::from("/keys/passage-identity")]);
-    }
-
-    #[test]
-    fn relative_passage_identities_files_resolve_from_the_declaring_config() {
-        let mut config: Config = toml_edit::de::from_str(
-            r#"
-[providers.passage]
-type = "passage"
-identities_file = "keys/passage"
-"#,
-        )
-        .unwrap();
-        config
-            .provider_sources
-            .insert("passage".to_string(), PathBuf::from("/work/fnox.toml"));
-        let files = provider_key_files(&config, &[], Path::new("/work/app")).unwrap();
-        assert_eq!(files, [PathBuf::from("/work/keys/passage")]);
-    }
-
-    #[test]
     fn a_missing_file_that_is_allowed_to_be_read_cannot_be_created() {
         let root = tempfile::tempdir().unwrap();
         let config = ProxyConfig {
@@ -2204,21 +2102,6 @@ identities_file = "keys/passage"
             .to_string_lossy()
             .to_string();
         assert!(position(&argv(&policy), &["--ro-bind", "/dev/null", &local]).is_some());
-    }
-
-    #[test]
-    fn a_key_file_that_is_not_a_path_is_an_error() {
-        let config: Config = toml_edit::de::from_str(
-            r#"
-[providers.age]
-type = "age"
-recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"]
-key_file = { secret = "AGE_KEY_PATH" }
-"#,
-        )
-        .unwrap();
-        let error = provider_key_files(&config, &[], Path::new("/work")).unwrap_err();
-        assert!(error.to_string().contains("key_file"), "{error}");
     }
 
     #[test]

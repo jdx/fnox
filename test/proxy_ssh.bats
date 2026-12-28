@@ -140,6 +140,8 @@ remote() {
 _require_sandbox() {
 	local output
 	if ! output="$("$FNOX_BIN" proxy run --sandbox -- true 2>&1)"; then
+		# macOS always has one, so there a failure is a bug
+		[[ "$(uname)" != Darwin ]] || fail "sandbox failed: $output"
 		skip "sandbox unavailable: ${output:0:200}"
 	fi
 }
@@ -529,6 +531,64 @@ CONFIG
 	run remote -- touch ran
 	assert_failure
 	assert_output --partial "which credentials of this machine"
+	assert_not_exist "$REMOTE/app/ran"
+}
+
+@test "proxy ssh hides every file that the remote machine's own config names" {
+	_require_sandbox
+	mkdir -p "$REMOTE/.config/fnox" "$REMOTE/keys/store"
+	local file
+	for file in keepass.key database.kdbx ksm.json kubeconfig lease-kubeconfig identity store/entry values.env deployed; do
+		echo "remote-secret-contents" >"$REMOTE/keys/$file"
+	done
+	echo "remote-secret-contents" >"$REMOTE/app/token.txt"
+	cat >"$REMOTE/.config/fnox/config.toml" <<CONFIG
+[providers.keepass]
+type = "keepass"
+database = "~/keys/database.kdbx"
+keyfile = "~/keys/keepass.key"
+[providers.keeper]
+type = "keeper-sm"
+config_file = "~/keys/ksm.json"
+[providers.cluster]
+type = "kubernetes"
+kubeconfig = "~/keys/kubeconfig"
+[providers.pass]
+type = "password-store"
+store_dir = "~/keys/store"
+[providers.values]
+type = "plain"
+file = "~/keys/values.env"
+format = "env"
+[leases.cluster]
+type = "kubernetes"
+service_account = "example"
+kubeconfig = "~/keys/lease-kubeconfig"
+[files]
+"~/keys/deployed" = { value = "deployed" }
+CONFIG
+	# Of a profile that isn't used here
+	cat >"$REMOTE/app/fnox.other.toml" <<CONFIG
+[providers.plain]
+type = "plain"
+[providers.named]
+type = "age"
+recipients = ["age1example"]
+key_file = "later.txt"
+identities = { first = "../keys/identity" }
+[secrets]
+TOKEN = { provider = "plain", source = "token.txt" }
+CONFIG
+	run remote -- sh -c 'cat token.txt ../keys/* ../keys/store/*; echo planted >later.txt; echo ran'
+	assert_line "ran"
+	refute_output --partial "remote-secret-contents"
+	# The command can't provide a key file that is missing
+	assert_not_exist "$REMOTE/app/later.txt"
+	# Hiding a directory around the command's own would hide that too
+	sed -i.bak 's|~/keys/store|~|' "$REMOTE/.config/fnox/config.toml"
+	run remote -- touch ran
+	assert_failure
+	assert_output --partial "the sandbox would hide"
 	assert_not_exist "$REMOTE/app/ran"
 }
 
