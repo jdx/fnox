@@ -2432,3 +2432,47 @@ fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
         }
     }
 }
+
+#[test]
+fn a_query_value_next_to_other_text_does_not_spell_another_placeholder() {
+    for reversed in [false, true] {
+        let mut config = config();
+        config.rules[0].header = None;
+        config.rules[0].query = Some("q".to_string());
+        config.rules[0].placeholder = Some("P1".to_string());
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            placeholder: Some("abZ".to_string()),
+            ..config.rules[0].clone()
+        });
+        if reversed {
+            config.rules.reverse();
+        }
+        let values = [
+            ("GITHUB_TOKEN".to_string(), "ab".to_string()),
+            ("OTHER".to_string(), "secret b".to_string()),
+        ];
+        let plan = ProxyPlan::new(&config, &values.into_iter().collect()).unwrap();
+        for (query, expected, count) in [("P1Z", "abZ", 1), ("P1Z-abZ", "abZ-secret+b", 2)] {
+            let target = format!("/repos/example/fnox?a=%20&q={query}");
+            let (injected, url) =
+                authorize(&plan, "api.github.com", "GET", &target, &mut []).unwrap();
+            assert_eq!(injected.len(), count);
+            assert!(url.ends_with(&format!("?a=%20&q={expected}")), "{url}");
+        }
+    }
+}
+
+#[test]
+fn redacts_long_runs_of_a_repeated_value_quickly() {
+    let redactions = [Redaction {
+        value: vec![b'a'; 1024],
+        placeholder: b"[A]".to_vec(),
+        lenient: true,
+    }];
+    let started = std::time::Instant::now();
+    let redacted = redact_bytes(&vec![b'a'; 65536], &redactions);
+    assert!(!redacted.contains(&b'a'));
+    // Seconds more than this if every position is searched byte by byte
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}

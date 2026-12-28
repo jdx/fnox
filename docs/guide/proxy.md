@@ -78,7 +78,7 @@ Some clients send the token as a password: `git`, `curl -u`, and any URL with a 
 fnox proxy run -- sh -c 'curl -u "me:$JENKINS_TOKEN" https://jenkins.example.com/job/app/build -X POST'
 ```
 
-The placeholder can be the password or the username, because some services take an API key as the username with an empty password. All the other checks are the same: it must be in the rule's header, on an allowed method and path, and appear only once. fnox refuses the request if the login has no `:`, or if a value used as the username has one. A Basic login without a placeholder is sent unchanged.
+The placeholder can be the password or the username, because some services take an API key as the username with an empty password. All the other checks are the same: it must be in the rule's header, on an allowed method and path, and appear only once. A Basic login without a placeholder is sent unchanged. If one with a placeholder has no `:`, or the value used as the username contains one, fnox refuses the request.
 
 If a response echoes the encoded login, fnox replaces the part that encodes the real value, with two limits. Up to 4 bits of the value can remain visible at each end, because Base64 mixes neighboring bytes. A value shorter than 4 bytes is redacted only when it isn't encoded.
 
@@ -100,15 +100,22 @@ paths = [
 ]
 ```
 
-`git` then needs a credential helper that returns the placeholder. The GitHub CLI has one, which reads `GH_TOKEN`. Set it up once, on the machine where the command runs. The first line drops other helpers for GitHub, which could return a real login or save the placeholder:
+`git` then needs a credential helper that returns the placeholder. The GitHub CLI has one, which reads `GH_TOKEN`. Set it for this command only. The empty helper comes first to drop any others, which could return a real login or save the placeholder over it:
 
 ```sh
-git config --global --replace-all credential.https://github.com.helper ''
-git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+fnox proxy run -- git \
+  -c credential.https://github.com.helper= \
+  -c credential.https://github.com.helper='!gh auth git-credential' \
+  push https://github.com/example/app.git HEAD:my-branch
 ```
 
+For a command that runs `git` itself, such as an agent, use Git's variables for the same two settings:
+
 ```sh
-fnox proxy run -- git push https://github.com/example/app.git HEAD:my-branch
+export GIT_CONFIG_COUNT=2
+export GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0=
+export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
+fnox proxy run -- your-agent
 ```
 
 - **The paths must match the remote's URL.** If your remote has no `.git` at the end, leave it out of the rule too.

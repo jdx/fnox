@@ -199,8 +199,11 @@ pub(super) struct Redaction {
 impl Redaction {
     /// Length of the input prefix that spells this redaction's value, if any.
     pub(super) fn match_len(&self, input: &[u8]) -> Option<usize> {
-        if !self.lenient {
-            return input.starts_with(&self.value).then_some(self.value.len());
+        let as_is = input.starts_with(&self.value).then_some(self.value.len());
+        // Without a `%`, text that spells the value as it is has no other
+        // reading, so the slower search is not needed.
+        if !self.lenient || (as_is.is_some() && !self.value.contains(&b'%')) {
+            return as_is;
         }
         Self::match_lenient(&self.value, input)
     }
@@ -507,15 +510,17 @@ impl ProxyPolicy {
 
         let mut injected = Vec::new();
         let mut checked = HashSet::new();
-        // Per header. Made together at the end, because a value next to other
-        // text, or a login that is encoded again, can spell another placeholder.
+        // Per header, and per segment of the query. Made together at the end,
+        // because a value next to other text, or a login that is encoded
+        // again, can spell another placeholder.
         let mut edits: Vec<Vec<HeaderEdit>> = headers.iter().map(|_| Vec::new()).collect();
+        let query = QuerySegments::parse(url.query());
+        let mut query_edits: Vec<Vec<Edit>> = query.raw.iter().map(|_| Vec::new()).collect();
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
             }
 
-            let query = QuerySegments::parse(url.query());
             let Occurrences {
                 in_headers,
                 in_path,
@@ -567,6 +572,13 @@ impl ProxyPolicy {
                     })
             };
 
+            let overlap = || {
+                proxy_error(format!(
+                    "placeholder for '{}' overlaps another placeholder",
+                    rule.source.name()
+                ))
+            };
+
             if in_path > 0 {
                 return Err(outside());
             }
@@ -610,20 +622,23 @@ impl ProxyPolicy {
                     .iter()
                     .any(|other| other.in_login != in_login || other.edit.overlaps(&new.edit))
                 {
-                    return Err(proxy_error(format!(
-                        "placeholder for '{}' overlaps another placeholder",
-                        rule.source.name()
-                    )));
+                    return Err(overlap());
                 }
                 edits[index].push(new);
             } else {
-                let name = query
-                    .param_containing(&rule.placeholder)
-                    .ok_or_else(outside)?;
+                let (index, name, at) = query.place(&rule.placeholder).ok_or_else(outside)?;
                 if !allows(&|target| matches!(target, Target::Query(allowed) if *allowed == name)) {
                     return Err(outside());
                 }
-                url.set_query(Some(&query.replaced(&rule.placeholder, &value()?)));
+                let new = Edit {
+                    at,
+                    len: rule.placeholder.len(),
+                    value: value()?,
+                };
+                if query_edits[index].iter().any(|other| other.overlaps(&new)) {
+                    return Err(overlap());
+                }
+                query_edits[index].push(new);
             }
             injected.push(rule.source.label());
         }
@@ -641,6 +656,9 @@ impl ProxyPolicy {
                 String::from_utf8(splice(value.as_bytes(), edits))
                     .expect("replacing whole strings preserves UTF-8")
             };
+        }
+        if query_edits.iter().any(|edits| !edits.is_empty()) {
+            url.set_query(Some(&query.edited(query_edits)));
         }
         Ok(injected)
     }
@@ -742,22 +760,28 @@ impl QuerySegments {
     /// The decoded name of the parameter whose value holds the placeholder, or
     /// `None` when the placeholder is in a parameter name instead.
     pub(super) fn param_containing(&self, placeholder: &str) -> Option<String> {
-        self.raw
-            .iter()
-            .filter_map(|segment| Self::decoded(segment))
-            .find(|(_, value)| value.contains(placeholder))
-            .map(|(name, _)| name)
+        self.place(placeholder).map(|(_, name, _)| name)
     }
 
-    pub(super) fn replaced(&self, placeholder: &str, value: &str) -> String {
+    /// The segment whose value holds the placeholder, its decoded name, and
+    /// where in the decoded value the placeholder starts
+    fn place(&self, placeholder: &str) -> Option<(usize, String, usize)> {
+        self.raw.iter().enumerate().find_map(|(index, segment)| {
+            let (name, value) = Self::decoded(segment)?;
+            Some((index, name, value.find(placeholder)?))
+        })
+    }
+
+    /// The query with `edits`, one list per segment, made to the decoded values
+    fn edited(&self, edits: Vec<Vec<Edit>>) -> String {
         self.raw
             .iter()
-            .map(|segment| match Self::decoded(segment) {
-                Some((_, decoded)) if decoded.contains(placeholder) => {
+            .zip(edits)
+            .map(|(segment, edits)| match Self::decoded(segment) {
+                Some((_, value)) if !edits.is_empty() => {
                     let name = segment.split_once('=').map_or(segment.as_str(), |(n, _)| n);
-                    let replaced = decoded.replacen(placeholder, value, 1);
-                    let encoded: String =
-                        url::form_urlencoded::byte_serialize(replaced.as_bytes()).collect();
+                    let value = splice(value.as_bytes(), edits);
+                    let encoded: String = url::form_urlencoded::byte_serialize(&value).collect();
                     format!("{name}={encoded}")
                 }
                 _ => segment.clone(),

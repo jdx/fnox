@@ -118,8 +118,8 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// for each position `value` can start at within a group of three bytes, and
 /// more if the URL-safe alphabet writes it differently. The characters at
 /// either end that also depend on the neighboring bytes are left out; they
-/// give away at most 4 bits each. A form is never shorter than `value`, so it
-/// is no more likely than `value` itself to match unrelated text.
+/// give away at most 4 bits each. A form can match unrelated text by accident,
+/// which is accepted: that is rare for a value as long as a real token.
 pub(super) fn encoded_forms(value: &[u8]) -> Vec<Vec<u8>> {
     /// In bytes. Shorter values would match unrelated text.
     const SHORTEST: usize = 4;
