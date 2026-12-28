@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.56.0](https://github.com/jdx/fnox/compare/v1.55.0..v1.56.0) - 2026-12-28
+
+### 🚀 Features
+
+- **(proxy)** let the sandbox use listed devices such as the GPU by [@jdx](https://github.com/jdx) in [#1446](https://github.com/jdx/fnox/pull/1446)
+- **(proxy)** run the command on another machine over SSH by [@jdx](https://github.com/jdx) in [#1448](https://github.com/jdx/fnox/pull/1448)
+- **(proxy)** replace placeholders inside HTTP Basic logins, such as git push by [@jdx](https://github.com/jdx) in [#1449](https://github.com/jdx/fnox/pull/1449)
+- **(render)** fill secrets into a config file template by [@jdx](https://github.com/jdx) in [#1441](https://github.com/jdx/fnox/pull/1441)
+
+### 📚 Documentation
+
+- **(age)** explain hook order when mise sets the age key by [@jdx](https://github.com/jdx) in [#1442](https://github.com/jdx/fnox/pull/1442)
+
+### 🔍 Other Changes
+
+- cancel a pull request's perf measurement once it is merged or closed by [@jdx](https://github.com/jdx) in [#1444](https://github.com/jdx/fnox/pull/1444)
+
+### 📦️ Dependency Updates
+
+- update rust crate usage-rs to v7.8.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1447](https://github.com/jdx/fnox/pull/1447)
+
 ## [1.55.0](https://github.com/jdx/fnox/compare/v1.54.0..v1.55.0) - 2026-12-25
 
 ### 🚀 Features
