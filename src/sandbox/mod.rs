@@ -568,10 +568,9 @@ impl OwnConfig {
                 if !path.exists() || !layers.insert(path.clone()) {
                     continue;
                 }
-                // Loading the profile has reported any error in a file it uses
-                let Ok(layer) = Config::load(&path) else {
-                    continue;
-                };
+                // Includes files that fnox doesn't use here, such as those
+                // above one with `root = true`
+                let layer = Config::load(&path).map_err(unreadable)?;
                 let (names, key_files) =
                     layer_credentials(&layer, &path, &cwd).map_err(unreadable)?;
                 env.extend(names);

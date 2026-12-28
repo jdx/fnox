@@ -506,6 +506,14 @@ CONFIG
 	chmod 755 "$REMOTE/app"
 	assert_failure
 	assert_output --partial "which credentials of this machine"
+	# One that fnox itself would not load, because of `root`
+	echo "root = true" >"$REMOTE/app/fnox.toml"
+	echo "not toml [" >"$REMOTE/fnox.toml"
+	run remote -- touch ran
+	assert_failure
+	assert_output --partial "which credentials of this machine"
+	assert_not_exist "$REMOTE/app/ran"
+	rm "$REMOTE/fnox.toml" "$REMOTE/app/fnox.toml"
 	echo "not toml [" >"$REMOTE/.config/fnox/config.toml"
 	run remote -- touch ran
 	assert_failure
