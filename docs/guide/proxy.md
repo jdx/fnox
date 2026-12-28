@@ -196,12 +196,19 @@ Tested on Linux (x86-64) against a real HTTPS API, with a placeholder in a heade
 | ------------------------------- | ------------------------------------------- |
 | curl 8.5.0                      | Works                                       |
 | wget 1.21.4                     | Works                                       |
+| wget 1.25.0, built with GnuTLS  | Works with `--ca-certificate`, see below    |
 | Python 3.12.3 (`urllib`)        | Works                                       |
 | Node 24.22.1 (`fetch`, `https`) | Works                                       |
 | Go 1.27.2 (`net/http`)          | Works                                       |
 | git 2.53.0                      | Routed through the proxy and trusted its CA |
 
 All of these send the proxy password from `HTTPS_PROXY`. curl, wget, Python, Node, and Go send it with the first request. git waits for the proxy to ask, and fnox asks on the same connection.
+
+GNU Wget built with GnuTLS, as on Ubuntu 26.04, ignores `SSL_CERT_FILE` and fails because it doesn't trust the certificate. `wget --version` shows `+ssl/gnutls` for such a build. Give it the CA file itself:
+
+```sh
+fnox proxy run -- sh -c 'wget --ca-certificate="$SSL_CERT_FILE" https://api.example.com/'
+```
 
 Not tested: Deno, Bun, the JVM, .NET, Rust programs that bundle their own roots, Node versions that ignore `NODE_USE_ENV_PROXY`, macOS, and Windows. A program that uses its own trust store may ignore the CA variables and fail the TLS handshake. A client that ignores the proxy variables connects directly, and the real server then receives the placeholder instead of the secret (confirmed with Node and the proxy variables removed).
 
@@ -412,6 +419,7 @@ Enable the [audit log](/guide/audit) in the trusted launcher with `FNOX_AUDIT=on
 
 ## See also
 
+- [Credential proxy over SSH](/guide/remote-proxy): keep the proxy here and run the command on another machine.
 - [MCP server](/guide/mcp): let an agent fetch secrets or run commands through MCP.
-- [`fnox proxy` reference](/cli/proxy): `run` and `rules`.
+- [`fnox proxy` reference](/cli/proxy): `run`, `ssh`, and `rules`.
 - [Configuration reference](/reference/configuration#proxy): every proxy field.

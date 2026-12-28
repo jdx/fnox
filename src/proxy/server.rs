@@ -105,13 +105,41 @@ impl Drop for SocketFile {
     }
 }
 
+/// How a command reaches a running proxy, which may be on another machine.
+pub struct ProxyEndpoint {
+    /// The proxy password
+    pub token: String,
+    /// Where the proxy, or a relay to it, listens on this machine's loopback
+    pub address: Option<SocketAddr>,
+    /// The Unix socket of the proxy, or one forwarded to it
+    pub socket: Option<std::path::PathBuf>,
+    /// The CA bundle with the proxy's certificate
+    pub ca: std::path::PathBuf,
+}
+
+impl ProxyEndpoint {
+    /// The `HTTPS_PROXY` URL for a loopback listener, carrying the session
+    /// token as the proxy password.
+    pub fn proxy_url(&self) -> Option<String> {
+        self.address.map(|address| self.session_url(address))
+    }
+
+    /// The `HTTPS_PROXY` URL for a client that reaches the proxy at `address`
+    /// by some other route, such as a bridge in front of a Unix socket.
+    pub fn session_url(&self, address: SocketAddr) -> String {
+        format!("http://fnox:{}@{address}", self.token)
+    }
+}
+
 pub struct RunningProxy {
     pub(super) address: Option<SocketAddr>,
-    /// Held only so its `Drop` removes the socket file.
+    /// Removes the socket file when dropped.
     #[cfg(unix)]
-    pub(super) _socket_file: Option<SocketFile>,
+    pub(super) socket_file: Option<SocketFile>,
     pub(super) token: String,
     pub(super) ca_file: NamedTempFile,
+    /// The CA's certificate, as PEM
+    pub(super) ca_pem: String,
     pub(super) shutdown: Option<oneshot::Sender<()>>,
     pub(super) task: tokio::task::JoinHandle<()>,
     /// Revokes the leases the proxy minted at shutdown
@@ -126,7 +154,8 @@ impl RunningProxy {
             .suffix(".pem")
             .tempfile()
             .map_err(|error| proxy_error(format!("failed to create CA file: {error}")))?;
-        write_trust_bundle(&mut ca_file, &authority.certificate)?;
+        let ca_pem = authority.certificate.pem();
+        write_trust_bundle(&mut ca_file, &ca_pem)?;
         ca_file
             .flush()
             .map_err(|error| proxy_error(format!("failed to flush CA file: {error}")))?;
@@ -167,9 +196,10 @@ impl RunningProxy {
         Ok(Self {
             address,
             #[cfg(unix)]
-            _socket_file: socket_file,
+            socket_file,
             token,
             ca_file,
+            ca_pem,
             shutdown: Some(shutdown_tx),
             task,
             policy: leases,
@@ -179,19 +209,26 @@ impl RunningProxy {
     /// The `HTTPS_PROXY` URL for a loopback listener, carrying the session
     /// token as the proxy password.
     pub fn proxy_url(&self) -> Option<String> {
-        self.address
-            .map(|address| format!("http://fnox:{}@{address}", self.token))
+        self.endpoint().proxy_url()
     }
 
-    /// The address of a loopback listener.
-    pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
-        self.address
+    /// How a command on this machine reaches the proxy.
+    pub fn endpoint(&self) -> ProxyEndpoint {
+        #[cfg(unix)]
+        let socket = self.socket_file.as_ref().map(|file| file.0.clone());
+        #[cfg(not(unix))]
+        let socket = None;
+        ProxyEndpoint {
+            token: self.token.clone(),
+            address: self.address,
+            socket,
+            ca: self.ca_path().to_path_buf(),
+        }
     }
 
-    /// The `HTTPS_PROXY` URL for a client that reaches the proxy at `address`
-    /// by some other route, such as a bridge in front of a Unix socket.
-    pub fn session_url(&self, address: std::net::SocketAddr) -> String {
-        format!("http://fnox:{}@{address}", self.token)
+    /// The proxy CA's own certificate, as PEM
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
     }
 
     pub fn ca_path(&self) -> &std::path::Path {
@@ -328,6 +365,20 @@ where
             .await
             .map_err(|error| proxy_error(format!("failed to open MCP connection: {error}")))?;
         (service.0)(Box::new(stream)).await;
+        return Ok(());
+    }
+    if domain == LINK_HOST {
+        // The command could ask too, so only the first connection, made
+        // before the command starts, gets the link.
+        let Some(session) = policy.remote.get().filter(|session| session.claim()) else {
+            policy.audit_refused("CONNECT", &head.target, None, "no remote is expected");
+            return write_error(&mut stream, 404, "no remote is expected").await;
+        };
+        stream
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .map_err(|error| proxy_error(format!("failed to open the remote link: {error}")))?;
+        session.serve(stream).await;
         return Ok(());
     }
     let refuse = async |stream: &mut S, status: u16, reason: &str| {

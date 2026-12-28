@@ -3884,6 +3884,170 @@
                 "type_": "command_args"
               }
             }
+          },
+          "ssh": {
+            "full_cmd": ["proxy", "ssh"],
+            "usage": "proxy ssh <FLAGS> <HOST> [COMMAND]…",
+            "subcommands": {},
+            "args": [
+              {
+                "name": "HOST",
+                "usage": "<HOST>",
+                "help": "Where to run the command, as you would give it to `ssh`",
+                "help_first_line": "Where to run the command, as you would give it to `ssh`",
+                "required": true,
+                "double_dash": "Optional",
+                "hide": false
+              },
+              {
+                "name": "COMMAND",
+                "usage": "[COMMAND]…",
+                "help": "Command to run, with its arguments",
+                "help_long": "Command to run, with its arguments\n\nIt is run as given, without a shell on HOST.",
+                "help_first_line": "Command to run, with its arguments",
+                "required": false,
+                "double_dash": "Automatic",
+                "var": true,
+                "hide": false
+              }
+            ],
+            "flags": [
+              {
+                "name": "ssh-option",
+                "usage": "-o --ssh-option <OPTION>",
+                "help": "Option for `ssh`, as in `-o Port=2222`; can be repeated",
+                "help_long": "Option for `ssh`, as in `-o Port=2222`; can be repeated\n\nYour `~/.ssh/config` applies too.",
+                "help_first_line": "Option for `ssh`, as in `-o Port=2222`; can be repeated",
+                "short": ["o"],
+                "long": ["ssh-option"],
+                "var": true,
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "OPTION",
+                  "usage": "<OPTION>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "dir",
+                "usage": "--dir <PATH>",
+                "help": "Directory on HOST to run the command in, which it may write",
+                "help_long": "Directory on HOST to run the command in, which it may write\n\nA relative path, or one that starts with `~/`, is in your home directory on HOST. Quote `~`, or your shell expands it on this machine.",
+                "help_first_line": "Directory on HOST to run the command in, which it may write",
+                "short": [],
+                "long": ["dir"],
+                "required": true,
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "PATH",
+                  "usage": "<PATH>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "no-sandbox",
+                "usage": "--no-sandbox",
+                "help": "Run the command without the sandbox",
+                "help_long": "Run the command without the sandbox\n\nIt can then use HOST's network directly and read your files there.",
+                "help_first_line": "Run the command without the sandbox",
+                "short": [],
+                "long": ["no-sandbox"],
+                "hide": false,
+                "global": false
+              },
+              {
+                "name": "remote-fnox",
+                "usage": "--remote-fnox <PATH>",
+                "help": "Path of fnox on HOST, if it isn't on the `PATH` that `ssh` gives",
+                "help_first_line": "Path of fnox on HOST, if it isn't on the `PATH` that `ssh` gives",
+                "short": [],
+                "long": ["remote-fnox"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "PATH",
+                  "usage": "<PATH>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                },
+                "default": ["fnox"]
+              },
+              {
+                "name": "sandbox-backend",
+                "usage": "--sandbox-backend <SANDBOX_BACKEND>",
+                "help": "Which sandbox to use if HOST runs Linux",
+                "help_long": "Which sandbox to use if HOST runs Linux\n\nOverrides `sandbox_backend` in `[proxy]`.",
+                "help_first_line": "Which sandbox to use if HOST runs Linux",
+                "short": [],
+                "long": ["sandbox-backend"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "SANDBOX_BACKEND",
+                  "usage": "<SANDBOX_BACKEND>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false,
+                  "choices": {
+                    "choices": ["bwrap", "landlock"],
+                    "details": [
+                      {
+                        "value": "bwrap",
+                        "help": "bubblewrap: private network, process and mount namespaces. Needs unprivileged user namespaces."
+                      },
+                      {
+                        "value": "landlock",
+                        "help": "Landlock and a seccomp filter, with no namespaces. fnox makes each of the command's connections itself and refuses all but the proxy. Needs Landlock ABI 6 (Linux 6.12) on x86_64 or aarch64."
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "help",
+                "usage": "-h --help",
+                "help": "Print help",
+                "help_first_line": "Print help",
+                "short": ["h"],
+                "long": ["help"],
+                "hide": false,
+                "global": false,
+                "action": "help",
+                "builtin": true
+              }
+            ],
+            "mounts": [],
+            "unknown_flags": null,
+            "hide": false,
+            "args_override_self": true,
+            "help": "Run a command on another machine, with the proxy on this one",
+            "help_long": "Run a command on another machine, with the proxy on this one\n\nConnects to HOST with `ssh` and runs COMMAND there with placeholders. Its requests come back through the SSH connection to the proxy on this machine, which holds the rules and the real credentials. HOST needs fnox, but no fnox config, provider or key.\n\nThe command always runs in the sandbox that `fnox proxy run --sandbox` uses, with this config's `sandbox_*` settings applied on HOST, unless you pass `--no-sandbox`. If HOST can't provide the sandbox, the command does not run.\n\nIf the proxy stops or the connection is lost, the command is stopped within a few seconds. fnox exits with the command's exit status. The command gets this command's standard input, but no terminal.\n\nRoot on HOST, or anyone there who learns the session's password, can make the requests your rules allow for as long as the command runs. Unix only.",
+            "name": "ssh",
+            "aliases": [],
+            "hidden_aliases": [],
+            "after_help_long": "See also:\n- On another machine: https://fnox.jdx.dev/guide/remote-proxy",
+            "examples": [
+              {
+                "code": "fnox proxy ssh buildbox --dir src/app -- cargo build",
+                "header": "Build in ~/src/app on buildbox",
+                "help": null,
+                "lang": ""
+              },
+              {
+                "code": "fnox proxy ssh me@buildbox -o Port=2222 --dir /srv/app -- ./deploy",
+                "header": "Pass an option to ssh",
+                "help": null,
+                "lang": ""
+              }
+            ],
+            "headings": []
           }
         },
         "args": [],
@@ -3907,7 +4071,7 @@
         "subcommand_required": true,
         "args_override_self": true,
         "help": "Inject credentials into a command's HTTPS requests through a local proxy",
-        "help_long": "Inject credentials into a command's HTTPS requests through a local proxy\n\n`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. Both subcommands require a `[proxy]` table.",
+        "help_long": "Inject credentials into a command's HTTPS requests through a local proxy\n\n`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. Every subcommand requires a `[proxy]` table.",
         "name": "proxy",
         "aliases": [],
         "hidden_aliases": [],
@@ -3926,6 +4090,55 @@
             "lang": ""
           }
         ],
+        "headings": []
+      },
+      "proxy-remote": {
+        "full_cmd": ["proxy-remote"],
+        "usage": "proxy-remote <--socket <PATH>>",
+        "subcommands": {},
+        "args": [],
+        "flags": [
+          {
+            "name": "socket",
+            "usage": "--socket <PATH>",
+            "help": "Unix socket that `ssh` forwards to the proxy",
+            "help_first_line": "Unix socket that `ssh` forwards to the proxy",
+            "short": [],
+            "long": ["socket"],
+            "required": true,
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "PATH",
+              "usage": "<PATH>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "help",
+            "usage": "-h --help",
+            "help": "Print help",
+            "help_first_line": "Print help",
+            "short": ["h"],
+            "long": ["help"],
+            "hide": false,
+            "global": false,
+            "action": "help",
+            "builtin": true
+          }
+        ],
+        "mounts": [],
+        "unknown_flags": null,
+        "hide": true,
+        "args_override_self": true,
+        "help": "Internal command that `fnox proxy ssh` starts on the other machine",
+        "help_long": "Run a command here for `fnox proxy ssh` on another machine (internal)\n\n`fnox proxy ssh` starts this over SSH. It reads the command, placeholders and proxy password from standard input, runs the command in the sandbox with SOCKET as its only way out, and stops it when the proxy goes away. It reads no fnox config.",
+        "name": "proxy-remote",
+        "aliases": [],
+        "hidden_aliases": [],
+        "examples": [],
         "headings": []
       },
       "push": {

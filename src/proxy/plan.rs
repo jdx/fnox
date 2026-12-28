@@ -88,6 +88,12 @@ impl ProxyPlan {
         let _ = self.policy.mcp.set(McpSlot(service));
     }
 
+    /// Accept the link from `fnox proxy-remote`, which runs the command on
+    /// another machine
+    pub fn set_remote_session(&self, session: Arc<RemoteSession>) {
+        let _ = self.policy.remote.set(session);
+    }
+
     /// What the MCP tools may know about this proxy's rules and values
     pub fn handle(&self) -> ProxyHandle {
         ProxyHandle {
@@ -283,6 +289,7 @@ impl ProxyPlan {
                 values: Arc::new(SecretValues::new(rule_redactions, known)),
                 leases,
                 mcp: std::sync::OnceLock::new(),
+                remote: std::sync::OnceLock::new(),
                 client: reqwest::Client::builder()
                     .http1_only()
                     .no_proxy()

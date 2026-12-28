@@ -1,0 +1,463 @@
+#!/usr/bin/env bats
+#
+# `fnox proxy ssh`, over a real sshd on 127.0.0.1 that this user runs. The two
+# machines are two directories: `trusted` has the config, and `remote`, the home
+# directory of the SSH session, has none.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+	load 'test_helper/common_setup'
+	_common_setup
+	export NO_COLOR=1
+	SSHD_PID=""
+	SESSION_PID=""
+	mkdir -p trusted remote/app bin
+	TRUSTED="$TEST_TEMP_DIR/trusted"
+	REMOTE="$TEST_TEMP_DIR/remote"
+	write_config
+	start_sshd
+	cd "$TRUSTED"
+}
+
+teardown() {
+	local pid
+	for pid in "$SESSION_PID" "$SSHD_PID"; do
+		if [[ -n $pid ]]; then
+			kill -CONT "$pid" 2>/dev/null || true
+			kill -9 "$pid" 2>/dev/null || true
+		fi
+	done
+	cd "$TEST_TEMP_DIR" || exit
+	_common_teardown
+}
+
+write_config() {
+	cat >mint.sh <<SCRIPT
+#!/bin/sh
+printf '{"credentials":{"FORGE_TOKEN":"minted-token-value"},"lease_id":"remote-lease-1","expires_at":"2099-01-01T00:00:00Z"}'
+SCRIPT
+	cat >revoke.sh <<SCRIPT
+#!/bin/sh
+echo "\$FNOX_LEASE_ID" >>"$TEST_TEMP_DIR/revoked.log"
+SCRIPT
+	chmod +x mint.sh revoke.sh
+	# The rules target loopback, so no request leaves the machine: the proxy
+	# injects the value and tries the upstream, where nothing listens.
+	cat >trusted/fnox.toml <<CONFIG
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+API_TOKEN = { provider = "plain", value = "real-secret-value" }
+UNUSED = { provider = "plain", value = "unused-secret-value" }
+
+[leases.forge]
+type = "command"
+create_command = "$TEST_TEMP_DIR/mint.sh"
+revoke_command = "$TEST_TEMP_DIR/revoke.sh"
+
+[proxy]
+allow_private = ["127.0.0.1"]
+sandbox_deny_read = ["~/decoy.txt"]
+
+[[proxy.rules]]
+secret = "API_TOKEN"
+domain = "127.0.0.1"
+header = "authorization"
+paths = ["/allowed"]
+
+[[proxy.rules]]
+lease = "forge"
+credential = "FORGE_TOKEN"
+domain = "127.0.0.1"
+header = "private-token"
+paths = ["/allowed"]
+CONFIG
+}
+
+start_sshd() {
+	local sshd client port
+	sshd="$(PATH="$PATH:/usr/sbin" command -v sshd)" || skip "sshd not installed"
+	# Not the wrapper below, when a test starts sshd again
+	client="${SSH_BIN:=$(command -v ssh)}"
+	[[ -n $client ]] || skip "ssh not installed"
+	rm -f "$TEST_TEMP_DIR"/{host,user}_key{,.pub}
+	ssh-keygen -q -t ed25519 -N "" -f "$TEST_TEMP_DIR/host_key"
+	ssh-keygen -q -t ed25519 -N "" -f "$TEST_TEMP_DIR/user_key"
+	for _ in 1 2 3 4 5; do
+		port=$((20000 + RANDOM % 20000))
+		cat >sshd_config <<CONFIG
+ListenAddress 127.0.0.1
+Port $port
+HostKey $TEST_TEMP_DIR/host_key
+AuthorizedKeysFile $TEST_TEMP_DIR/user_key.pub
+PidFile none
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+SetEnv HOME=$REMOTE PATH=${REMOTE_PATH:-$PATH}
+CONFIG
+		# Not through bats' descriptor 3, which would keep bats waiting
+		# sshd runs each session from `/`, so its paths must be absolute
+		"$sshd" -D -f "$TEST_TEMP_DIR/sshd_config" -E "$TEST_TEMP_DIR/sshd.log" 3>&- &
+		SSHD_PID=$!
+		cat >ssh_config <<CONFIG
+Host buildbox
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $TEST_TEMP_DIR/user_key
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking no
+  UserKnownHostsFile /dev/null
+  LogLevel ERROR
+CONFIG
+		printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$client" "$TEST_TEMP_DIR/ssh_config" >bin/ssh
+		chmod +x bin/ssh
+		for _ in $(seq 1 10); do
+			if bin/ssh buildbox true 2>/dev/null; then
+				export PATH="$TEST_TEMP_DIR/bin:$PATH"
+				return
+			fi
+			# Another process has the port; try the next one
+			kill -0 "$SSHD_PID" 2>/dev/null || continue 2
+			sleep 0.3
+		done
+		break
+	done
+	skip "could not log in to a local sshd: $(tail -n 3 sshd.log)"
+}
+
+# Runs a command in `remote/app`. Most tests are about the connection rather
+# than the sandbox, which not every test machine can provide.
+remote() {
+	"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" "$@"
+}
+
+_require_sandbox() {
+	local output
+	if ! output="$("$FNOX_BIN" proxy run --sandbox -- true 2>&1)"; then
+		skip "sandbox unavailable: ${output:0:200}"
+	fi
+}
+
+# Starts a session in the background whose command starts a child, and sets
+# SESSION_PID, COMMAND_PIDS and SESSION_DIR.
+start_session() {
+	# Not through `remote`, so that SESSION_PID is fnox and not a subshell
+	"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- sh -c '
+		sleep 300 &
+		echo "$! $$" >pids.tmp
+		dirname "$SSL_CERT_FILE" >session_dir
+		mv pids.tmp pids
+		wait
+	' </dev/null >"$TEST_TEMP_DIR/session.log" 2>&1 3>&- &
+	SESSION_PID=$!
+	wait_for test -e "$REMOTE/app/pids"
+	read -ra COMMAND_PIDS <"$REMOTE/app/pids"
+	SESSION_DIR="$(cat "$REMOTE/app/session_dir")"
+	assert_dir_exists "$SESSION_DIR"
+}
+
+wait_for() {
+	for _ in $(seq 1 100); do
+		"$@" && return
+		sleep 0.1
+	done
+	echo "timed out waiting for: $*"
+	cat "$TEST_TEMP_DIR/session.log" 2>/dev/null
+	return 1
+}
+
+session_status() {
+	STATUS=0
+	wait "$SESSION_PID" || STATUS=$?
+}
+
+command_stopped() {
+	local pid
+	for pid in "${COMMAND_PIDS[@]}"; do
+		if kill -0 "$pid" 2>/dev/null; then
+			return 1
+		fi
+	done
+	[[ ! -e $SESSION_DIR ]]
+}
+
+@test "proxy ssh gives the remote command placeholders and its requests the real value" {
+	run remote --no-sandbox -- sh -c '
+		pwd
+		echo "token $API_TOKEN"
+		request() {
+			curl --noproxy "" -sS -o /dev/null -w "%{http_code}\n" "$@"
+		}
+		echo "allowed $(request -H "authorization: $API_TOKEN" https://127.0.0.1/allowed)"
+		echo "other path $(request -H "authorization: $API_TOKEN" https://127.0.0.1/other)"
+	'
+	assert_success
+	assert_line --partial "/remote/app"
+	assert_line --partial "token fnox_proxy_"
+	assert_line "allowed 502"
+	assert_line "other path 403"
+	# The audit line is printed on this side
+	assert_output --partial 'injected=["API_TOKEN"]'
+	refute_output --partial "real-secret-value"
+}
+
+@test "proxy ssh sends no real value to the remote machine" {
+	# Records everything the remote half is given, then runs it
+	cat >"$TEST_TEMP_DIR/bin/recorder" <<SCRIPT
+#!/bin/sh
+env >"$REMOTE/environment"
+echo "\$@" >"$REMOTE/arguments"
+tee "$REMOTE/received" | "$FNOX_BIN" "\$@"
+SCRIPT
+	chmod +x "$TEST_TEMP_DIR/bin/recorder"
+	export API_TOKEN="real-secret-value"
+	echo "  SendEnv API_TOKEN UNUSED" >>"$TEST_TEMP_DIR/ssh_config"
+	run "$FNOX_BIN" proxy ssh buildbox --dir app --no-sandbox --remote-fnox "$TEST_TEMP_DIR/bin/recorder" -- \
+		sh -c 'env >environment; curl --noproxy "" -sS -H "authorization: $API_TOKEN" https://127.0.0.1/allowed'
+	assert_success
+	assert_file_contains "$REMOTE/received" "fnox_proxy_"
+	run grep -rlE "real-secret-value|unused-secret-value|PRIVATE KEY" "$REMOTE"
+	assert_failure
+	# Nor are the rules or other secrets' names any of its business
+	run grep -E '"rules":\[\{|UNUSED' "$REMOTE/received"
+	assert_failure
+}
+
+@test "proxy ssh keeps the password and placeholders off every command line" {
+	run remote --no-sandbox -- sh -c '
+		password="${HTTPS_PROXY#http://fnox:}"
+		password="${password%@*}"
+		[ ${#password} -ge 32 ] || echo "no password"
+		# Built in, so that the search itself does not show up in ps
+		case "$(ps -A -o args)" in
+		*"$password"* | *"$API_TOKEN"*) echo exposed ;;
+		*proxy-remote*) echo hidden ;;
+		esac
+		ls -ld "$(dirname "$SSL_CERT_FILE")" | cut -c1-10
+	'
+	assert_success
+	assert_line "hidden"
+	assert_line "drwx------"
+	refute_line "exposed"
+	refute_line "no password"
+}
+
+@test "proxy ssh refuses remote requests without the password" {
+	run remote --no-sandbox -- sh -c '
+		address="${HTTPS_PROXY##*@}"
+		request() {
+			curl --noproxy "" -sS -o /dev/null -w "%{http_connect}\n" \
+				-x "$1" -H "authorization: $API_TOKEN" https://127.0.0.1/allowed 2>/dev/null
+		}
+		echo "none $(request "http://$address")"
+		echo "wrong $(request "http://fnox:wrong@$address")"
+		echo "right $(request "$HTTPS_PROXY")"
+	'
+	assert_success
+	assert_line "none 407"
+	assert_line "wrong 407"
+	assert_line "right 200"
+}
+
+@test "proxy ssh gives the command no second link and no MCP tools" {
+	run remote --no-sandbox -- sh -c '
+		for host in fnox-remote.invalid fnox-mcp.invalid; do
+			echo "$host $(curl --noproxy "" -sS -o /dev/null -w "%{http_connect}" "https://$host/" 2>/dev/null)"
+		done
+	'
+	assert_success
+	assert_line "fnox-remote.invalid 404"
+	assert_line "fnox-mcp.invalid 404"
+}
+
+@test "proxy ssh passes on the exit status, arguments and standard input" {
+	run remote --no-sandbox -- sh -c 'exit 42'
+	assert_failure 42
+	# ssh uses 255 for its own failures
+	run remote --no-sandbox -- sh -c 'exit 255'
+	assert_failure 255
+	refute_output --partial "lost the connection"
+	run remote --no-sandbox -- sh -c 'kill -TERM $$'
+	assert_failure 143
+
+	run remote --no-sandbox -- printf '[%s]' "two words" "it's" '$HOME'
+	assert_success
+	assert_output --partial "[two words][it's][\$HOME]"
+
+	run bash -c 'printf "line one\nline two" | "$0" "$@"' "$FNOX_BIN" \
+		proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- cat
+	assert_success
+	assert_line "line one"
+	assert_line "line two"
+}
+
+@test "proxy ssh revokes leases and leaves no files or processes behind" {
+	run remote --no-sandbox -- sh -c '
+		dirname "$SSL_CERT_FILE" >session_dir
+		sleep 300 >/dev/null 2>&1 &
+		echo $! >pids
+		curl --noproxy "" -sS -o /dev/null -H "private-token: $FORGE_TOKEN" https://127.0.0.1/allowed
+	'
+	assert_success
+	assert_output --partial 'injected=["lease:forge"]'
+	assert_equal "$(cat "$TEST_TEMP_DIR/revoked.log")" "remote-lease-1"
+	assert_not_exist "$(cat "$REMOTE/app/session_dir")"
+	run kill -0 "$(cat "$REMOTE/app/pids")"
+	assert_failure
+}
+
+@test "proxy ssh stops the remote command when the proxy is killed" {
+	start_session
+	kill -9 "$SESSION_PID"
+	wait_for command_stopped
+}
+
+@test "proxy ssh stops the remote command when the proxy stops answering" {
+	start_session
+	kill -STOP "$SESSION_PID"
+	wait_for command_stopped
+}
+
+@test "proxy ssh stops the remote command when it is terminated" {
+	start_session
+	kill -TERM "$SESSION_PID"
+	session_status
+	assert_equal "$STATUS" 143
+	wait_for command_stopped
+}
+
+@test "proxy ssh stops and fails when the connection is lost" {
+	start_session
+	# The ssh client is the session's only child
+	pkill -9 -P "$SESSION_PID"
+	session_status
+	assert_not_equal "$STATUS" 0
+	run cat "$TEST_TEMP_DIR/session.log"
+	assert_output --partial "lost the connection to buildbox"
+	wait_for command_stopped
+}
+
+@test "proxy ssh fails when the remote half is killed" {
+	start_session
+	pkill -9 -f "proxy-remote --socket" -P "$(ps -o ppid= -p "$(ps -o ppid= -p "${COMMAND_PIDS[1]}")")"
+	# Without a sandbox nothing on the remote is left to stop the command,
+	# which holds the connection open
+	kill -9 "${COMMAND_PIDS[@]}"
+	session_status
+	assert_not_equal "$STATUS" 0
+	run cat "$TEST_TEMP_DIR/session.log"
+	assert_output --partial "lost the connection to buildbox"
+}
+
+@test "proxy ssh reports a remote machine without fnox" {
+	run -127 "$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox /nonexistent/fnox -- touch ran
+	assert_equal "$status" 127
+	assert_output --partial "fnox was not found on this machine (looked for /nonexistent/fnox)"
+	assert_output --partial "the command was not started on buildbox"
+	assert_not_exist "$REMOTE/app/ran"
+}
+
+@test "proxy ssh does not run the command when the remote machine has no sandbox" {
+	[[ "$(uname)" == Linux ]] || skip "macOS always has sandbox-exec"
+	kill "$SSHD_PID"
+	mkdir "$TEST_TEMP_DIR/nobwrap"
+	local tool
+	for tool in sh rm touch; do
+		ln -s "$(command -v "$tool")" "$TEST_TEMP_DIR/nobwrap/$tool"
+	done
+	cd "$TEST_TEMP_DIR"
+	REMOTE_PATH="$TEST_TEMP_DIR/nobwrap" start_sshd
+	cd "$TRUSTED"
+	run remote -- touch ran
+	assert_failure 1
+	assert_output --partial 'needs `bwrap`'
+	assert_output --partial "the command was not started on buildbox"
+	assert_not_exist "$REMOTE/app/ran"
+}
+
+@test "proxy ssh needs a directory that exists" {
+	run "$FNOX_BIN" proxy ssh buildbox -- true
+	assert_failure
+	assert_output --partial "--dir"
+	run "$FNOX_BIN" proxy ssh buildbox --dir missing --remote-fnox "$FNOX_BIN" --no-sandbox -- true
+	assert_failure
+	assert_output --partial "cannot run in"
+	assert_output --partial "the command was not started on buildbox"
+}
+
+@test "proxy ssh sandboxes the remote command by default" {
+	_require_sandbox
+	echo "decoy-contents" >"$REMOTE/decoy.txt"
+	run remote -- sh -c '
+		touch inside && echo inside-ok
+		touch ../outside 2>/dev/null && echo outside-ok || echo outside-denied
+		cat ../decoy.txt 2>/dev/null | grep -q decoy && echo decoy-readable || echo decoy-hidden
+		request() {
+			curl -sS -o /dev/null -w "$1\n" "$2" "$3" -H "authorization: $API_TOKEN" \
+				https://127.0.0.1/allowed 2>/dev/null
+		}
+		echo "proxied $(request "%{http_code}" --noproxy "")"
+		exit 7
+	'
+	assert_failure 7
+	assert_line "inside-ok"
+	assert_line "outside-denied"
+	assert_line "decoy-hidden"
+	assert_line "proxied 502"
+	assert_output --partial 'injected=["API_TOKEN"]'
+}
+
+@test "proxy ssh gives a sandboxed command no direct network" {
+	_require_sandbox
+	# sshd's own port is open on this machine
+	local port
+	port="$(awk '/Port/ { print $2 }' "$TEST_TEMP_DIR/ssh_config")"
+	run remote -- bash -c "(exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && echo open || echo blocked"
+	assert_success
+	assert_line "blocked"
+}
+
+@test "proxy ssh stops a sandboxed command when the proxy is killed" {
+	_require_sandbox
+	"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" -- sh -c '
+		while :; do
+			sleep 0.2
+			echo tick >>ticks
+		done
+	' </dev/null >"$TEST_TEMP_DIR/session.log" 2>&1 3>&- &
+	SESSION_PID=$!
+	wait_for test -s "$REMOTE/app/ticks"
+	kill -9 "$SESSION_PID"
+	ticks_stopped() {
+		local before
+		before="$(wc -l <"$REMOTE/app/ticks")"
+		sleep 1
+		[[ "$(wc -l <"$REMOTE/app/ticks")" == "$before" ]]
+	}
+	wait_for ticks_stopped
+}
+
+@test "proxy ssh can use the landlock sandbox" {
+	local output
+	if ! output="$("$FNOX_BIN" proxy run --sandbox-backend landlock -- true 2>&1)"; then
+		skip "landlock sandbox unavailable: ${output:0:200}"
+	fi
+	[[ "$(uname)" == Linux ]] || skip "landlock is Linux-only"
+	run remote --sandbox-backend landlock -- sh -c '
+		(touch inside) 2>/dev/null && echo inside-ok || echo inside-denied
+		sleep 300 >/dev/null 2>&1 &
+		curl --noproxy "" -sS -o /dev/null -w "proxied %{http_code}\n" \
+			-H "authorization: $API_TOKEN" https://127.0.0.1/allowed 2>/dev/null
+		exit 9
+	'
+	assert_failure 9
+	assert_line "inside-denied"
+	assert_line "proxied 502"
+	assert_output --partial 'injected=["API_TOKEN"]'
+}

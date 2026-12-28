@@ -31,7 +31,7 @@ use crate::commands::Cli;
 use crate::config::{Config, ProxyConfig, all_config_filenames, uses_config_discovery};
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::proxy::{ProxyListener, RunningProxy};
+use crate::proxy::{ProxyEndpoint, ProxyListener};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -403,16 +403,28 @@ impl SandboxPolicy {
         proxy: &ProxyConfig,
         backend: SandboxBackend,
     ) -> Result<Self> {
-        let cwd = env::current_dir()
-            .and_then(std::fs::canonicalize)
-            .map_err(|error| {
-                FnoxError::Config(format!("failed to read the working directory: {error}"))
-            })?;
         let requested = Config::get_profiles(&cli.profile);
         // Profiles that the requested ones inherit have files of their own.
         let profile = config
             .resolve_profiles(&requested)
             .unwrap_or_else(|_| requested.clone());
+        Self::for_profiles(cli, config, proxy, backend, profile)
+    }
+
+    /// As [`SandboxPolicy::from_environment`], hiding the config files of
+    /// `profile`, which includes the inherited ones.
+    pub fn for_profiles(
+        cli: &Cli,
+        config: &Config,
+        proxy: &ProxyConfig,
+        backend: SandboxBackend,
+        profile: Vec<String>,
+    ) -> Result<Self> {
+        let cwd = env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .map_err(|error| {
+                FnoxError::Config(format!("failed to read the working directory: {error}"))
+            })?;
 
         let mut fnox_files = Vec::new();
         if uses_config_discovery(&cli.config) {
@@ -917,10 +929,12 @@ const SYSTEM_MOUNTS: &[&str] = &[
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
 ];
 
+/// `socket` is the proxy's, and the ones for `loopback_ports` are in `dir`.
 pub fn bwrap_args(
     policy: &SandboxPolicy,
     exe: &Path,
     socket: &Path,
+    dir: &Path,
     ca: &Path,
     command: &[String],
 ) -> Vec<OsString> {
@@ -982,17 +996,16 @@ pub fn bwrap_args(
             ]);
         }
     }
-    let dir = Path::new(SANDBOX_DIR);
-    let (bridge_exe, bridge_socket, bridge_ca) =
-        (dir.join("fnox"), dir.join("proxy.sock"), dir.join("ca.pem"));
+    let [bridge_exe, bridge_socket, bridge_ca] =
+        ["fnox", "proxy.sock", "ca.pem"].map(|name| Path::new(SANDBOX_DIR).join(name));
     push(&[s("--ro-bind"), exe.as_os_str(), bridge_exe.as_os_str()]);
     push(&[s("--bind"), socket.as_os_str(), bridge_socket.as_os_str()]);
     push(&[s("--ro-bind"), ca.as_os_str(), bridge_ca.as_os_str()]);
     for &port in &policy.loopback_ports {
         push(&[
             s("--bind"),
-            port_socket(socket, port).as_os_str(),
-            port_socket(&bridge_socket, port).as_os_str(),
+            port_socket(dir, port).as_os_str(),
+            port_socket(Path::new(SANDBOX_DIR), port).as_os_str(),
         ]);
     }
     for hidden in &policy.hide {
@@ -1036,10 +1049,9 @@ pub fn bwrap_args(
     args
 }
 
-/// The Unix socket that carries connections to the host's `port`, beside the
-/// proxy's `socket`.
-pub(crate) fn port_socket(socket: &Path, port: u16) -> PathBuf {
-    socket.with_file_name(format!("port-{port}.sock"))
+/// The Unix socket in `dir` that carries connections to the host's `port`.
+pub(crate) fn port_socket(dir: &Path, port: u16) -> PathBuf {
+    dir.join(format!("port-{port}.sock"))
 }
 
 /// Connections to forwarded ports that may be open at once.
@@ -1075,7 +1087,7 @@ impl Drop for Slot {
 /// namespace through a socket in `dir`, which `fnox sandbox-bridge` offers on
 /// the same port inside.
 #[cfg(target_os = "linux")]
-fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
+fn forward_ports(ports: &[u16], dir: &Path) -> Result<()> {
     // Each connection costs fnox two threads, outside the sandbox, so the
     // command only gets so many at once, over all the ports together.
     let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1089,7 +1101,7 @@ fn forward_ports(ports: &[u16], socket: &Path) -> Result<()> {
             )));
         }
         let listener =
-            std::os::unix::net::UnixListener::bind(port_socket(socket, port)).map_err(|error| {
+            std::os::unix::net::UnixListener::bind(port_socket(dir, port)).map_err(|error| {
                 FnoxError::Config(format!(
                     "failed to forward port {port} to the sandbox: {error}"
                 ))
@@ -1244,10 +1256,7 @@ impl Sandbox {
                                 "failed to create the sandbox directory: {error}"
                             ))
                         })?;
-                    forward_ports(
-                        &policy.loopback_ports,
-                        &socket_dir.path().join("proxy.sock"),
-                    )?;
+                    forward_ports(&policy.loopback_ports, socket_dir.path())?;
                     Backend::Bwrap { socket_dir }
                 }
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1301,7 +1310,7 @@ impl Sandbox {
     }
 
     /// Wraps `command` so it runs inside the sandbox.
-    pub fn launch(&self, running: &RunningProxy, command: &[String]) -> Result<Launch> {
+    pub fn launch(&self, proxy: &ProxyEndpoint, command: &[String]) -> Result<Launch> {
         #[cfg(target_os = "linux")]
         {
             match &self.backend {
@@ -1309,13 +1318,20 @@ impl Sandbox {
                     let exe = env::current_exe().map_err(|error| {
                         FnoxError::Config(format!("failed to locate the fnox executable: {error}"))
                     })?;
-                    let socket = socket_dir.path().join("proxy.sock");
-                    let args = bwrap_args(&self.policy, &exe, &socket, running.ca_path(), command);
+                    let socket = proxy.socket.as_ref().expect("bwrap needs a socket");
+                    let args = bwrap_args(
+                        &self.policy,
+                        &exe,
+                        socket,
+                        socket_dir.path(),
+                        &proxy.ca,
+                        command,
+                    );
                     let bridge: std::net::SocketAddr = ([127, 0, 0, 1], BRIDGE_PORT).into();
                     Ok(Launch {
                         program: "bwrap".into(),
                         args,
-                        proxy_url: running.session_url(bridge),
+                        proxy_url: proxy.session_url(bridge),
                         ca_path: Path::new(SANDBOX_DIR).join("ca.pem"),
                         mount_points: pending_mount_points(&self.policy),
                         env: Vec::new(),
@@ -1325,11 +1341,9 @@ impl Sandbox {
                 Backend::Landlock(confinement) => Ok(Launch {
                     program: command[0].clone().into(),
                     args: command[1..].iter().map(OsString::from).collect(),
-                    proxy_url: running
-                        .proxy_url()
-                        .expect("a loopback proxy has a proxy URL"),
+                    proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
                     // The CA's own directory is hidden with the rest of /tmp.
-                    ca_path: confinement.place_ca(running.ca_path())?,
+                    ca_path: confinement.place_ca(&proxy.ca)?,
                     mount_points: Vec::new(),
                     env: confinement.env(),
                 }),
@@ -1337,9 +1351,7 @@ impl Sandbox {
         }
         #[cfg(target_os = "macos")]
         {
-            let address = running
-                .local_addr()
-                .expect("a loopback proxy has an address");
+            let address = proxy.address.expect("a loopback proxy has an address");
             let mut args = vec![
                 OsString::from("-p"),
                 OsString::from(seatbelt_profile(&self.policy, address.port())),
@@ -1348,18 +1360,29 @@ impl Sandbox {
             Ok(Launch {
                 program: SANDBOX_EXEC.into(),
                 args,
-                proxy_url: running
-                    .proxy_url()
-                    .expect("a loopback proxy has a proxy URL"),
-                ca_path: running.ca_path().to_path_buf(),
+                proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
+                ca_path: proxy.ca.clone(),
                 mount_points: Vec::new(),
                 env: Vec::new(),
             })
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (running, command);
+            let _ = (proxy, command);
             unreachable!("prepare fails on this platform")
+        }
+    }
+
+    /// Whether every process of the command ends with the sandbox, as they do
+    /// in a PID namespace.
+    pub fn contains_processes(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self.backend, Backend::Bwrap { .. })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
 
@@ -1368,21 +1391,21 @@ impl Sandbox {
     pub fn confine(
         &self,
         command: &mut tokio::process::Command,
-        running: &RunningProxy,
+        proxy: &ProxyEndpoint,
     ) -> Result<()> {
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if let Backend::Landlock(confinement) = &self.backend {
-            let Some(std::net::SocketAddr::V4(proxy)) = running.local_addr() else {
+            let Some(std::net::SocketAddr::V4(proxy)) = proxy.address else {
                 return Err(FnoxError::Config(
                     "the landlock sandbox needs the proxy on 127.0.0.1".to_string(),
                 ));
             };
             return confinement.apply(command, proxy);
         }
-        let _ = (command, running);
+        let _ = (command, proxy);
         Ok(())
     }
 
@@ -1956,6 +1979,7 @@ key_file = { secret = "AGE_KEY_PATH" }
             policy,
             Path::new("/usr/bin/fnox"),
             Path::new("/tmp/fnox-sandbox-x/proxy.sock"),
+            Path::new("/tmp/fnox-sandbox-x"),
             Path::new("/tmp/fnox-proxy-ca.pem"),
             &["node".to_string(), "agent.js".to_string()],
         )

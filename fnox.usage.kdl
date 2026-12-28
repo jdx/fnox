@@ -1112,7 +1112,7 @@ cmd proxy help="Inject credentials into a command's HTTPS requests through a loc
     long_help #"""
 Inject credentials into a command's HTTPS requests through a local proxy
 
-`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. Both subcommands require a `[proxy]` table.
+`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. Every subcommand requires a `[proxy]` table.
 """#
     after_long_help #"""
 See also:
@@ -1181,8 +1181,86 @@ Which Linux sandbox to use; implies `--sandbox`
         complete command type=command_args
         example "fnox proxy run -- node agent.js" header="Run an agent behind the proxy"
     }
+    cmd ssh help="Run a command on another machine, with the proxy on this one" {
+        long_help #"""
+Run a command on another machine, with the proxy on this one
+
+Connects to HOST with `ssh` and runs COMMAND there with placeholders. Its requests come back through the SSH connection to the proxy on this machine, which holds the rules and the real credentials. HOST needs fnox, but no fnox config, provider or key.
+
+The command always runs in the sandbox that `fnox proxy run --sandbox` uses, with this config's `sandbox_*` settings applied on HOST, unless you pass `--no-sandbox`. If HOST can't provide the sandbox, the command does not run.
+
+If the proxy stops or the connection is lost, the command is stopped within a few seconds. fnox exits with the command's exit status. The command gets this command's standard input, but no terminal.
+
+Root on HOST, or anyone there who learns the session's password, can make the requests your rules allow for as long as the command runs. Unix only.
+"""#
+        after_long_help #"""
+See also:
+- On another machine: https://fnox.jdx.dev/guide/remote-proxy
+"""#
+        flag "-o --ssh-option" help="Option for `ssh`, as in `-o Port=2222`; can be repeated" var=#true {
+            long_help #"""
+Option for `ssh`, as in `-o Port=2222`; can be repeated
+
+Your `~/.ssh/config` applies too.
+"""#
+            arg <OPTION>
+        }
+        flag --dir help="Directory on HOST to run the command in, which it may write" required=#true {
+            long_help #"""
+Directory on HOST to run the command in, which it may write
+
+A relative path, or one that starts with `~/`, is in your home directory on HOST. Quote `~`, or your shell expands it on this machine.
+"""#
+            arg <PATH>
+        }
+        flag --no-sandbox help="Run the command without the sandbox" {
+            long_help #"""
+Run the command without the sandbox
+
+It can then use HOST's network directly and read your files there.
+"""#
+        }
+        flag --remote-fnox help="Path of fnox on HOST, if it isn't on the `PATH` that `ssh` gives" default=fnox {
+            arg <PATH>
+        }
+        flag --sandbox-backend help="Which sandbox to use if HOST runs Linux" {
+            long_help #"""
+Which sandbox to use if HOST runs Linux
+
+Overrides `sandbox_backend` in `[proxy]`.
+"""#
+            arg <SANDBOX_BACKEND> {
+                choices {
+                    choice bwrap help="bubblewrap: private network, process and mount namespaces. Needs unprivileged user namespaces."
+                    choice landlock help="Landlock and a seccomp filter, with no namespaces. fnox makes each of the command's connections itself and refuses all but the proxy. Needs Landlock ABI 6 (Linux 6.12) on x86_64 or aarch64."
+                }
+            }
+        }
+        flag "-h --help" help="Print help" action=help builtin=#true
+        arg <HOST> help="Where to run the command, as you would give it to `ssh`"
+        arg "[COMMAND]..." help="Command to run, with its arguments" double_dash=automatic {
+            long_help #"""
+Command to run, with its arguments
+
+It is run as given, without a shell on HOST.
+"""#
+        }
+        example "fnox proxy ssh buildbox --dir src/app -- cargo build" header="Build in ~/src/app on buildbox"
+        example "fnox proxy ssh me@buildbox -o Port=2222 --dir /srv/app -- ./deploy" header="Pass an option to ssh"
+    }
     example "fnox proxy rules" header="Check the rules"
     example "fnox proxy run -- node agent.js" header="Run a command behind the proxy"
+}
+cmd proxy-remote help="Internal command that `fnox proxy ssh` starts on the other machine" hide=#true {
+    long_help #"""
+Run a command here for `fnox proxy ssh` on another machine (internal)
+
+`fnox proxy ssh` starts this over SSH. It reads the command, placeholders and proxy password from standard input, runs the command in the sandbox with SOCKET as its only way out, and stops it when the proxy goes away. It reads no fnox config.
+"""#
+    flag --socket help="Unix socket that `ssh` forwards to the proxy" required=#true {
+        arg <PATH>
+    }
+    flag "-h --help" help="Print help" action=help builtin=#true
 }
 cmd push help="Copy secrets into write-only stores such as GitHub Actions or Vercel" {
     long_help #"""

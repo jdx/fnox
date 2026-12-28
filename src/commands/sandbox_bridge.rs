@@ -37,9 +37,10 @@ impl SandboxBridgeCommand {
             if self.command.is_empty() {
                 return Err(FnoxError::CommandNotSpecified);
             }
-            offer(self.port, self.socket.clone())?;
+            offer(listen(self.port)?, self.socket.clone())?;
             for &port in &self.forward {
-                offer(port, crate::sandbox::port_socket(&self.socket, port))?;
+                let dir = self.socket.parent().unwrap_or(std::path::Path::new("/"));
+                offer(listen(port)?, crate::sandbox::port_socket(dir, port))?;
             }
 
             let status = std::process::Command::new(&self.command[0])
@@ -66,12 +67,17 @@ impl SandboxBridgeCommand {
     }
 }
 
-/// Forwards `127.0.0.1:port` to the Unix socket for as long as the process
-/// runs.
 #[cfg(unix)]
-fn offer(port: u16, socket: PathBuf) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|error| FnoxError::Config(format!("failed to listen on port {port}: {error}")))?;
+pub(crate) fn listen(port: u16) -> Result<TcpListener> {
+    TcpListener::bind(("127.0.0.1", port))
+        .map_err(|error| FnoxError::Config(format!("failed to listen on port {port}: {error}")))
+}
+
+/// Forwards connections to `listener` to the Unix socket for as long as the
+/// process runs.
+#[cfg(unix)]
+pub(crate) fn offer(listener: TcpListener, socket: PathBuf) -> Result<()> {
+    let port = listener.local_addr().map_or(0, |address| address.port());
     accept_each(
         port,
         move || listener.accept(),

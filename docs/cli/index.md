@@ -114,6 +114,7 @@ Put fnox options before the `--` that starts a child command, as in `fnox -P pro
 - [`fnox proxy <SUBCOMMAND>`](/cli/proxy.md)
 - [`fnox proxy rules`](/cli/proxy/rules.md)
 - [`fnox proxy run [FLAGS] [COMMAND]…`](/cli/proxy/run.md)
+- [`fnox proxy ssh <FLAGS> <HOST> [COMMAND]…`](/cli/proxy/ssh.md)
 - [`fnox push [FLAGS] [KEYS]…`](/cli/push.md)
 - [`fnox reencrypt [FLAGS] [KEYS]…`](/cli/reencrypt.md)
 - [`fnox remove [FLAGS] [KEY]`](/cli/remove.md)

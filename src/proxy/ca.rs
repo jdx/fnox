@@ -61,7 +61,9 @@ impl CertificateAuthority {
     }
 }
 
-pub(super) fn write_trust_bundle(file: &mut impl Write, authority: &Certificate) -> Result<()> {
+/// Writes this machine's own roots and the proxy CA's certificate, given as
+/// PEM, to a file that clients can use as their CA bundle.
+pub fn write_trust_bundle(file: &mut impl Write, authority: &str) -> Result<()> {
     let native = rustls_native_certs::load_native_certs();
     if native.certs.is_empty() {
         return Err(proxy_error(format!(
@@ -80,7 +82,7 @@ pub(super) fn write_trust_bundle(file: &mut impl Write, authority: &Certificate)
         write_pem_certificate(file, certificate.as_ref())
             .map_err(|error| proxy_error(format!("failed to write native CA: {error}")))?;
     }
-    file.write_all(authority.pem().as_bytes())
+    file.write_all(authority.as_bytes())
         .map_err(|error| proxy_error(format!("failed to write proxy CA: {error}")))
 }
 

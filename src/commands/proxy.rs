@@ -8,7 +8,9 @@ use crate::secret_session::SecretSession;
 use indexmap::IndexMap;
 use std::process::Stdio;
 
-const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
+mod ssh;
+
+pub(crate) const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
     // A forwarded socket would hand the child the real values
     "FNOX_FORWARD_SOCK",
     "FNOX_AGE_KEY",
@@ -109,8 +111,9 @@ const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
 /// placeholder values. When the command sends a request that matches a
 /// `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the
 /// real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not
-/// sandbox the command unless you pass `--sandbox` to `run`. Both subcommands
-/// require a `[proxy]` table.
+/// sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh`
+/// keeps the proxy here and runs the command, sandboxed, on another machine.
+/// Every subcommand requires a `[proxy]` table.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox proxy rules", header = "Check the rules"),
@@ -143,6 +146,7 @@ enum ProxySubcommand {
     )]
     Rules,
     Run(ProxyRunCommand),
+    Ssh(ssh::ProxySshCommand),
 }
 
 /// Run a command with placeholder credentials behind the proxy
@@ -210,7 +214,10 @@ struct ProxyRunCommand {
 
 impl ProxyCommand {
     pub(crate) fn serves_connections(&self) -> bool {
-        matches!(self.command, ProxySubcommand::Run(_))
+        matches!(
+            self.command,
+            ProxySubcommand::Run(_) | ProxySubcommand::Ssh(_)
+        )
     }
 
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
@@ -225,6 +232,7 @@ impl ProxyCommand {
                 show_rules(proxy, &leases)
             }
             ProxySubcommand::Run(command) => command.run(cli, config).await,
+            ProxySubcommand::Ssh(command) => command.run(cli, config).await,
         }
     }
 }
@@ -371,6 +379,196 @@ fn collect_requested_secrets(
     Ok((requested, lease_inputs))
 }
 
+/// A proxy that is ready to start, and what its command must not inherit.
+struct Prepared {
+    plan: ProxyPlan,
+    session: std::sync::Arc<SecretSession>,
+    profile: Vec<String>,
+    /// Variables to remove from the environment of whatever fnox starts
+    scrub: Vec<String>,
+    guards: LeaseGuards,
+}
+
+/// Keeps the leases' parent credentials in this process's environment, and
+/// the files they name, for as long as leases can be minted or revoked.
+struct LeaseGuards {
+    _files: Vec<tempfile::NamedTempFile>,
+    _env: crate::lease::TempEnvGuard,
+}
+
+/// Resolves what the rules need and builds the proxy's plan.
+async fn prepare(cli: &Cli, config: &Config, proxy_config: &ProxyConfig) -> Result<Prepared> {
+    let profile = Config::get_profiles(&cli.profile);
+    let all_secrets = config.get_secrets(&profile)?;
+    let leases = config.get_leases(&profile)?;
+    let (requested, lease_inputs) =
+        collect_requested_secrets(config, &profile, proxy_config, &all_secrets, &leases)?;
+    let session = SecretSession::new(
+        config.clone(),
+        profile.clone(),
+        crate::daemon::ResolveContext::from_cli(cli),
+        crate::daemon::Purpose::Proxy,
+        all_secrets.clone(),
+    )
+    .with_write_target(cli.config.clone(), cli.write_profile.clone())
+    .with_walk_up(cli.walk_up);
+    // Proxy leases are always minted, so a left-out backend fails before
+    // any secret is resolved.
+    let rule_leases = rule_leases(proxy_config, &leases)?;
+    for lease in rule_leases.values() {
+        lease.ensure_in_build()?;
+    }
+    let resolved = session.resolve_now(&requested).await?;
+    // A rule secret without a value is pending: the child still gets its
+    // placeholder, and the proxy resolves it again when a request needs it
+    let values: IndexMap<String, String> = proxy_config
+        .rules
+        .iter()
+        .filter_map(|rule| {
+            let secret = rule.secret.as_ref()?;
+            let value = resolved.get(secret).cloned().flatten()?;
+            Some((secret.clone(), value))
+        })
+        .collect();
+
+    // Lease backends read their parent credentials from this process's
+    // environment, to mint leases during the run and revoke them at its
+    // end. The child never sees them: every secret is removed from its
+    // environment below.
+    let mut lease_env = crate::lease::TempEnvGuard::default();
+    let lease_values: IndexMap<String, Option<String>> = lease_inputs
+        .keys()
+        .filter_map(|name| Some((name.clone(), resolved.get(name)?.clone())))
+        .collect();
+    let lease_files =
+        crate::lease::set_secrets_as_env(&lease_values, &lease_inputs, &mut lease_env)?;
+    for (name, lease) in &rule_leases {
+        if let Some(missing) = lease.check_prerequisites() {
+            return Err(FnoxError::Config(format!(
+                "Proxy rule's lease '{name}' can't be minted: {missing}"
+            )));
+        }
+    }
+
+    // The ledger keeps a minted lease's credentials, encrypted, so it can
+    // still be revoked if this session can't revoke it
+    let encryption = if rule_leases.is_empty() {
+        None
+    } else {
+        match crate::lease::find_encryption_provider(config, &profile).await {
+            crate::lease::EncryptionProviderResult::Available(name, provider) => {
+                Some((name, std::sync::Arc::from(provider)))
+            }
+            crate::lease::EncryptionProviderResult::Unavailable(name, error) => {
+                tracing::debug!("encryption provider '{name}' is unavailable: {error}");
+                None
+            }
+            crate::lease::EncryptionProviderResult::NotConfigured => None,
+        }
+    };
+    let plan = ProxyPlan::with_leases(
+        proxy_config,
+        &values,
+        &leases,
+        crate::proxy::LeaseSetup {
+            ledger: Some(crate::lease::project_dir_from_config(config, &cli.config)),
+            encryption,
+            // The parent credentials fnox resolved, and the ones a lease
+            // backend reads from fnox's own environment instead
+            hidden: lease_values
+                .values()
+                .flatten()
+                .cloned()
+                .chain(rule_leases.values().flat_map(|lease| {
+                    lease
+                        .consumed_env_vars()
+                        .iter()
+                        .filter_map(|key| crate::env::var(key).ok())
+                }))
+                .collect(),
+        },
+    )?;
+    let session = std::sync::Arc::new(session);
+    plan.set_session(session.clone());
+    if fnox_core::audit::is_enabled(config) {
+        plan.set_audit_log(fnox_core::audit::log_path(config), profile.clone());
+    }
+    // Resolving later (a pending secret, or an MCP tool) must not prompt:
+    // the child owns the terminal now
+    crate::env::set_non_interactive(true);
+    for secret in plan.pending() {
+        tracing::warn!(
+            "fnox proxy: '{secret}' is not set; requests that need it are refused until it is (for example, run `fnox set {secret}`)"
+        );
+    }
+    // Do not inherit secrets already loaded by shell integration. Proxy
+    // rules add back placeholders for the explicitly brokered values.
+    let mut scrub: Vec<String> = all_secrets.keys().cloned().collect();
+    scrub.extend(
+        AMBIENT_CREDENTIAL_ENV_VARS
+            .iter()
+            .map(|key| key.to_string()),
+    );
+    for provider in config.get_providers(&profile)?.values() {
+        scrub.extend(
+            provider
+                .env_dependencies()
+                .iter()
+                .map(|key| key.to_string()),
+        );
+    }
+    // A lease's parent credential may come from fnox's own environment
+    for lease in rule_leases.values() {
+        scrub.extend(lease.consumed_env_vars().iter().map(|key| key.to_string()));
+    }
+    Ok(Prepared {
+        plan,
+        session,
+        profile,
+        scrub,
+        guards: LeaseGuards {
+            _files: lease_files,
+            _env: lease_env,
+        },
+    })
+}
+
+/// Points `command` at the proxy: the placeholders, the proxy URL and its CA.
+pub(crate) fn set_proxy_env(
+    command: &mut tokio::process::Command,
+    placeholders: &IndexMap<String, String>,
+    proxy_url: &str,
+    ca_path: &str,
+) {
+    command.env("FNOX_DAEMON", "off");
+    command.env("FNOX_NON_INTERACTIVE", "1");
+    command.envs(placeholders);
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        command.env(key, proxy_url);
+    }
+    command.env("NO_PROXY", "localhost,127.0.0.1,::1");
+    command.env("no_proxy", "localhost,127.0.0.1,::1");
+    command.env("NODE_USE_ENV_PROXY", "1");
+    for key in [
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+        "CARGO_HTTP_CAINFO",
+        "DENO_CERT",
+    ] {
+        command.env(key, ca_path);
+    }
+}
+
 impl ProxyRunCommand {
     fn sandbox_enabled(&self, proxy: &ProxyConfig) -> bool {
         self.sandbox || self.sandbox_backend.is_some() || (proxy.sandbox && !self.no_sandbox)
@@ -399,124 +597,29 @@ impl ProxyRunCommand {
         };
         // Before any secret is resolved into this process's memory.
         crate::proxy::deny_inspection();
-        let profile = Config::get_profiles(&cli.profile);
-        let all_secrets = config.get_secrets(&profile)?;
-        let leases = config.get_leases(&profile)?;
-        let (requested, lease_inputs) =
-            collect_requested_secrets(&config, &profile, proxy_config, &all_secrets, &leases)?;
-        let session = SecretSession::new(
-            config.clone(),
-            profile.clone(),
-            crate::daemon::ResolveContext::from_cli(cli),
-            crate::daemon::Purpose::Proxy,
-            all_secrets.clone(),
-        )
-        .with_write_target(cli.config.clone(), cli.write_profile.clone())
-        .with_walk_up(cli.walk_up);
-        // Proxy leases are always minted, so a left-out backend fails before
-        // any secret is resolved.
-        let rule_leases = rule_leases(proxy_config, &leases)?;
-        for lease in rule_leases.values() {
-            lease.ensure_in_build()?;
-        }
-        let resolved = session.resolve_now(&requested).await?;
-        // A rule secret without a value is pending: the child still gets its
-        // placeholder, and the proxy resolves it again when a request needs it
-        let values: IndexMap<String, String> = proxy_config
-            .rules
-            .iter()
-            .filter_map(|rule| {
-                let secret = rule.secret.as_ref()?;
-                let value = resolved.get(secret).cloned().flatten()?;
-                Some((secret.clone(), value))
-            })
-            .collect();
-
-        // Lease backends read their parent credentials from this process's
-        // environment, to mint leases during the run and revoke them at its
-        // end. The child never sees them: every secret is removed from its
-        // environment below.
-        let mut _lease_env = crate::lease::TempEnvGuard::default();
-        let lease_values: IndexMap<String, Option<String>> = lease_inputs
-            .keys()
-            .filter_map(|name| Some((name.clone(), resolved.get(name)?.clone())))
-            .collect();
-        let _lease_files =
-            crate::lease::set_secrets_as_env(&lease_values, &lease_inputs, &mut _lease_env)?;
-        for (name, lease) in &rule_leases {
-            if let Some(missing) = lease.check_prerequisites() {
-                return Err(FnoxError::Config(format!(
-                    "Proxy rule's lease '{name}' can't be minted: {missing}"
-                )));
-            }
-        }
-
-        // The ledger keeps a minted lease's credentials, encrypted, so it can
-        // still be revoked if this session can't revoke it
-        let encryption = if rule_leases.is_empty() {
-            None
-        } else {
-            match crate::lease::find_encryption_provider(&config, &profile).await {
-                crate::lease::EncryptionProviderResult::Available(name, provider) => {
-                    Some((name, std::sync::Arc::from(provider)))
-                }
-                crate::lease::EncryptionProviderResult::Unavailable(name, error) => {
-                    tracing::debug!("encryption provider '{name}' is unavailable: {error}");
-                    None
-                }
-                crate::lease::EncryptionProviderResult::NotConfigured => None,
-            }
-        };
-        let plan = ProxyPlan::with_leases(
-            proxy_config,
-            &values,
-            &leases,
-            crate::proxy::LeaseSetup {
-                ledger: Some(crate::lease::project_dir_from_config(&config, &cli.config)),
-                encryption,
-                // The parent credentials fnox resolved, and the ones a lease
-                // backend reads from fnox's own environment instead
-                hidden: lease_values
-                    .values()
-                    .flatten()
-                    .cloned()
-                    .chain(rule_leases.values().flat_map(|lease| {
-                        lease
-                            .consumed_env_vars()
-                            .iter()
-                            .filter_map(|key| crate::env::var(key).ok())
-                    }))
-                    .collect(),
-            },
-        )?;
-        let session = std::sync::Arc::new(session);
-        plan.set_session(session.clone());
-        if fnox_core::audit::is_enabled(&config) {
-            plan.set_audit_log(fnox_core::audit::log_path(&config), profile.clone());
-        }
-        // Resolving later (a pending secret, or an MCP tool) must not prompt:
-        // the child owns the terminal now
-        crate::env::set_non_interactive(true);
+        let Prepared {
+            plan,
+            session,
+            profile,
+            scrub,
+            guards: _guards,
+        } = prepare(cli, &config, proxy_config).await?;
         plan.set_mcp_service(mcp_service(
             session,
             config.mcp.clone().unwrap_or_default(),
             plan.handle(),
         ));
-        for secret in plan.pending() {
-            tracing::warn!(
-                "fnox proxy: '{secret}' is not set; requests that need it are refused until it is (for example, run `fnox set {secret}`)"
-            );
-        }
         let child_env = plan.child_env.clone();
         let listener = sandbox
             .as_ref()
             .map_or(ProxyListener::Loopback, Sandbox::listener);
         let running = RunningProxy::start(plan, listener).await?;
+        let endpoint = running.endpoint();
         let mut mount_points = Vec::new();
         let mut sandbox_env = Vec::new();
         let (program, args, proxy_url, ca_path) = match &sandbox {
             Some(sandbox) => {
-                let launch = sandbox.launch(&running, &self.command)?;
+                let launch = sandbox.launch(&endpoint, &self.command)?;
                 mount_points = launch.mount_points;
                 sandbox_env = launch.env;
                 (
@@ -548,24 +651,8 @@ impl ProxyRunCommand {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
-        // Do not inherit secrets already loaded by shell integration. Proxy
-        // rules add back placeholders for the explicitly brokered values.
-        for key in all_secrets.keys() {
+        for key in &scrub {
             command.env_remove(key);
-        }
-        for key in AMBIENT_CREDENTIAL_ENV_VARS {
-            command.env_remove(key);
-        }
-        for provider in config.get_providers(&profile)?.values() {
-            for dependency in provider.env_dependencies() {
-                command.env_remove(dependency);
-            }
-        }
-        // A lease's parent credential may come from fnox's own environment
-        for lease in rule_leases.values() {
-            for key in lease.consumed_env_vars() {
-                command.env_remove(key);
-            }
         }
         if sandbox.is_some() {
             for key in crate::sandbox::UNSET_ENV {
@@ -573,8 +660,6 @@ impl ProxyRunCommand {
             }
         }
         command.envs(sandbox_env);
-        command.env("FNOX_DAEMON", "off");
-        command.env("FNOX_NON_INTERACTIVE", "1");
         // `fnox mcp` in the child relays to the tools this process serves
         command.env(crate::proxy::MCP_RELAY_ENV, "1");
         command.env(crate::proxy::MCP_RELAY_PROFILE_ENV, profile.join(","));
@@ -582,36 +667,10 @@ impl ProxyRunCommand {
             crate::proxy::MCP_RELAY_WALK_UP_ENV,
             if cli.walk_up { "1" } else { "0" },
         );
-        for (key, placeholder) in child_env {
-            command.env(key, placeholder);
-        }
-        for key in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            command.env(key, &proxy_url);
-        }
-        command.env("NO_PROXY", "localhost,127.0.0.1,::1");
-        command.env("no_proxy", "localhost,127.0.0.1,::1");
-        command.env("NODE_USE_ENV_PROXY", "1");
-        for key in [
-            "SSL_CERT_FILE",
-            "NODE_EXTRA_CA_CERTS",
-            "REQUESTS_CA_BUNDLE",
-            "CURL_CA_BUNDLE",
-            "GIT_SSL_CAINFO",
-            "CARGO_HTTP_CAINFO",
-            "DENO_CERT",
-        ] {
-            command.env(key, &ca_path);
-        }
+        set_proxy_env(&mut command, &child_env, &proxy_url, &ca_path);
 
         if let Some(sandbox) = &sandbox {
-            sandbox.confine(&mut command, &running)?;
+            sandbox.confine(&mut command, &endpoint)?;
         }
 
         let outcome = if sandbox.is_some() {
