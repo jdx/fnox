@@ -2214,6 +2214,43 @@ fn substitutes_inside_a_basic_login() {
 }
 
 #[test]
+fn a_placeholder_can_be_a_whole_encoded_login() {
+    let generated = "fnox_proxy_0123456789abcdef01234567";
+    // It can be decoded too, so that doesn't tell the two forms apart
+    assert!(super::basic::BasicLogin::parse(&format!("Basic {generated}")).is_some());
+    for (placeholder, header, expected) in [
+        (
+            generated,
+            format!("Basic {generated}"),
+            "Basic bWU6cmVhbA==",
+        ),
+        // `QUJD` is `ABC` encoded, so this one spells it twice, once by accident
+        ("QUJD", basic("ABCQUJD:x"), &basic("ABCbWU6cmVhbA==:x")),
+    ] {
+        let mut config = config();
+        config.rules[0].placeholder = Some(placeholder.to_string());
+        let plan = ProxyPlan::new(
+            &config,
+            &[("GITHUB_TOKEN".to_string(), "bWU6cmVhbA==".to_string())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+        let mut headers = vec![("Authorization".to_string(), header)];
+        let (injected, _) = authorize(
+            &plan,
+            "api.github.com",
+            "GET",
+            "/repos/example/fnox",
+            &mut headers,
+        )
+        .unwrap();
+        assert_eq!(injected, ["GITHUB_TOKEN"]);
+        assert_eq!(headers[0].1, expected);
+    }
+}
+
+#[test]
 fn basic_logins_without_a_placeholder_are_unchanged() {
     for value in [
         basic("me:my-own-password")

@@ -112,10 +112,10 @@ fnox proxy run -- git \
 For a command that runs `git` itself, such as an agent, use Git's variables for the same two settings:
 
 ```sh
-export GIT_CONFIG_COUNT=2
-export GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0=
-export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
-fnox proxy run -- your-agent
+env GIT_CONFIG_COUNT=2 \
+  GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0= \
+  GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential' \
+  fnox proxy run -- your-agent
 ```
 
 - **The paths must match the remote's URL.** If your remote has no `.git` at the end, leave it out of the rule too.
