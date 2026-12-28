@@ -98,7 +98,7 @@ PidFile none
 StrictModes no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-SetEnv HOME=$REMOTE PATH=${REMOTE_PATH:-$PATH}
+SetEnv HOME=$REMOTE PATH=${REMOTE_PATH:-$PATH} ${REMOTE_ENV:-}
 CONFIG
 		# Not through bats' descriptor 3, which would keep bats waiting
 		# sshd runs each session from `/`, so its paths must be absolute
@@ -505,12 +505,36 @@ CONFIG
 	run remote -- true
 	chmod 755 "$REMOTE/app"
 	assert_failure
-	assert_output --partial "which key files to hide"
+	assert_output --partial "which credentials of this machine"
 	echo "not toml [" >"$REMOTE/.config/fnox/config.toml"
 	run remote -- touch ran
 	assert_failure
-	assert_output --partial "which key files to hide"
+	assert_output --partial "which credentials of this machine"
 	assert_not_exist "$REMOTE/app/ran"
+}
+
+@test "proxy ssh keeps variables named by the remote machine's own config from the command" {
+	kill "$SSHD_PID"
+	REMOTE_ENV="REMOTE_SECRET=remote-value-1 OTHER_SECRET=remote-value-2 API_TOKEN=remote-value-3 KEPT=kept-value"
+	cd "$TEST_TEMP_DIR"
+	start_sshd
+	cd "$TRUSTED"
+	cat >"$REMOTE/app/fnox.toml" <<CONFIG
+root = true
+[secrets]
+REMOTE_SECRET = { default = "" }
+CONFIG
+	printf '[secrets]\nOTHER_SECRET = { default = "" }\n' >"$REMOTE/app/fnox.other.toml"
+	run remote --no-sandbox -- env
+	assert_success
+	assert_line "KEPT=kept-value"
+	assert_line --partial "API_TOKEN="
+	refute_output --partial "remote-value"
+	_require_sandbox
+	run remote -- env
+	assert_success
+	assert_line "KEPT=kept-value"
+	refute_output --partial "remote-value"
 }
 
 @test "proxy ssh gives a sandboxed command no direct network" {

@@ -413,52 +413,15 @@ impl SandboxPolicy {
         Self::hiding(files, proxy, backend, cwd)
     }
 
-    /// For a command whose rules and profiles come from another machine: hides
-    /// the config and key files of every profile this machine has a config
-    /// for, as nothing says which of them matter, and those `profiles` would
-    /// have. An error if any config can't be read, since a file it names could
-    /// then stay readable.
+    /// For a command whose rules come from another machine, where `own` is
+    /// what this machine's config holds.
     #[cfg(unix)]
-    pub fn for_every_profile(
-        cli: &Cli,
+    pub fn for_remote_rules(
+        own: &OwnConfig,
         proxy: &ProxyConfig,
         backend: SandboxBackend,
-        profiles: &[String],
     ) -> Result<Self> {
-        let cwd = working_dir()?;
-        let mut files = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut names = vec!["default".to_string()];
-        names.extend(profiles.iter().cloned());
-        // Known by name even if its file is in a directory that can't be listed
-        names.extend(Config::get_profiles(&cli.profile));
-        names.extend(profiles_with_files(&cwd)?);
-        while let Some(name) = names.pop() {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            let given = name == "default" || profiles.contains(&name);
-            let profile = [name];
-            let unreadable = |error: FnoxError| {
-                FnoxError::Config(format!(
-                    "the sandbox cannot tell which key files to hide, because profile '{}' of this machine's own fnox config can't be read: {error}",
-                    profile[0]
-                ))
-            };
-            let config = match Config::load_smart_for_profiles(&cli.config, &profile) {
-                Ok(config) => config,
-                Err(FnoxError::ConfigNotFound { .. }) => Config::new(),
-                Err(error) => return Err(unreadable(error)),
-            };
-            let found = Self::fnox_files(cli, &config, &profile, &cwd).map_err(unreadable)?;
-            // A missing file is hidden by making an empty one for the session,
-            // which is not worth it for every profile there is.
-            files.extend(found.into_iter().filter(|file| given || file.exists()));
-            names.extend(config.profiles.keys().cloned());
-        }
-        let mut unique = std::collections::HashSet::new();
-        files.retain(|file| unique.insert(file.clone()));
-        Self::hiding(files, proxy, backend, cwd)
+        Self::hiding(own.files.clone(), proxy, backend, working_dir()?)
     }
 
     /// The config files of `profile`, which includes the inherited ones, and
@@ -541,6 +504,81 @@ impl SandboxPolicy {
     }
 }
 
+/// What this machine's own fnox config holds that a command run for another
+/// machine must not get.
+#[cfg(unix)]
+pub struct OwnConfig {
+    /// Config files, and the key files they name
+    files: Vec<PathBuf>,
+    /// Variables that can hold a secret or a provider's credentials
+    pub env: Vec<String>,
+}
+
+#[cfg(unix)]
+impl OwnConfig {
+    /// Covers every profile this machine has a config for, as nothing says
+    /// which of them matter, and `profiles`. An error if any config can't be
+    /// read, since what it names could then reach the command.
+    pub fn of_every_profile(cli: &Cli, profiles: &[String]) -> Result<Self> {
+        let cwd = working_dir()?;
+        let mut files = Vec::new();
+        let mut env = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut names = vec!["default".to_string()];
+        names.extend(profiles.iter().cloned());
+        // Known by name even if its file is in a directory that can't be listed
+        names.extend(Config::get_profiles(&cli.profile));
+        names.extend(profiles_with_files(&cwd)?);
+        while let Some(name) = names.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let given = name == "default" || profiles.contains(&name);
+            let profile = [name];
+            let unreadable = |error: FnoxError| {
+                FnoxError::Config(format!(
+                    "fnox cannot tell which credentials of this machine to hide, because profile '{}' of this machine's own fnox config can't be read: {error}",
+                    profile[0]
+                ))
+            };
+            let config = match Config::load_smart_for_profiles(&cli.config, &profile) {
+                Ok(config) => config,
+                Err(FnoxError::ConfigNotFound { .. }) => Config::new(),
+                Err(error) => return Err(unreadable(error)),
+            };
+            env.extend(credential_env(&config, &profile).map_err(unreadable)?);
+            let found =
+                SandboxPolicy::fnox_files(cli, &config, &profile, &cwd).map_err(unreadable)?;
+            // A missing file is hidden by making an empty one for the session,
+            // which is not worth it for every profile there is.
+            files.extend(found.into_iter().filter(|file| given || file.exists()));
+            names.extend(config.profiles.keys().cloned());
+        }
+        let mut unique = std::collections::HashSet::new();
+        files.retain(|file| unique.insert(file.clone()));
+        Ok(Self { files, env })
+    }
+}
+
+/// The variables that can hold a secret of `profile`, or the credentials of
+/// its providers and leases.
+#[cfg(unix)]
+fn credential_env(config: &Config, profile: &[String]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = config.get_secrets(profile)?.into_keys().collect();
+    for provider in config.get_providers(profile)?.values() {
+        names.extend(
+            provider
+                .env_dependencies()
+                .iter()
+                .map(|key| key.to_string()),
+        );
+    }
+    for lease in config.get_leases(profile)?.values() {
+        names.extend(lease.consumed_env_vars().iter().map(|key| key.to_string()));
+    }
+    Ok(names)
+}
+
 fn working_dir() -> Result<PathBuf> {
     env::current_dir()
         .and_then(std::fs::canonicalize)
@@ -559,6 +597,12 @@ fn profiles_with_files(cwd: &Path) -> Result<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid takes no arguments and always succeeds.
     let user = unsafe { libc::geteuid() };
+    let unsearchable = |dir: &Path, error: std::io::Error| {
+        FnoxError::Config(format!(
+            "fnox cannot tell which credentials of this machine to hide, because {} can't be searched for fnox configs: {error}",
+            dir.display()
+        ))
+    };
     let mut names = Vec::new();
     for dir in cwd
         .ancestors()
@@ -570,16 +614,14 @@ fn profiles_with_files(cwd: &Path) -> Result<Vec<String>> {
                 if std::fs::metadata(&dir)
                     .is_ok_and(|metadata| metadata.is_dir() && metadata.uid() == user) =>
             {
-                return Err(FnoxError::Config(format!(
-                    "the sandbox cannot tell which key files to hide, because {} can't be searched for fnox configs: {error}",
-                    dir.display()
-                )));
+                return Err(unsearchable(&dir, error));
             }
             Err(_) => continue,
         };
-        names.extend(
-            entries.filter_map(|entry| crate::config::profile_name_from_file(&entry.ok()?.path())),
-        );
+        for entry in entries {
+            let entry = entry.map_err(|error| unsearchable(&dir, error))?;
+            names.extend(crate::config::profile_name_from_file(&entry.path()));
+        }
     }
     Ok(names)
 }

@@ -7,7 +7,8 @@ use std::path::PathBuf;
 /// `fnox proxy ssh` starts this over SSH. It reads the command, placeholders
 /// and proxy password from standard input, runs the command in the sandbox with
 /// SOCKET as its only way out, and stops it when the proxy goes away. It needs
-/// no fnox config; if this machine has one, the sandbox hides its key files.
+/// no fnox config; if this machine has one, the command doesn't get the
+/// variables that config names, and the sandbox hides its key files.
 #[derive(Debug, usage_rs::Args)]
 pub struct ProxyRemoteCommand {
     /// Unix socket that `ssh` forwards to the proxy
@@ -38,7 +39,7 @@ mod remote {
     use crate::commands::proxy::{AMBIENT_CREDENTIAL_ENV_VARS, set_proxy_env};
     use crate::commands::sandbox_bridge::{listen, offer_at_most};
     use crate::proxy::{ProxyEndpoint, ProxyListener, RemoteLink, RemoteStart};
-    use crate::sandbox::{Sandbox, SandboxPolicy};
+    use crate::sandbox::{OwnConfig, Sandbox, SandboxPolicy};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
@@ -111,14 +112,11 @@ mod remote {
         drop(bundle);
 
         let cwd = enter(&start.dir)?;
+        let own = OwnConfig::of_every_profile(cli, &start.profiles)?;
         let sandbox = match &start.sandbox {
             Some(sandbox) => {
-                let policy = SandboxPolicy::for_every_profile(
-                    cli,
-                    &sandbox.settings,
-                    sandbox.backend,
-                    &start.profiles,
-                )?;
+                let policy =
+                    SandboxPolicy::for_remote_rules(&own, &sandbox.settings, sandbox.backend)?;
                 Some(Sandbox::prepare(policy, sandbox.backend)?)
             }
             None => {
@@ -158,7 +156,7 @@ mod remote {
                 let ca = launch.ca_path.to_string_lossy();
                 let mut command = tokio::process::Command::new(launch.program);
                 command.args(launch.args);
-                scrub(&mut command);
+                scrub(&mut command, &own);
                 for key in crate::sandbox::UNSET_ENV {
                     command.env_remove(key);
                 }
@@ -170,7 +168,7 @@ mod remote {
             None => {
                 let mut command = tokio::process::Command::new(&start.command[0]);
                 command.args(&start.command[1..]);
-                scrub(&mut command);
+                scrub(&mut command, &own);
                 let url = endpoint.proxy_url().expect("the relay has an address");
                 set_proxy_env(
                     &mut command,
@@ -385,8 +383,11 @@ mod remote {
     }
 
     /// Removes this machine's own credentials from the command's environment.
-    fn scrub(command: &mut tokio::process::Command) {
+    fn scrub(command: &mut tokio::process::Command, own: &OwnConfig) {
         for key in AMBIENT_CREDENTIAL_ENV_VARS {
+            command.env_remove(key);
+        }
+        for key in &own.env {
             command.env_remove(key);
         }
     }
@@ -527,24 +528,40 @@ mod remote {
 
     #[cfg(target_os = "linux")]
     fn processes() -> std::io::Result<Vec<Process>> {
-        Ok(std::fs::read_dir("/proc")?
-            .filter_map(|entry| {
-                let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
-                // The name in parentheses can hold anything, so the fields are
-                // read after its last `)`.
-                let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-                let end = stat.iter().rposition(|&byte| byte == b')')?;
-                let rest = std::str::from_utf8(&stat[end + 1..]).ok()?;
-                let mut fields = rest.split_ascii_whitespace();
-                let zombie = matches!(fields.next()?, "Z" | "X");
-                let parent = fields.next()?.parse().ok()?;
-                Some(Process {
-                    pid,
-                    parent,
-                    zombie,
-                })
+        let parse = |pid, stat: &[u8]| {
+            // The name in parentheses can hold anything, so the fields are
+            // read after its last `)`.
+            let end = stat.iter().rposition(|&byte| byte == b')')?;
+            let rest = std::str::from_utf8(&stat[end + 1..]).ok()?;
+            let mut fields = rest.split_ascii_whitespace();
+            let zombie = matches!(fields.next()?, "Z" | "X");
+            let parent = fields.next()?.parse().ok()?;
+            Some(Process {
+                pid,
+                parent,
+                zombie,
             })
-            .collect())
+        };
+        let mut processes = Vec::new();
+        for entry in std::fs::read_dir("/proc")? {
+            let name = entry?.file_name();
+            let Some(pid) = name.to_str().and_then(|name| name.parse().ok()) else {
+                continue;
+            };
+            match std::fs::read(format!("/proc/{pid}/stat")) {
+                Ok(stat) => processes.extend(parse(pid, &stat)),
+                // It has exited, or /proc hides it because it is another
+                // user's, which fnox could not stop either
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(libc::ENOENT | libc::ESRCH | libc::EPERM | libc::EACCES)
+                    ) => {}
+                // Such as no file descriptor left: the list would be incomplete
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(processes)
     }
 
     #[cfg(not(target_os = "linux"))]
