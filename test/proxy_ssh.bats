@@ -402,6 +402,8 @@ sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
 	assert_not_equal "$STATUS" 0
 	run cat "$TEST_TEMP_DIR/session.log"
 	assert_output --partial "lost the connection to buildbox"
+	# Nothing was left to remove it either
+	rm -rf "$SESSION_DIR"
 }
 
 @test "proxy ssh reports a remote machine without fnox" {
