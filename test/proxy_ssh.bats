@@ -297,6 +297,17 @@ SCRIPT
 	assert_line "line two"
 }
 
+@test "proxy ssh does not wait for input that never comes" {
+	command -v python3 >/dev/null 2>&1 || skip "python3 is needed to hold standard input open"
+	# A socket, as a tool that starts fnox may use, waits like a terminal does
+	run python3 -c 'import socket, subprocess, sys
+ours, theirs = socket.socketpair()
+sys.exit(subprocess.run(sys.argv[1:], stdin=theirs, timeout=30).returncode)' \
+		"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- echo started
+	assert_success
+	assert_line "started"
+}
+
 @test "proxy ssh revokes leases and leaves no files or processes behind" {
 	run remote --no-sandbox -- sh -c '
 		dirname "$SSL_CERT_FILE" >session_dir

@@ -67,4 +67,4 @@ fnox proxy ssh me@buildbox -o Port=2222 --dir /srv/app -- ./deploy
 
 ## See also
 
-- [On another machine](/guide/remote-proxy)
+- [Credential proxy over SSH](/guide/remote-proxy)

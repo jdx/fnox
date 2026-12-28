@@ -4032,7 +4032,7 @@
             "name": "ssh",
             "aliases": [],
             "hidden_aliases": [],
-            "after_help_long": "See also:\n- On another machine: https://fnox.jdx.dev/guide/remote-proxy",
+            "after_help_long": "See also:\n- Credential proxy over SSH: https://fnox.jdx.dev/guide/remote-proxy",
             "examples": [
               {
                 "code": "fnox proxy ssh buildbox --dir src/app -- cargo build",

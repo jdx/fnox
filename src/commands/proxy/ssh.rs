@@ -254,9 +254,26 @@ fn send_input(start: Vec<u8>, mut output: std::io::PipeWriter) -> Result<()> {
     std::thread::Builder::new()
         .name("fnox-proxy-input".to_string())
         .spawn(move || {
-            use std::io::Write;
-            if output.write_all(&start).is_ok() {
-                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut output);
+            use std::io::{Read, Write};
+            if output.write_all(&start).is_err() {
+                return;
+            }
+            // Not `std::io::copy`: on Linux it splices into the pipe, which
+            // locks the pipe while it waits for a terminal or a socket, so
+            // `ssh` could not read even the start message until then.
+            let mut stdin = std::io::stdin().lock();
+            let mut buffer = [0; 16 * 1024];
+            loop {
+                match stdin.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        if output.write_all(&buffer[..read]).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
             }
         })
         .map(drop)

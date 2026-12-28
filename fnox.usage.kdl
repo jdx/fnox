@@ -1195,7 +1195,7 @@ Root on HOST, or anyone there who learns the session's password, can make the re
 """#
         after_long_help #"""
 See also:
-- On another machine: https://fnox.jdx.dev/guide/remote-proxy
+- Credential proxy over SSH: https://fnox.jdx.dev/guide/remote-proxy
 """#
         flag "-o --ssh-option" help="Option for `ssh`, as in `-o Port=2222`; can be repeated" var=#true {
             long_help #"""
