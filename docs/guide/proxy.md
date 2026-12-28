@@ -78,7 +78,9 @@ Some clients send the token as a password: `git`, `curl -u`, and any URL with a 
 fnox proxy run -- sh -c 'curl -u "me:$JENKINS_TOKEN" https://jenkins.example.com/job/app/build -X POST'
 ```
 
-The placeholder can be the password or the username, because some services take an API key as the username with an empty password. All the other checks are the same: it must be in the rule's header, on an allowed method and path, and appear only once. fnox refuses the request if the login has no `:`, or if a value used as the username has one. A Basic login without a placeholder is sent unchanged. If a response echoes the encoded login, fnox replaces the part that encodes the real value.
+The placeholder can be the password or the username, because some services take an API key as the username with an empty password. All the other checks are the same: it must be in the rule's header, on an allowed method and path, and appear only once. fnox refuses the request if the login has no `:`, or if a value used as the username has one. A Basic login without a placeholder is sent unchanged.
+
+If a response echoes the encoded login, fnox replaces the part that encodes the real value, with two limits. Up to 4 bits of the value can remain visible at each end, because Base64 mixes neighboring bytes. A value shorter than 4 bytes is redacted only when it isn't encoded.
 
 ### Git over HTTPS
 

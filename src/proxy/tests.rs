@@ -2353,3 +2353,54 @@ fn redacts_an_echoed_basic_login() {
         assert_eq!(whole, redacted.as_bytes());
     }
 }
+
+#[test]
+fn encoding_a_login_again_does_not_spell_another_placeholder() {
+    for basic_first in [true, false] {
+        let mut config = config();
+        config.rules[0].placeholder = Some("first_placeholder".to_string());
+        config.rules.push(ProxyRule {
+            secret: Some("OTHER".to_string()),
+            header: Some("x-key".to_string()),
+            // How `AAA` starts a login
+            placeholder: Some("QUFB".to_string()),
+            ..config.rules[0].clone()
+        });
+        if !basic_first {
+            config.rules.reverse();
+        }
+        let values = [
+            ("GITHUB_TOKEN".to_string(), "AAA".to_string()),
+            ("OTHER".to_string(), "bbb".to_string()),
+        ];
+        let plan = ProxyPlan::new(&config, &values.into_iter().collect()).unwrap();
+        let mut headers = login_headers("first_placeholder:password");
+        headers.push(("x-key".to_string(), "QUFB".to_string()));
+        let target = "/repos/example/fnox";
+        authorize(&plan, "api.github.com", "GET", target, &mut headers).unwrap();
+        assert_eq!(headers[0].1, basic("AAA:password"));
+        assert_eq!(headers[1].1, "bbb");
+    }
+}
+
+#[test]
+fn redacts_overlapping_matches_whole() {
+    let redaction = |value: &str, placeholder: &str| Redaction {
+        value: value.as_bytes().to_vec(),
+        placeholder: placeholder.as_bytes().to_vec(),
+        lenient: false,
+    };
+    let redactions = [
+        redaction("overlapped", "[A]"),
+        redaction("ped-value", "[B]"),
+        redaction("value-tail", "[C]"),
+    ];
+    let body = b"x overlapped-value-tail y ped-value overlappedoverlapped";
+    let whole = redact_bytes(body, &redactions);
+    assert_eq!(whole, b"x [A] y [B] [A][A]");
+    for first in 0..=body.len() {
+        for second in first..=body.len() {
+            assert_eq!(redact_streamed(body, &[first, second], &redactions), whole);
+        }
+    }
+}

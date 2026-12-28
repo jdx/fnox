@@ -507,6 +507,9 @@ impl ProxyPolicy {
 
         let mut injected = Vec::new();
         let mut checked = HashSet::new();
+        // Placeholders are looked for in the headers as they came: encoding a
+        // login again can spell another one by accident.
+        let original = headers.to_vec();
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
@@ -517,7 +520,7 @@ impl ProxyPolicy {
                 in_headers,
                 in_path,
                 total: occurrences,
-            } = Occurrences::count(&rule.placeholder, headers, &path, &query);
+            } = Occurrences::count(&rule.placeholder, &original, &path, &query);
             if occurrences == 0 {
                 continue;
             }
@@ -568,23 +571,33 @@ impl ProxyPolicy {
                 return Err(outside());
             }
             if in_headers > 0 {
-                let (header_name, header_value) = headers
-                    .iter_mut()
-                    .find(|(_, value)| header_occurrences(value, &rule.placeholder) > 0)
+                let index = original
+                    .iter()
+                    .position(|(_, value)| header_occurrences(value, &rule.placeholder) > 0)
                     .expect("placeholder occurrence was counted");
+                let (header_name, original_value) = &original[index];
                 if !allows(
                     &|target| matches!(target, Target::Header(name) if header_name.eq_ignore_ascii_case(name)),
                 ) {
                     return Err(outside());
                 }
-                if !header_accepts(header_value, &rule.placeholder) {
-                    return Err(proxy_error(format!(
+                let malformed = || {
+                    proxy_error(format!(
                         "placeholder for '{}' is in a malformed Basic login",
                         rule.source.name()
-                    )));
+                    ))
+                };
+                if !header_accepts(original_value, &rule.placeholder) {
+                    return Err(malformed());
                 }
-                *header_value = header_replaced(header_value, &rule.placeholder, &value()?)
+                let value = value()?;
+                let as_written = original_value.contains(&rule.placeholder);
+                let header_value = &mut headers[index].1;
+                *header_value = header_replaced(header_value, &rule.placeholder, &value, as_written)
                     .ok_or_else(|| {
+                        if as_written || !value.contains(':') {
+                            return malformed();
+                        }
                         proxy_error(format!(
                             "the value of '{}' has a colon, so it can't be the username of a Basic login",
                             rule.source.name()
@@ -653,11 +666,18 @@ fn header_accepts(value: &str, placeholder: &str) -> bool {
         || BasicLogin::parse(value).is_some_and(|login| login.accepts(placeholder))
 }
 
-/// A header value with its placeholder replaced, as written or inside a Basic
-/// login, which is encoded again
-fn header_replaced(header: &str, placeholder: &str, value: &str) -> Option<String> {
-    if header.contains(placeholder) {
-        return Some(header.replacen(placeholder, value, 1));
+/// A header value with its placeholder replaced, `as_written` or else inside a
+/// Basic login, which is encoded again
+fn header_replaced(
+    header: &str,
+    placeholder: &str,
+    value: &str,
+    as_written: bool,
+) -> Option<String> {
+    if as_written {
+        return header
+            .contains(placeholder)
+            .then(|| header.replacen(placeholder, value, 1));
     }
     BasicLogin::parse(header)?.replaced(placeholder, value)
 }
@@ -762,7 +782,7 @@ pub(super) fn redact_string(value: &str, redactions: &[Redaction]) -> String {
 
 pub(super) fn redact_bytes(input: &[u8], redactions: &[Redaction]) -> Vec<u8> {
     let mut output = Vec::with_capacity(input.len());
-    redact_into(input, redactions, 0, &mut output);
+    redact_into(input, redactions, 0, &mut 0, &mut output);
     output
 }
 
@@ -775,6 +795,9 @@ pub(super) fn redact_bytes(input: &[u8], redactions: &[Redaction]) -> Vec<u8> {
 #[derive(Default)]
 pub(super) struct StreamRedactor {
     pending: Vec<u8>,
+    /// How many bytes at the start of `pending` belong to a match whose
+    /// placeholder has been written
+    covered: usize,
 }
 
 impl StreamRedactor {
@@ -788,14 +811,22 @@ impl StreamRedactor {
             .unwrap_or(0);
         self.pending.extend_from_slice(chunk);
         let mut output = Vec::with_capacity(self.pending.len());
-        let consumed = redact_into(&self.pending, redactions, longest, &mut output);
+        let consumed = redact_into(
+            &self.pending,
+            redactions,
+            longest,
+            &mut self.covered,
+            &mut output,
+        );
         self.pending.drain(..consumed);
         output
     }
 
     /// Redacts the held-back tail at the end of the body.
-    pub(super) fn finish(self, redactions: &[Redaction]) -> Vec<u8> {
-        redact_bytes(&self.pending, redactions)
+    pub(super) fn finish(mut self, redactions: &[Redaction]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(self.pending.len());
+        redact_into(&self.pending, redactions, 0, &mut self.covered, &mut output);
+        output
     }
 }
 
@@ -804,10 +835,14 @@ impl StreamRedactor {
 /// turn into a match; pass 0 for input that is complete. A match never reads
 /// past [`Redaction::max_match_len`] bytes, and no match path runs out of
 /// input before the stop, so each decision is the one the whole body gives.
+///
+/// Matches that overlap are replaced as one, so that none leaves the rest of
+/// another behind. `covered` is how much of `input` the matches so far take up.
 fn redact_into(
     input: &[u8],
     redactions: &[Redaction],
     longest: usize,
+    covered: &mut usize,
     output: &mut Vec<u8>,
 ) -> usize {
     let mut offset = 0;
@@ -820,16 +855,19 @@ fn redact_into(
         {
             break;
         }
-        if let Some((redaction, length)) = redactions
-            .iter()
-            .find_map(|redaction| redaction.match_len(rest).map(|length| (redaction, length)))
-        {
-            output.extend_from_slice(&redaction.placeholder);
-            offset += length;
-        } else {
-            output.push(input[offset]);
-            offset += 1;
+        for redaction in redactions {
+            if let Some(length) = redaction.match_len(rest) {
+                if *covered == 0 {
+                    output.extend_from_slice(&redaction.placeholder);
+                }
+                *covered = length.max(*covered);
+            }
         }
+        if *covered == 0 {
+            output.push(input[offset]);
+        }
+        *covered = covered.saturating_sub(1);
+        offset += 1;
     }
     offset
 }

@@ -97,11 +97,15 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// for each position `value` can start at within a group of three bytes, and
 /// more if the URL-safe alphabet writes it differently. The characters at
 /// either end that also depend on the neighboring bytes are left out; they
-/// give away at most 4 bits each.
+/// give away at most 4 bits each. A form is never shorter than `value`, so it
+/// is no more likely than `value` itself to match unrelated text.
 pub(super) fn encoded_forms(value: &[u8]) -> Vec<Vec<u8>> {
-    /// Shorter ones would match unrelated text
+    /// In bytes. Shorter values would match unrelated text.
     const SHORTEST: usize = 4;
     let mut forms = Vec::new();
+    if value.len() < SHORTEST {
+        return forms;
+    }
     for before in 0..3 {
         let mut bytes = vec![0; before];
         bytes.extend_from_slice(value);
@@ -112,7 +116,7 @@ pub(super) fn encoded_forms(value: &[u8]) -> Vec<Vec<u8>> {
         for engine in [&STANDARD, &URL_SAFE] {
             let encoded = engine.encode(&bytes).into_bytes();
             let form = encoded[start.min(end)..end].to_vec();
-            if form.len() >= SHORTEST && !forms.contains(&form) {
+            if !forms.contains(&form) {
                 forms.push(form);
             }
         }
@@ -200,8 +204,9 @@ mod tests {
 
     #[test]
     fn encoded_forms_match_whatever_surrounds_the_value() {
-        for value in ["real-token", "s3cr3t?>~\u{ff}", "abcde"] {
+        for value in ["real-token", "s3cr3t?>~\u{ff}", "abcde", "abcd"] {
             let forms = encoded_forms(value.as_bytes());
+            assert!(forms.iter().all(|form| form.len() >= value.len()));
             for before in ["", "a", "ab", "abc", "user:", "me@x:"] {
                 for after in ["", "z", "zz", ":x"] {
                     for engine in [&STANDARD, &URL_SAFE] {
@@ -216,6 +221,6 @@ mod tests {
                 }
             }
         }
-        assert!(encoded_forms(b"ab").is_empty());
+        assert!(encoded_forms(b"abc").is_empty());
     }
 }
