@@ -114,24 +114,27 @@ fn of_provider(
         let resolved = crate::config_path::resolve_relative_to_file(path, source.as_deref());
         files.push(expand(&resolved.to_string_lossy(), &env::HOME_DIR, cwd));
     };
+    let not_a_path = |field: &str| {
+        FnoxError::Config(format!(
+            "provider '{name}' sets {field} to something other than a path, \
+             so the sandbox cannot tell which file to hide; use a literal path"
+        ))
+    };
     for field in fields_of(PROVIDER_FILES, &entry) {
         match entry.get(field) {
             None | Some(serde_json::Value::Null) => {}
             Some(serde_json::Value::String(path)) => add(path, source(field, None)),
-            // Its other values refer to a provider, not a file
             Some(serde_json::Value::Object(table)) if *field == "identities" => {
                 for (key, value) in table {
-                    if let Some(path) = value.as_str() {
-                        add(path, source(field, Some(key)));
+                    match value.as_str() {
+                        Some(path) => add(path, source(field, Some(key))),
+                        // The identity itself comes from another provider
+                        None if value.get("provider").is_some() => {}
+                        None => return Err(not_a_path(&format!("{field}.{key}"))),
                     }
                 }
             }
-            Some(_) => {
-                return Err(FnoxError::Config(format!(
-                    "provider '{name}' sets {field} to something other than a path, \
-                     so the sandbox cannot tell which file to hide; use a literal path"
-                )));
-            }
+            Some(_) => return Err(not_a_path(field)),
         }
     }
     Ok(files)
@@ -419,11 +422,32 @@ TOKEN = { provider = "age", source = "token.enc" }
 
     #[test]
     fn a_file_that_is_not_a_path_is_an_error() {
-        let config: Config = toml_edit::de::from_str(
-            "[providers.it]\ntype = \"keepass\"\ndatabase = { secret = \"PATH\" }\n",
-        )
-        .unwrap();
-        let error = of_profile(&config, &[], Path::new("/work")).unwrap_err();
-        assert!(error.to_string().contains("database"), "{error}");
+        for (field, provider) in [
+            (
+                "database",
+                "type = \"keepass\"\ndatabase = { secret = \"PATH\" }",
+            ),
+            (
+                "identities.work",
+                "type = \"age\"\nrecipients = [\"age1example\"]\n\
+                 identities = { work = { secret = \"PATH\" } }",
+            ),
+        ] {
+            let config: Config =
+                toml_edit::de::from_str(&format!("[providers.it]\n{provider}\n")).unwrap();
+            let error = of_profile(&config, &[], Path::new("/work")).unwrap_err();
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_identity_from_a_provider_names_no_file() {
+        assert!(
+            collected(
+                "[providers.it]\ntype = \"age\"\nrecipients = [\"age1example\"]\n\
+                 identities = { work = { provider = \"keychain\", value = \"key\" } }\n"
+            )
+            .is_empty()
+        );
     }
 }
