@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
 use tokio::io::AsyncBufRead;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// How long to keep reading a body nobody wants after answering early.
 /// Closing with unread data can reset the connection, and the client would
@@ -34,32 +34,66 @@ pub(super) fn streamed_body() -> (BodySender, reqwest::Body) {
     (sender, reqwest::Body::wrap_stream(pieces))
 }
 
-/// Reads the client's body to its end and passes it to `upstream`. Once that
-/// stops taking the body, the rest is read and dropped. Returns the body with
-/// an error, so the client can be answered with [`reject`].
+/// How far the client's answer is while its body may still be arriving
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Progress {
+    Unanswered,
+    Answering,
+    Answered,
+}
+
+/// Reads the client's body to its end and passes it to `upstream`.
+///
+/// Until the client is being answered, an error ends this, and is returned
+/// with the body so that [`reject`] can answer. After that, everything the
+/// client sends is read whatever happens to it, since a client may read
+/// nothing until it has sent it all: once the upstream stops taking the body,
+/// or the body is over its limit, the rest is dropped.
 pub(super) async fn send_body<R>(
     mut body: BodyReader<R>,
-    mut upstream: Option<BodySender>,
+    upstream: BodySender,
+    mut progress: watch::Receiver<Progress>,
 ) -> std::result::Result<(), (HttpReadError, BodyReader<R>)>
 where
     R: AsyncBufRead + Unpin,
 {
+    let mut passing = true;
     loop {
         let piece = match body.next().await {
-            Ok(Some(piece)) => piece,
-            Ok(None) => break,
+            Ok(piece) => piece,
+            Err(HttpReadError::BodyTooLarge { .. })
+                if *progress.borrow() > Progress::Unanswered =>
+            {
+                passing = false;
+                body.lift_limit();
+                continue;
+            }
             Err(error) => return Err((error, body)),
         };
-        if let Some(sender) = &upstream
-            && sender.send(Some(piece)).await.is_err()
-        {
-            upstream = None;
+        let ended = piece.is_none();
+        if passing {
+            passing = tokio::select! {
+                sent = upstream.send(piece) => sent.is_ok(),
+                () = no_longer_wanted(&mut progress) => false,
+            };
+        }
+        if ended {
+            break;
         }
     }
-    if let Some(sender) = upstream {
-        let _ = sender.send(None).await;
+    if !passing {
+        // Dropping `upstream` aborts the request, and the answer with it
+        let _ = progress.wait_for(|p| *p == Progress::Answered).await;
     }
     Ok(())
+}
+
+/// Resolves once an upstream that isn't taking the body can be taken to have
+/// stopped reading: when it has answered, or some time after it began to.
+async fn no_longer_wanted(progress: &mut watch::Receiver<Progress>) {
+    let _ = progress.wait_for(|p| *p > Progress::Unanswered).await;
+    let answered = progress.wait_for(|p| *p == Progress::Answered);
+    let _ = tokio::time::timeout(LINGER, answered).await;
 }
 
 /// Finishes `answer` while the client may still be sending its body. A client
@@ -68,16 +102,19 @@ where
 pub(super) async fn answer_during<T, U>(
     answer: impl Future<Output = T>,
     upload: impl Future<Output = U>,
+    progress: &watch::Sender<Progress>,
 ) -> T {
     let mut answer = pin!(answer);
     let mut upload = pin!(upload);
     let mut uploading = true;
+    progress.send_replace(Progress::Answering);
     let answered = loop {
         tokio::select! {
             answered = &mut answer => break answered,
             _ = &mut upload, if uploading => uploading = false,
         }
     };
+    progress.send_replace(Progress::Answered);
     if uploading {
         let _ = tokio::time::timeout(LINGER, upload).await;
     }
@@ -101,5 +138,7 @@ where
         return answer.await;
     };
     body.lift_limit();
-    answer_during(answer, send_body(body, None)).await
+    let discard = async { while let Ok(Some(_)) = body.next().await {} };
+    let (progress, _) = watch::channel(Progress::Unanswered);
+    answer_during(answer, discard, &progress).await
 }

@@ -236,6 +236,44 @@ async fn an_early_answer_reaches_a_client_that_is_still_sending() {
     assert!(response.ends_with("\r\n0\r\n\r\n"), "{response}");
 }
 
+/// The server answers and stops reading, and the client sends more than the
+/// connections between them hold before it reads the answer.
+async fn answer_during_an_upload_nobody_reads(answer: &str, limit: Option<u64>) {
+    let mut setup = Setup::start(limit).await;
+    setup.send(CHUNKED).await;
+    setup.send("\r\n5\r\nhello\r\n").await;
+    let (mut upstream, _) = setup.upstream().await;
+    respond(&mut upstream, "401 Unauthorized", answer).await;
+    // The answer has started, so from here on nothing may replace it
+    let mut status = [0; 12];
+    soon(setup.client.read_exact(&mut status)).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 401");
+    let chunk = format!("100000\r\n{}\r\n", "x".repeat(1 << 20));
+    for _ in 0..24 {
+        setup.send(&chunk).await;
+    }
+    setup.send("0\r\n\r\n").await;
+    let response = setup.response().await;
+    let received = response.matches('?').count();
+    assert_eq!(received, answer.len());
+    assert!(response.ends_with("\r\n0\r\n\r\n"), "{response}");
+}
+
+#[tokio::test]
+async fn a_short_answer_ends_an_upload_the_server_no_longer_reads() {
+    answer_during_an_upload_nobody_reads("???", None).await;
+}
+
+#[tokio::test]
+async fn a_long_answer_survives_an_upload_the_server_no_longer_reads() {
+    answer_during_an_upload_nobody_reads(&"?".repeat(200_000), None).await;
+}
+
+#[tokio::test]
+async fn a_long_answer_survives_an_upload_that_goes_over_the_limit() {
+    answer_during_an_upload_nobody_reads(&"?".repeat(200_000), Some(1 << 20)).await;
+}
+
 #[tokio::test]
 async fn a_refusal_reaches_a_client_that_is_still_sending() {
     let mut setup = Setup::start(None).await;

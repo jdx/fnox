@@ -554,12 +554,10 @@ where
         }
         outbound = outbound.header(&name, &value);
     }
-    let mut upstream = None;
+    let (upstream, pieces) = streamed_body();
     outbound = if framing == BodyFraming::Length(0) {
         outbound.body(Vec::new())
     } else {
-        let (sender, pieces) = streamed_body();
-        upstream = Some(sender);
         // Without it the body is sent chunked
         if let BodyFraming::Length(length) = framing {
             outbound = outbound.header("content-length", length);
@@ -569,7 +567,8 @@ where
     if waits {
         write_flushed(stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
     }
-    let mut upload = std::pin::pin!(send_body(body, upstream).fuse());
+    let (progress, watching) = tokio::sync::watch::channel(Progress::Unanswered);
+    let mut upload = std::pin::pin!(send_body(body, upstream, watching).fuse());
     let mut sending = std::pin::pin!(outbound.send());
     let sent = loop {
         tokio::select! {
@@ -598,7 +597,7 @@ where
             // reqwest errors embed the request URL, which can carry a query secret.
             tracing::debug!("upstream request failed: {}", error.without_url());
             let answer = write_error(stream, 502, "upstream request failed");
-            return answer_during(answer, upload).await;
+            return answer_during(answer, upload, &progress).await;
         }
     };
     let status = response.status();
@@ -612,7 +611,7 @@ where
             502,
             "upstream returned an encoded response that cannot be safely redacted",
         );
-        return answer_during(answer, upload).await;
+        return answer_during(answer, upload, &progress).await;
     }
     let has_body = method_has_response_body(&request.method, status);
     let answer = write_streamed_response(
@@ -623,7 +622,7 @@ where
         || policy.redactions(),
         &mut response,
     );
-    answer_during(answer, upload).await
+    answer_during(answer, upload, &progress).await
 }
 
 /// Whether a response to `method` with `status` carries a body to frame.
