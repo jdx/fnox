@@ -688,12 +688,13 @@ where
     B: BodyChunks,
 {
     let header_redactions = redactions();
+    // Without a body to frame it only tells the size, which is right as long
+    // as redaction would not change it
+    let keep_length = !has_body && header_redactions.is_empty();
     let reason = status.canonical_reason().unwrap_or("");
     let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), reason);
     for (name, value) in headers {
-        if is_hop_by_hop_header(name.as_str())
-            || name.as_str().eq_ignore_ascii_case("content-length")
-        {
+        if is_hop_by_hop_header(name.as_str()) && !(keep_length && name == "content-length") {
             continue;
         }
         if let Ok(value) = value.to_str() {

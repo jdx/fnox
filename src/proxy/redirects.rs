@@ -156,11 +156,19 @@ impl<'a> Watch<'a> {
             return;
         }
         self.head.extend_from_slice(data);
-        let end = self.head.windows(4).position(|part| part == b"\r\n\r\n");
-        if let Some(end) = end {
-            self.redirects.note(&self.head[..end]);
+        while !self.done
+            && let Some(end) = self.head.windows(4).position(|part| part == b"\r\n\r\n")
+        {
+            let rest = self.head.split_off(end + 4);
+            let head = std::mem::replace(&mut self.head, rest);
+            // The answer is still to come after one such as `100 Continue`
+            let interim = head.split(|&byte| byte == b' ').nth(1);
+            if !interim.is_some_and(|status| status.starts_with(b"1")) {
+                self.redirects.note(&head[..end]);
+                self.done = true;
+            }
         }
-        if end.is_some() || self.head.len() > MAX_HEADER_BYTES {
+        if self.done || self.head.len() > MAX_HEADER_BYTES {
             self.done = true;
             self.head = Vec::new();
         }

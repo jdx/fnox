@@ -367,6 +367,7 @@ async fn fetches_what_an_answer_redirected_to_without_credentials() {
     let reply = relay.send(&download.replacen("GET", "HEAD", 1)).await;
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     assert!(reply.ends_with("\r\n\r\n"), "{reply}");
+    assert!(reply.contains("content-length: "), "{reply}");
 
     // Nothing else there, nor the same on another host
     for (from, to) in [
@@ -471,6 +472,21 @@ fn remembers_only_redirects_it_can_follow_safely() {
     watch.see(b"HTTP/1.1 200 OK\r\n\r\n");
     watch.see(b"HTTP/1.1 302 Found\r\nLocation: https://files.example/a\r\n\r\n");
     assert!(seen.find("files.example", "/a").is_none());
+
+    // One can follow an interim answer, also in the same read
+    for split in [true, false] {
+        let seen = redirects();
+        let mut watch = Watch::new(&seen);
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        let answer = "HTTP/1.1 302 Found\r\nLocation: https://files.example/a\r\n\r\n";
+        if split {
+            watch.see(interim.as_bytes());
+            watch.see(answer.as_bytes());
+        } else {
+            watch.see(format!("{interim}{answer}").as_bytes());
+        }
+        assert!(seen.find("files.example", "/a").is_some(), "{split}");
+    }
 
     // Old ones make room
     for number in 0..300 {
