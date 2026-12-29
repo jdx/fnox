@@ -671,23 +671,29 @@ impl EditCommand {
         secret: &SecretConfig,
         provider_name: &str,
         provider: &ProviderConfig,
-    ) -> Result<bool> {
+    ) -> bool {
+        // The edit may be what repairs the old settings, so nothing here fails
         let old_name = match secret.provider() {
             Some(name) => Some(name.to_string()),
-            None => before.get_default_provider(profile)?,
+            None => before.get_default_provider(profile).ok().flatten(),
         };
         if old_name.as_deref() != Some(provider_name) {
-            return Ok(false);
+            return false;
         }
-        let providers = before.get_providers(profile)?;
+        let Ok(providers) = before.get_providers(profile) else {
+            return false;
+        };
         let Some(old) = providers.get(provider_name) else {
-            return Ok(false);
+            return false;
         };
         if discriminant(old) != discriminant(provider) {
-            return Ok(false);
+            return false;
         }
-        let old = get_provider_resolved(before, profile, provider_name, old).await?;
-        Ok(!old.capabilities().contains(&ProviderCapability::Encryption))
+        match get_provider_resolved(before, profile, provider_name, old).await {
+            Ok(old) => !old.capabilities().contains(&ProviderCapability::Encryption),
+            // The same type as now. A provider that encrypts ignores the name.
+            Err(_) => true,
+        }
     }
 
     /// Whether another file's entry stands in the loaded config for the one
@@ -1269,7 +1275,7 @@ impl EditCommand {
                             &provider_name,
                             provider_config,
                         )
-                        .await?;
+                        .await;
                         let remote_key = secret_entry
                             .original_config
                             .value()

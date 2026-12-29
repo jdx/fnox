@@ -202,6 +202,36 @@ SH
 	assert_output "from-json"
 }
 
+@test "fnox edit can repair a provider and default_provider that another file overrides" {
+	cat >fnox.toml <<'TOML'
+default_provider = "missing"
+root = true
+
+[providers.bw]
+type = "bitwarden"
+backend = "rbw"
+writable = true
+
+[secrets]
+DB = { provider = "bw", value = "Database" }
+OTHER = { value = "Other" }
+TOML
+	printf 'default_provider = "bw"\n\n[providers.bw]\ntype = "plain"\n' >fnox.local.toml
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "old-value"}}]' >"$VAULT"
+	cat >"$TEST_TEMP_DIR/bin/editor" <<'SH'
+#!/usr/bin/env bash
+sed -e 's/"missing"/"bw"/' -e '/^backend/d' -e 's/"Database"/"new-value"/' -e 's/"Other"/"other-value"/' "$1" >"$1.new"
+cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_TEMP_DIR/bin/editor"
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -c '.[] | [.name, .login.password]' "$VAULT"
+	assert_output '["Database","new-value"]
+["OTHER","other-value"]'
+}
+
 @test "bitwarden set refuses to choose between items with the same name" {
 	write_config 'writable = true'
 	echo '[{"id": "a", "type": 1, "name": "DB", "login": {}}, {"id": "b", "type": 1, "name": "DB", "login": {}}]' >"$VAULT"
