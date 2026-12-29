@@ -615,6 +615,12 @@ impl ProxyRunCommand {
             .map_or(ProxyListener::Loopback, Sandbox::listener);
         let running = RunningProxy::start(plan, listener).await?;
         let endpoint = running.endpoint();
+        // Launch can create host placeholders. Subscribe before that work
+        // so even a signal during setup is observed by the supervisor.
+        let signals = sandbox
+            .as_ref()
+            .map(|_| SandboxSignals::new())
+            .transpose()?;
         let mut mount_points = Vec::new();
         let mut sandbox_env = Vec::new();
         let (program, args, proxy_url, ca_path) = match &sandbox {
@@ -673,8 +679,8 @@ impl ProxyRunCommand {
             sandbox.confine(&mut command, &endpoint)?;
         }
 
-        let outcome = if sandbox.is_some() {
-            run_until_interrupted(command).await
+        let outcome = if let Some(signals) = signals {
+            run_until_interrupted(command, signals).await
         } else {
             run_forwarding_signals(command).await
         };
@@ -785,18 +791,37 @@ enum Outcome {
 /// How long fnox waits for a sandboxed command to exit after killing it.
 const INTERRUPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+struct SandboxSignals {
+    #[cfg(unix)]
+    subscriptions: [tokio::signal::unix::Signal; 3],
+}
+
+impl SandboxSignals {
+    fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use tokio::signal::unix::{SignalKind, signal};
+
+        Ok(Self {
+            #[cfg(unix)]
+            subscriptions: [
+                signal(SignalKind::interrupt())?,
+                signal(SignalKind::terminate())?,
+                signal(SignalKind::hangup())?,
+            ],
+        })
+    }
+}
+
 /// Runs `command`, and if fnox is interrupted first, stops it so the caller
 /// can remove the sandbox's placeholder files. The sandbox starts a session of
 /// its own, so Ctrl-C reaches fnox and not the command.
-async fn run_until_interrupted(mut command: tokio::process::Command) -> std::io::Result<Outcome> {
+async fn run_until_interrupted(
+    mut command: tokio::process::Command,
+    signals: SandboxSignals,
+) -> std::io::Result<Outcome> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        // Registered before the spawn, so no signal arrives unobserved.
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut hangup = signal(SignalKind::hangup())?;
+        let [mut interrupt, mut terminate, mut hangup] = signals.subscriptions;
         let mut child = command.spawn()?;
         let number = tokio::select! {
             status = child.wait() => return status.map(Outcome::Exited),
@@ -813,6 +838,7 @@ async fn run_until_interrupted(mut command: tokio::process::Command) -> std::io:
     }
     #[cfg(not(unix))]
     {
+        let _ = signals;
         // Ctrl-C reaches the command through the shared console. fnox waits
         // for it to exit so it can still stop the proxy and revoke leases.
         crate::console::ignore_interrupts_while_child_runs();

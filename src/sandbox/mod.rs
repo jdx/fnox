@@ -1063,10 +1063,27 @@ fn writable_mount_target(path: &Path, policy: &SandboxPolicy) -> Option<PathBuf>
 }
 
 #[cfg(target_os = "linux")]
+fn registry_exposed(policy: &SandboxPolicy) -> bool {
+    let registry = mount_point::registry();
+    policy.exposes(&registry) && !hidden_by_tmpfs(&registry, policy)
+}
+
+#[cfg(target_os = "linux")]
 fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
-    if !hidden_by_tmpfs(&mount_point::registry(), policy) {
+    let git = policy.cwd.join(".git");
+    if git.is_symlink()
+        && !policy
+            .writable
+            .iter()
+            .any(|root| follow_links(&git).starts_with(root))
+    {
+        return Err(FnoxError::Config(
+            "bwrap cannot protect a .git symlink outside the writable roots".into(),
+        ));
+    }
+    if registry_exposed(policy) {
         // Even without any placeholders the host directory must be a
-        // verified mount point before bwrap binds a writable /tmp.
+        // verified mount point before bwrap binds its parent.
         drop(mount_point::lock_registry()?);
     }
     let paths = policy
@@ -1235,12 +1252,11 @@ pub fn bwrap_args(
             port_socket(Path::new(SANDBOX_DIR), port).as_os_str(),
         ]);
     }
-    // Mask after binds that could expose /tmp, but before a hide rule
-    // can replace /tmp or try to create files inside the host registry.
+    // Mask after binds that could expose the registry, before hide rules.
     #[cfg(target_os = "linux")]
     {
         let registry = mount_point::registry();
-        if !hidden_by_tmpfs(&registry, policy) {
+        if registry_exposed(policy) {
             push(&[s("--tmpfs"), registry.as_os_str()]);
         }
     }
@@ -2154,11 +2170,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn writable_tmp_masks_registry_even_without_placeholders() {
+    fn writable_parent_masks_registry_even_without_placeholders() {
         let root = tempfile::tempdir().unwrap();
         let mut policy = project(root.path(), &[], &ProxyConfig::default());
         policy.hide.clear();
-        policy.writable.push("/tmp".into());
+        policy
+            .writable
+            .push(mount_point::registry().parent().unwrap().to_owned());
         assert!(prepare_mount_points(&policy).unwrap().is_empty());
         let registry = mount_point::registry();
         assert!(registry.is_dir());
@@ -2193,23 +2211,15 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn read_only_external_git_directory_needs_no_placeholders() {
+    fn external_git_symlink_is_rejected_before_creating_placeholders() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir(root.path().join("gitdir")).unwrap();
         std::os::unix::fs::symlink("../gitdir", cwd.join(".git")).unwrap();
         let policy = project(root.path(), &[], &ProxyConfig::default());
-        let _points = prepare_mount_points(&policy).unwrap();
+        assert!(prepare_mount_points(&policy).is_err());
         assert!(!cwd.join(".git/config").exists());
-        let config = policy.cwd.join(".git/config");
-        assert!(
-            position(
-                &argv(&policy),
-                &["--ro-bind", "/dev/null", config.to_str().unwrap()]
-            )
-            .is_none()
-        );
     }
 
     #[cfg(target_os = "linux")]

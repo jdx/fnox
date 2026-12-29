@@ -11,11 +11,27 @@ pub struct MountPoint {
     lease: File,
 }
 
-// Keep ownership records outside the project, in the host /tmp hidden by
-// bwrap. A lock on a project file alone cannot prove that fnox created it.
+// Use a stable per-account location even when commands override HOME.
+// The runtime directory is already hidden behind bwrap's fresh /run.
 pub(super) fn registry() -> PathBuf {
-    let uid = nix::unistd::geteuid();
-    Path::new("/tmp").join(format!("fnox-bwrap-{uid}"))
+    static DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        let uid = nix::unistd::geteuid();
+        let runtime = Path::new("/run/user").join(uid.to_string());
+        let home = super::account_home().ok().flatten();
+        for base in [Some(runtime), home].into_iter().flatten() {
+            if let Ok(meta) = fs::symlink_metadata(&base)
+                && meta.is_dir()
+                && meta.uid() == uid.as_raw()
+                && meta.mode() & 0o022 == 0
+            {
+                return base.join(".fnox-bwrap");
+            }
+        }
+        // Containers can have neither a login session nor a home. Always
+        // verify ownership before using an existing temporary directory.
+        Path::new("/tmp").join(format!("fnox-bwrap-{uid}"))
+    });
+    DIR.clone()
 }
 
 // Include dangling symlinks, since bwrap can create a missing target.
