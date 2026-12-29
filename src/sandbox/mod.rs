@@ -1081,11 +1081,9 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
             "bwrap cannot protect a .git symlink outside the writable roots".into(),
         ));
     }
-    if registry_exposed(policy) {
-        // Even without any placeholders the host directory must be a
-        // verified mount point before bwrap binds its parent.
-        drop(mount_point::lock_registry()?);
-    }
+    // Check ownership before building any mounts, including when the
+    // writable parent is exposed but there are no placeholders.
+    drop(mount_point::lock_registry()?);
     let paths = policy
         .hide
         .iter()

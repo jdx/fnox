@@ -52,13 +52,68 @@ fn registry_path(base: &Path, uid: u32) -> io::Result<PathBuf> {
     Ok(base.join(format!("{prefix}{index}")))
 }
 
+// Only first-time creation needs a lock common to all candidate names.
+// Recheck under the lock so a change in the available names cannot split
+// simultaneous launches. Bound the wait on the shared temporary directory.
+fn initialize(base: &Path, uid: u32) -> io::Result<PathBuf> {
+    let path = registry_path(base, uid)?;
+    if path.is_dir() {
+        return Ok(path);
+    }
+    let parent = File::open(base)?;
+    let start = std::time::Instant::now();
+    loop {
+        match parent.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if start.elapsed().as_secs() < 2 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let dir = registry_path(base, uid)?;
+    if !dir.is_dir() {
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    }
+    Ok(dir)
+}
+
+static DIR: std::sync::LazyLock<io::Result<PathBuf>> = std::sync::LazyLock::new(|| {
+    initialize(&fs::canonicalize("/tmp")?, nix::unistd::geteuid().as_raw())
+});
+
+// Argument generation is infallible. Launch checks initialization before
+// generating arguments, even when there are no placeholders.
 pub(super) fn registry() -> PathBuf {
-    static DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
-        let uid = nix::unistd::geteuid().as_raw();
-        let base = super::canonicalize_lossy(Path::new("/tmp"));
-        registry_path(&base, uid).unwrap_or_else(|_| base.join(format!("fnox-bwrap-{uid}-0")))
+    DIR.as_ref().expect("bwrap registry initialized").clone()
+}
+
+fn ensure_registry() -> io::Result<()> {
+    DIR.as_ref()
+        .map(|_| ())
+        .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+}
+
+#[test]
+fn simultaneous_initializers_share_one_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let uid = nix::unistd::geteuid().as_raw();
+    let gate = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    initialize(root.path(), uid).unwrap()
+                })
+            })
+            .collect();
+        let paths: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert!(paths.iter().all(|path| path == &paths[0] && path.is_dir()));
     });
-    DIR.clone()
 }
 
 #[test]
@@ -88,12 +143,8 @@ pub(super) fn reserved(path: &Path) -> bool {
 // Serialize joining with last-user removal. No directory lock is held
 // while running the command.
 pub(super) fn lock_registry() -> io::Result<File> {
+    ensure_registry()?;
     let dir = registry();
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e);
-    }
     let directory = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -101,15 +152,6 @@ pub(super) fn lock_registry() -> io::Result<File> {
     let meta = directory.metadata()?;
     if meta.uid() != nix::unistd::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
         return Err(io::Error::other("insecure bwrap mount point directory"));
-    }
-    // Concurrent initializers may have observed different occupied names.
-    // Refuse a split registry before creating any project files.
-    static VERIFIED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if VERIFIED.get().is_none() {
-        if registry_path(dir.parent().unwrap(), meta.uid())? != dir {
-            return Err(io::Error::other("bwrap mount point directory changed"));
-        }
-        let _ = VERIFIED.set(());
     }
     directory.lock()?;
     Ok(directory)
