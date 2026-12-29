@@ -17,8 +17,62 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests that only change documentation run the docs job instead of
+  # ci-impl.yml. Every other event, and anything uncertain, runs ci-impl.yml.
+  changes:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge base can be any distance back. File contents are not
+          # needed to list changed paths.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Detect a documentation-only pull request
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/docs-only.sh >> "$GITHUB_OUTPUT"
+
+  docs:
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only == 'true' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the build reads each page's last commit date
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          min_version: 2026.12.0
+          install_args: aube hk node oxfmt
+          cache: false
+      # Naming the tools keeps `mise x` from installing the rest of mise.toml.
+      - name: Check formatting
+        run: mise x hk oxfmt -- hk check --all --step oxfmt
+      - name: Install dependencies
+        run: mise x aube node -- aube install --frozen-lockfile
+      - name: Build the docs and check links
+        run: mise x aube node -- aube run docs:build
+
   trusted:
-    if: ${{ github.actor == 'jdx' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'jdx')) }}
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only != 'true' && github.actor == 'jdx' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'jdx')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/ci-impl.yml
@@ -28,29 +82,37 @@ jobs:
       AGE_SECRET: ${{ secrets.AGE_SECRET }}
 
   untrusted:
-    if: ${{ github.actor != 'jdx' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login != 'jdx')) }}
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only != 'true' && (github.actor != 'jdx' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login != 'jdx'))) }}
     permissions:
       contents: read
     uses: $/.github/workflows/ci-impl.yml
     with:
       trusted: false
 
+  # The required check. It always runs: GitHub counts a skipped required check
+  # as passed, so skipping it after a cancellation would open the gate.
   final:
     name: final
-    if: ${{ always() && !cancelled() && needs.trusted.result != 'cancelled' && needs.untrusted.result != 'cancelled' }}
+    if: ${{ always() }}
     permissions: {}
-    needs: [trusted, untrusted]
+    needs: [changes, docs, trusted, untrusted]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - name: Check selected workflow result
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          DOCS_RESULT: ${{ needs.docs.result }}
           TRUSTED_RESULT: ${{ needs.trusted.result }}
           UNTRUSTED_RESULT: ${{ needs.untrusted.result }}
         run: |
-          if [[ "$TRUSTED_RESULT" == success && "$UNTRUSTED_RESULT" == skipped ]] ||
-             [[ "$TRUSTED_RESULT" == skipped && "$UNTRUSTED_RESULT" == success ]]; then
-            exit 0
-          fi
-          echo "trusted=$TRUSTED_RESULT untrusted=$UNTRUSTED_RESULT"
-          exit 1
+          results="$CHANGES_RESULT/$DOCS_ONLY docs=$DOCS_RESULT trusted=$TRUSTED_RESULT untrusted=$UNTRUSTED_RESULT"
+          echo "changes=$results"
+          case "$results" in
+            "success/true docs=success trusted=skipped untrusted=skipped") ;;
+            "success/false docs=skipped trusted=success untrusted=skipped") ;;
+            "success/false docs=skipped trusted=skipped untrusted=success") ;;
+            *) exit 1 ;;
+          esac

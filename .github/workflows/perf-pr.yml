@@ -71,6 +71,17 @@ jobs:
           [ "$(jq -r .base.repo.full_name <<<"$pr")" = "$REPOSITORY" ] || exit 0
           head_sha="$(jq -r .head.sha <<<"$pr")"
           [ "$head_sha" = "$TRIGGER_SHA" ] || exit 0
+          # The measured binary is built from none of these files, so do not
+          # queue for the perf machine. This run has already cancelled the old
+          # head's measurement. An incomplete list or a failed request measures.
+          if files="$(gh api --paginate --slurp "repos/$REPOSITORY/pulls/$PR_NUMBER/files?per_page=100")" &&
+             jq -e --argjson total "$(jq .changed_files <<<"$pr")" \
+               'add | length > 0 and length == $total and
+                all(.[] | .filename, (.previous_filename // empty); test("^docs/|^[^/]+\\.md$"))' \
+               <<<"$files" >/dev/null; then
+            echo 'Only documentation changed; nothing to measure.'
+            exit 0
+          fi
           echo 'authorized=true' >&3
           echo "base_ref=$(jq -r .base.ref <<<"$pr")" >&3
           echo "head_sha=$head_sha" >&3
