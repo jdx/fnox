@@ -129,6 +129,39 @@ SH
 	assert_output --partial 'value = "Database"'
 }
 
+@test "fnox edit does not name an item after the old value when the provider type changes" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.store]
+type = "plain"
+
+[secrets]
+DB = { provider = "store", value = "old-value" }
+TOML
+	cat >"$TEST_TEMP_DIR/bin/editor" <<'SH'
+#!/usr/bin/env bash
+cat >"$1" <<'TOML'
+root = true
+
+[providers.store]
+type = "bitwarden"
+writable = true
+
+[secrets]
+DB = { provider = "store", value = "new-value" }
+TOML
+SH
+	chmod +x "$TEST_TEMP_DIR/bin/editor"
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -c '.[] | [.name, .login.password]' "$VAULT"
+	assert_output '["DB","new-value"]'
+	run cat "$BW_LOG"
+	refute_output --partial "old-value"
+}
+
 @test "bitwarden set refuses to choose between items with the same name" {
 	write_config 'writable = true'
 	echo '[{"id": "a", "type": 1, "name": "DB", "login": {}}, {"id": "b", "type": 1, "name": "DB", "login": {}}]' >"$VAULT"

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::Write as _;
+use std::mem::{Discriminant, discriminant};
 use std::path::Path;
 use std::process::Command;
 
@@ -12,7 +13,7 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::commands::Cli;
 use crate::commands::set::SetCommand;
-use crate::config::{Config, SecretConfig};
+use crate::config::{Config, ProviderConfig, SecretConfig};
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
 use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
@@ -124,6 +125,9 @@ struct SecretEntry {
     is_read_only: bool,
     /// The provider name used for this secret
     provider_name: Option<String>,
+    /// The type of that provider, if the stored value names an entry it holds
+    /// rather than being ciphertext or plain text
+    reference_type: Option<Discriminant<ProviderConfig>>,
     /// Whether another file overrides this entry, which is then shown with its
     /// stored value as written
     is_overridden: bool,
@@ -606,6 +610,7 @@ impl EditCommand {
                     plaintext_value: None,
                     is_read_only: false,
                     provider_name: secret_config.provider().map(String::from),
+                    reference_type: None,
                     is_overridden: true,
                 });
                 continue;
@@ -618,24 +623,31 @@ impl EditCommand {
                 config.get_default_provider(&profile_stack)?
             };
 
-            let (is_read_only, resolved_provider_name) = if let Some(ref prov_name) = provider_name
-            {
-                let providers = config.get_providers(&profile_stack)?;
-                if let Some(provider_config) = providers.get(prov_name) {
-                    let provider =
-                        get_provider_resolved(config, &profile_stack, prov_name, provider_config)
-                            .await?;
-                    let capabilities = provider.capabilities();
-                    let is_read_only = capabilities.contains(&ProviderCapability::RemoteRead)
-                        && !capabilities.contains(&ProviderCapability::Encryption)
-                        && !capabilities.contains(&ProviderCapability::RemoteStorage);
-                    (is_read_only, Some(prov_name.clone()))
+            let (is_read_only, resolved_provider_name, reference_type) =
+                if let Some(ref prov_name) = provider_name {
+                    let providers = config.get_providers(&profile_stack)?;
+                    if let Some(provider_config) = providers.get(prov_name) {
+                        let provider = get_provider_resolved(
+                            config,
+                            &profile_stack,
+                            prov_name,
+                            provider_config,
+                        )
+                        .await?;
+                        let capabilities = provider.capabilities();
+                        let is_read_only = capabilities.contains(&ProviderCapability::RemoteRead)
+                            && !capabilities.contains(&ProviderCapability::Encryption)
+                            && !capabilities.contains(&ProviderCapability::RemoteStorage);
+                        let reference_type = (!capabilities
+                            .contains(&ProviderCapability::Encryption))
+                        .then(|| discriminant(provider_config));
+                        (is_read_only, Some(prov_name.clone()), reference_type)
+                    } else {
+                        (false, provider_name, None)
+                    }
                 } else {
-                    (false, provider_name)
-                }
-            } else {
-                (false, None)
-            };
+                    (false, None, None)
+                };
 
             all_secrets.push(SecretEntry {
                 profile: profile.to_string(),
@@ -644,6 +656,7 @@ impl EditCommand {
                 plaintext_value: None,
                 is_read_only,
                 provider_name: resolved_provider_name,
+                reference_type,
                 is_overridden: false,
             });
         }
@@ -1171,12 +1184,15 @@ impl EditCommand {
                         )
                         .await?;
                         // The stored value of a remote secret names the entry that holds it.
-                        // Another provider has its own entries, so there the name starts over.
+                        // Another provider has its own entries, so there the name starts over,
+                        // also when this edit gave the provider another type.
                         let remote_key = secret_entry
                             .original_config
                             .value()
                             .filter(|_| {
                                 secret_entry.provider_name.as_ref() == Some(&provider_name)
+                                    && secret_entry.reference_type
+                                        == Some(discriminant(provider_config))
                                     && !provider
                                         .capabilities()
                                         .contains(&ProviderCapability::Encryption)
