@@ -319,10 +319,7 @@ async fn only_known_machines_users_versions_and_https_are_accepted() {
 
     let setup = Setup::start_with(|dir| dir.join("audit.log"), Some(vec![])).await;
     let refusal = setup.refusal("one").await;
-    assert!(
-        refusal.contains("--allow-user") || refusal.contains("not answering"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("--allow-user"), "{refusal}");
 }
 
 #[tokio::test]

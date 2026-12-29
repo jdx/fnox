@@ -387,13 +387,16 @@ pub async fn greet_server(
     address: String,
 ) -> Result<BufReader<UnixStream>> {
     check_machine_name(machine)?;
-    let unavailable = |error: std::io::Error| {
+    let connected = UnixStream::connect(socket).await;
+    let mut stream = BufReader::new(connected.map_err(|error| {
         proxy_error(format!(
             "`fnox proxy serve` is not answering at {}: {error}",
             socket.display()
         ))
-    };
-    let mut stream = BufReader::new(UnixStream::connect(socket).await.map_err(unavailable)?);
+    })?);
+    // It hangs up on a user it doesn't know, which can also show as an error
+    let hung_up =
+        || proxy_error("`fnox proxy serve` hung up; does it have `--allow-user` for this user?");
     let greeting = Greeting {
         protocol: GREETING_PROTOCOL,
         machine: machine.to_string(),
@@ -401,18 +404,16 @@ pub async fn greet_server(
     };
     let mut line = serde_json::to_vec(&greeting)?;
     line.push(b'\n');
-    stream.write_all(&line).await.map_err(unavailable)?;
+    stream.write_all(&line).await.map_err(|_| hung_up())?;
     let mut reply = String::new();
     (&mut stream)
         .take(MAX_GREETING_BYTES)
         .read_line(&mut reply)
         .await
-        .map_err(unavailable)?;
+        .map_err(|_| hung_up())?;
     match reply.trim_end() {
         "ok" => Ok(stream),
-        "" => Err(proxy_error(
-            "`fnox proxy serve` hung up; does it have `--allow-user` for this user?",
-        )),
+        "" => Err(hung_up()),
         reason => Err(FnoxError::Config(reason.to_string())),
     }
 }
