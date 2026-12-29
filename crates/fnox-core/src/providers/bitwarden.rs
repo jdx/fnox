@@ -301,10 +301,15 @@ impl BitwardenProvider {
             BitwardenBackend::Rbw => "rbw",
         };
         let lock = match self.backend {
-            BitwardenBackend::Bw => lock_bw(COMMAND_LOCK)
-                .await
-                .inspect_err(|e| tracing::debug!("Running bw without a lock: {e}"))
-                .ok(),
+            BitwardenBackend::Bw => match lock_bw(COMMAND_LOCK).await {
+                Ok(lock) => Some(lock),
+                // Only writes have input
+                Err(e) if input.is_some() => return Err(write_lock_failed(&e)),
+                Err(e) => {
+                    tracing::debug!("Running bw without a lock: {e}");
+                    None
+                }
+            },
             BitwardenBackend::Rbw => None,
         };
         // `--timeout` drops this future but leaves `bw` running. As its stdin, the (empty) lock
@@ -643,12 +648,9 @@ impl crate::providers::Provider for BitwardenProvider {
         check_writable_reference(key, item_name, field_name)?;
 
         // Without the lock, another fnox could create the item twice or lose this change
-        let _writing = lock_bw(WRITE_LOCK).await.map_err(|e| {
-            FnoxError::Config(format!(
-                "Cannot lock the Bitwarden vault for writing: {e}. Check that {} is writable, or set FNOX_STATE_DIR",
-                env::DEFAULT_STATE_DIR.display()
-            ))
-        })?;
+        let _writing = lock_bw(WRITE_LOCK)
+            .await
+            .map_err(|e| write_lock_failed(&e))?;
 
         // `bw` works on a local copy of the vault. An old one would hide an item created
         // elsewhere, or bring back old values of the fields that this write leaves alone.
@@ -763,6 +765,13 @@ impl crate::providers::Provider for BitwardenProvider {
             }
         }
     }
+}
+
+fn write_lock_failed(error: &std::io::Error) -> FnoxError {
+    FnoxError::Config(format!(
+        "Cannot lock the Bitwarden vault for writing: {error}. Check that {} is writable, or set FNOX_STATE_DIR",
+        env::DEFAULT_STATE_DIR.display()
+    ))
 }
 
 /// Fails for a reference that a write can't honor.

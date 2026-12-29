@@ -1328,3 +1328,28 @@ EOT
 	run grep 'value = "after"' fnox.toml
 	assert_success
 }
+
+@test "edit shows and saves the full value of a secret with json_path" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+CREDS = { provider = "plain", value = '{"user":"admin","password":"keep"}', json_path = "user" }
+TOML
+	cat >"$TEST_DIR/full-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/admin/alice/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/full-editor.sh"
+
+	EDITOR="$TEST_DIR/full-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox get CREDS
+	assert_output "alice"
+	run cat fnox.toml
+	assert_output --partial '"password":"keep"'
+	assert_output --partial 'json_path = "user"'
+}

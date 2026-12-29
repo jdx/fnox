@@ -701,17 +701,24 @@ impl EditCommand {
             }
             tracing::debug!("Decrypting {} secrets", secrets.len());
             // In edit mode, override if_missing to "error" to get the actual error
-            let secrets = secrets
-                .iter()
-                .map(|(key, secret)| {
-                    let mut secret = secret.clone();
-                    secret.if_missing = Some(crate::config::IfMissing::Error);
-                    (key.clone(), secret)
-                })
-                .collect();
+            let mut batch = IndexMap::new();
+            for (key, secret) in secrets {
+                let mut secret = secret.clone();
+                secret.if_missing = Some(crate::config::IfMissing::Error);
+                // Saving replaces the full stored value, so that is what to show, not a
+                // `json_path`/`line` selection of it. The secret's own name keeps the
+                // selection, which providers may read their credentials from.
+                if secret.json_path.is_some() || secret.line.is_some() {
+                    let mut full = secret.clone();
+                    full.json_path = None;
+                    full.line = None;
+                    batch.insert(Self::full_value_name(key), full);
+                }
+                batch.insert(key.clone(), secret);
+            }
             let profile_stack = vec![profile_name.to_string()];
             let resolved =
-                secret_resolver::resolve_secrets_batch(config, &profile_stack, &secrets).await?;
+                secret_resolver::resolve_secrets_batch(config, &profile_stack, &batch).await?;
             loaded.insert(profile_name, resolved);
         }
 
@@ -721,11 +728,21 @@ impl EditCommand {
             }
             entry.plaintext_value = loaded
                 .get(entry.profile.as_str())
-                .and_then(|resolved| resolved.get(&entry.key))
+                .and_then(|resolved| {
+                    resolved
+                        .get(&Self::full_value_name(&entry.key))
+                        .or_else(|| resolved.get(&entry.key))
+                })
                 .cloned()
                 .flatten();
         }
         Ok(())
+    }
+
+    /// The name under which `resolve_file_secrets` reads the full value of
+    /// `key`. It has a space, so it can't be another secret's name.
+    fn full_value_name(key: &str) -> String {
+        format!("{key} (full value)")
     }
 
     /// Create a temporary file with decrypted secrets
