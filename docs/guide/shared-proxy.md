@@ -33,11 +33,11 @@ Use the same fnox version on both machines. A different one may not connect.
 
 ### 1. Write the rules
 
-The token is encrypted with [age](/providers/age) here, because `serve` can then read it before anyone signs in. Create a key if you don't have one at this path, and note the public key it prints:
+The token is encrypted with [age](/providers/age) here, because `serve` can then read it before anyone signs in. Create a key for it, and note the public key that this prints:
 
 ```sh
 mkdir -p ~/.config/fnox
-age-keygen -o ~/.config/fnox/age.txt
+age-keygen -o ~/.config/fnox/shared-proxy.txt
 ```
 
 Put a `fnox.toml` in a directory of its own, such as `~/fnox-proxy`, with that public key as the recipient:
@@ -48,12 +48,13 @@ root = true
 [audit]
 enabled = true
 
-[providers.age]
+[providers.shared-proxy]
 type = "age"
+key_file = "~/.config/fnox/shared-proxy.txt"
 recipients = ["age1..."]
 
 [secrets]
-GITHUB_TOKEN = { provider = "age", env = false }
+GITHUB_TOKEN = { provider = "shared-proxy", env = false }
 
 # Clone and fetch any repository the token can read
 [[proxy.rules]]
@@ -101,10 +102,10 @@ paths = ["/graphql", "/repos/example/app/**"]
 Then store the token. In the same directory, run this and paste the token when it asks:
 
 ```sh
-fnox set GITHUB_TOKEN
+fnox set -P default GITHUB_TOKEN
 ```
 
-This adds the encrypted token to `fnox.toml`. `serve` reads it once, when it starts, so restart `serve` after you change a secret or a rule.
+This adds the encrypted token to `fnox.toml`, in the default profile, which the service below uses. `serve` reads it once, when it starts, so restart `serve` after you change a secret or a rule.
 
 Another [provider](/providers/overview) works too if it can return the token without asking you, whenever `serve` starts. `keychain` can on a Mac while you are signed in. On Linux it needs a Secret Service, which usually stays locked until you sign in, so `serve` can't start with it after a reboot.
 
