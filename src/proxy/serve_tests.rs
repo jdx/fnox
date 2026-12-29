@@ -4,7 +4,6 @@ use super::plan::*;
 use super::serve::*;
 use super::upload_tests::connect_to;
 use super::*;
-use base64::Engine as _;
 use fnox_core::audit::AuditRequest;
 use http_body_util::BodyExt;
 use hyper::client::conn::http2::SendRequest;
