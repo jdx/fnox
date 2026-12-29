@@ -10,13 +10,13 @@ description: "Run one proxy for several other machines. Usage, flags, and exampl
 
 Run one proxy for several other machines
 
-Keeps running, and makes requests for the machines that connect to it over SSH, with the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.
+Keeps running, and makes requests for the machines that connect to it over SSH, with `fnox proxy relay`, using the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.
 
 Each rule must have `machines`, the names of the machines it is for, and a fixed `placeholder`. The audit log must be on. Each request is written there before it is sent, and refused if it can't be. A request that has a credential of its own where a rule puts one is refused too.
 
 Secrets are read once, at the start: restart it after you change one, or a rule. Stop it with Ctrl-C or SIGTERM, and it revokes the leases it made. Unix only.
 
-Experimental: fnox has no command yet for the other machines to connect with.
+Experimental: a relay and server of different fnox versions may not work together.
 
 ## Flags
 

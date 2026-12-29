@@ -8,7 +8,8 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use indexmap::IndexMap;
 use ipnet::IpNet;
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    BasicConstraints, Certificate, CertificateParams, CidrSubnet, GeneralSubtree, IsCa, Issuer,
+    KeyPair, KeyUsagePurpose, NameConstraints,
 };
 use reqwest::Method;
 use rustls::ServerConfig;
@@ -40,8 +41,14 @@ mod destination;
 mod git_tests;
 mod handle;
 mod leases;
+#[cfg(unix)]
+mod link;
 mod plan;
 mod policy;
+#[cfg(unix)]
+mod relay;
+#[cfg(all(test, unix))]
+mod relay_tests;
 mod remote;
 #[cfg(unix)]
 mod serve;
@@ -68,8 +75,12 @@ pub use handle::{
     McpService, ProxyHandle, RuleInfo,
 };
 pub use leases::{LeaseSetup, lease_credential};
+#[cfg(unix)]
+pub use link::{Connect, Transport};
 pub use plan::{ProxyPlan, deny_inspection, validate_config};
 pub use policy::target_label;
+#[cfg(unix)]
+pub use relay::ProxyRelay;
 #[cfg(unix)]
 pub use remote::RemoteLink;
 pub use remote::{LINK_HOST, RemoteSandbox, RemoteSession, RemoteStart};

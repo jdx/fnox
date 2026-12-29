@@ -56,7 +56,7 @@ hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http2", "server"] }
+hyper = { version = "1", features = ["client", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
 indexmap = { version = "2", features = ["serde"] }
@@ -206,8 +206,9 @@ tracing-subscriber = { workspace = true }
 url = { workspace = true }
 which = { workspace = true }
 
-# `fnox proxy serve`
+# `fnox proxy serve` and `fnox proxy relay`
 [target.'cfg(unix)'.dependencies]
+http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 
@@ -224,8 +225,6 @@ windows-sys = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = { workspace = true }
-http-body-util = { workspace = true }
-hyper = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["test-util"] }
 x509-parser = { workspace = true }
 

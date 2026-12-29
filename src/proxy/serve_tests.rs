@@ -43,14 +43,16 @@ async fn soon<F: std::future::IntoFuture>(future: F) -> F::Output {
 }
 
 /// A running `serve`, and an HTTPS server that answers with what it was sent
-struct Setup {
-    dir: tempfile::TempDir,
+pub(super) struct Setup {
+    pub(super) dir: tempfile::TempDir,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     served: Option<tokio::task::JoinHandle<()>>,
+    /// How many requests the HTTPS server has the headers of
+    received: tokio::sync::watch::Receiver<usize>,
 }
 
 impl Setup {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::start_with(|dir| dir.join("audit.log"), None).await
     }
 
@@ -63,9 +65,10 @@ impl Setup {
         let acceptor = TlsAcceptor::from(Arc::new(authority.server_config("localhost").unwrap()));
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = upstream.local_addr().unwrap();
+        let (count, received) = tokio::sync::watch::channel(0);
         tokio::spawn(async move {
             while let Ok((stream, _)) = upstream.accept().await {
-                let acceptor = acceptor.clone();
+                let (acceptor, count) = (acceptor.clone(), count.clone());
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(acceptor.accept(stream).await.unwrap());
                     let mut head = String::new();
@@ -74,6 +77,7 @@ impl Setup {
                             return;
                         }
                     }
+                    count.send_modify(|count| *count += 1);
                     let head = head.to_ascii_lowercase();
                     let length = head
                         .split_once("content-length: ")
@@ -85,7 +89,10 @@ impl Setup {
                     // Whether the real values came, which the proxy would redact
                     let one = head.contains("authorization: bearer real-one");
                     let two = head.contains("x-key: real-two");
-                    let seen = format!("one={one} two={two} body={length}");
+                    let mut seen = format!("one={one} two={two} body={length}");
+                    if let Some((_, rest)) = head.split_once("x-answer-bytes: ") {
+                        seen = "x".repeat(rest.lines().next().unwrap().parse().unwrap());
+                    }
                     let size = seen.len();
                     let _ = stream
                         .write_all(
@@ -123,7 +130,16 @@ impl Setup {
             dir,
             stop: Some(stop),
             served: Some(served),
+            received,
         }
+    }
+
+    /// Waits until the HTTPS server has the headers of `count` requests
+    pub(super) async fn received(&self, count: usize) {
+        let mut received = self.received.clone();
+        soon(received.wait_for(|received| *received >= count))
+            .await
+            .unwrap();
     }
 
     /// Connects as `fnox proxy accept MACHINE` does
@@ -146,13 +162,13 @@ impl Setup {
         greeted.unwrap_err().to_string()
     }
 
-    async fn stop(&mut self) {
+    pub(super) async fn stop(&mut self) {
         let _ = self.stop.take().unwrap().send(());
         soon(self.served.take().unwrap()).await.unwrap();
     }
 
     /// Stops the server and reads its log
-    async fn log(mut self) -> Vec<AuditRequest> {
+    pub(super) async fn log(mut self) -> Vec<AuditRequest> {
         self.stop().await;
         fnox_core::audit::tail(&self.dir.path().join("audit.log"), 50, |_| true)
             .unwrap()
