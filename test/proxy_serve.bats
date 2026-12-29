@@ -50,6 +50,28 @@ request() {
 	refute_output --partial "stray-token"
 }
 
+@test "proxy serve takes an encoded slash only within the paths of a rule that allows it" {
+	run "$FNOX_BIN" proxy rules
+	refute_output --partial "allow_encoded_slashes"
+	echo "allow_encoded_slashes = true" >>fnox.toml
+	run "$FNOX_BIN" proxy rules
+	assert_output --partial "paths=/allowed,/allowed/**,/api/v3/allowed allow_encoded_slashes "
+	start_sshd buildbox
+	start_serve
+	run request /allowed/heads%2Fmain "authorization: Bearer placeholder-token"
+	assert_success
+	# The proxy accepted it, and found no server at the destination
+	assert_output --partial "HTTP/1.1 502"
+	for path in /allowed%2Fmain /allowed/..%2F..%2Fother /allowed/x%252Fmain /other/heads%2Fmain; do
+		run request "$path" "authorization: Bearer placeholder-token"
+		assert_output --partial "HTTP/1.1 403"
+		assert_output --partial "ambiguous encoding"
+	done
+	run "$FNOX_BIN" audit --limit 100
+	assert_output --partial "127.0.0.1/allowed/heads%2Fmain  injected=API_TOKEN"
+	assert_equal "$(grep -c "injected=API_TOKEN" <<<"$output")" 1
+}
+
 @test "proxy accept gives the key no other access" {
 	start_sshd buildbox
 	start_serve

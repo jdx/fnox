@@ -94,6 +94,7 @@ pub(super) struct PreparedRule {
     pub(super) target: Target,
     pub(super) methods: HashSet<String>,
     pub(super) paths: Option<GlobSet>,
+    pub(super) allow_encoded_slashes: bool,
     pub(super) placeholder: String,
 }
 
@@ -104,13 +105,17 @@ impl PreparedRule {
 
     /// `paths` globs are matched against the path as written, but a server
     /// may decode `%2F` and the like into separators and route the request
-    /// elsewhere, so a rule with `paths` never matches such a path.
+    /// elsewhere, so a rule with `paths` doesn't match such a path. With
+    /// `allow_encoded_slashes` it can match one with `%2F`, if the globs allow
+    /// it in both readings, so that the server's reading makes no difference.
     pub(super) fn route_matches(&self, method: &str, path: &str) -> bool {
         self.method_matches(method)
-            && self
-                .paths
-                .as_ref()
-                .is_none_or(|patterns| !has_encoded_separator(path) && patterns.is_match(path))
+            && self.paths.as_ref().is_none_or(|patterns| {
+                patterns.is_match(path)
+                    && (!has_encoded_separator(path)
+                        || self.allow_encoded_slashes
+                            && decode_slashes(path).is_some_and(|path| patterns.is_match(path)))
+            })
     }
 }
 
@@ -594,9 +599,15 @@ impl ProxyPolicy {
 
         let encoded = has_encoded_separator(&path);
         let ambiguous = || {
-            proxy_error(
-                "request path contains an ambiguous encoding, which rules with `paths` refuse",
-            )
+            let opted_in = domain_rules
+                .iter()
+                .filter(|rule| rule.allow_encoded_slashes && rule.method_matches(method))
+                .any(|rule| !rule.route_matches(method, &path));
+            proxy_error(if opted_in {
+                "request path contains an ambiguous encoding; rules with `allow_encoded_slashes` accept only `%2F`, in a path that `paths` allows both as written and with `%2F` decoded"
+            } else {
+                "request path contains an ambiguous encoding, which rules with `paths` refuse"
+            })
         };
         if !domain_rules
             .iter()
@@ -643,7 +654,7 @@ impl ProxyPolicy {
                     && domain_rules.iter().any(|candidate| {
                         candidate.placeholder == rule.placeholder
                             && candidate.method_matches(method)
-                            && candidate.paths.is_some()
+                            && !candidate.route_matches(method, &path)
                     });
                 if refused_for_encoding {
                     return ambiguous();
@@ -943,6 +954,16 @@ pub(super) fn has_encoded_separator(target: &str) -> bool {
     ["%2f", "%5c", "%25"]
         .iter()
         .any(|escape| path.contains(escape))
+}
+
+/// The path with each `%2F` replaced by the slash it stands for. `None` if a
+/// server could read the result as yet another path: it holds an escaped `\` or
+/// `%`, a dot segment, or an empty segment, which some servers drop.
+pub(super) fn decode_slashes(path: &str) -> Option<String> {
+    let decoded = path.replace("%2F", "/").replace("%2f", "/");
+    let empty_segment = decoded.contains("//") || (decoded.ends_with('/') && !path.ends_with('/'));
+    (!empty_segment && !has_encoded_separator(&decoded) && !has_rewritable_path(&decoded))
+        .then_some(decoded)
 }
 
 #[cfg(test)]

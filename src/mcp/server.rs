@@ -284,6 +284,7 @@ mod tests {
                 query: None,
                 methods: vec![],
                 paths: vec![],
+                allow_encoded_slashes: false,
                 placeholder: None,
             }],
             ..Default::default()

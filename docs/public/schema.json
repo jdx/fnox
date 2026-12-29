@@ -2795,6 +2795,10 @@
           },
           "default": []
         },
+        "allow_encoded_slashes": {
+          "description": "Accept `%2F` in a request path that `paths` allows both as written and\nwith `%2F` decoded. Without it, a rule with `paths` refuses `%2F`.",
+          "type": "boolean"
+        },
         "machines": {
           "description": "Machines `fnox proxy serve` applies this rule to, by the names given to\n`fnox proxy accept`. Required there; other commands ignore it.",
           "type": "array",

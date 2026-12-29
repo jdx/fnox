@@ -19,6 +19,7 @@ fn config() -> ProxyConfig {
             query: None,
             methods: vec!["GET".to_string()],
             paths: vec!["/repos/example/**".to_string()],
+            allow_encoded_slashes: false,
             placeholder: Some("ghp_placeholder".to_string()),
         }],
         ..ProxyConfig::default()
@@ -187,6 +188,7 @@ fn redacts_overlapping_values_without_scanning_placeholders() {
         query: None,
         methods: vec![],
         paths: vec![],
+        allow_encoded_slashes: false,
         placeholder: Some("short-placeholder".to_string()),
     });
     let values = [
@@ -252,12 +254,10 @@ fn rules_without_paths_forward_encoded_separators_unchanged() {
 
 /// Sends a request that repeats the placeholder, which `authorize` refuses once
 /// the path is accepted, so nothing is ever sent upstream
-async fn refusal_for_repeated_placeholder(paths: Vec<String>, target: &str) -> String {
+async fn refusal_for_repeated_placeholder(config: &ProxyConfig, target: &str) -> String {
     let (mut client, mut server) = tokio::io::duplex(1024);
-    let mut config = config();
-    config.rules[0].paths = paths;
     let policy = ProxyPlan::new(
-        &config,
+        config,
         &[("GITHUB_TOKEN".to_string(), "real-token".to_string())]
             .into_iter()
             .collect(),
@@ -280,12 +280,14 @@ async fn refusal_for_repeated_placeholder(paths: Vec<String>, target: &str) -> S
 
 #[tokio::test]
 async fn proxied_requests_with_encoded_separators_depend_on_rule_paths() {
+    let limited = config();
+    let mut open = config();
+    open.rules[0].paths = vec![];
     for path in ENCODED_PATHS {
-        let open = refusal_for_repeated_placeholder(vec![], path).await;
+        let open = refusal_for_repeated_placeholder(&open, path).await;
         assert!(open.contains("appeared more than once"), "{path}: {open}");
 
-        let limited =
-            refusal_for_repeated_placeholder(vec!["/repos/example/**".to_string()], path).await;
+        let limited = refusal_for_repeated_placeholder(&limited, path).await;
         assert!(limited.contains("ambiguous encoding"), "{path}: {limited}");
     }
 }
@@ -306,6 +308,195 @@ fn rules_with_paths_refuse_encoded_separators() {
     }
 }
 
+/// A plan whose only rule sets `allow_encoded_slashes`
+fn encoded_slash_plan(paths: &[&str]) -> ProxyPlan {
+    let mut config = config();
+    config.rules[0].methods = vec!["DELETE".to_string()];
+    config.rules[0].paths = paths.iter().map(|path| path.to_string()).collect();
+    config.rules[0].allow_encoded_slashes = true;
+    ProxyPlan::new(
+        &config,
+        &[("GITHUB_TOKEN".to_string(), "real-token".to_string())]
+            .into_iter()
+            .collect(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn allow_encoded_slashes_accepts_a_path_allowed_in_both_readings() {
+    let plan = encoded_slash_plan(&["/repos/example/app/**"]);
+    for path in [
+        "/repos/example/app/git/refs/heads%2Fmain",
+        "/repos/example/app/git/refs/heads%2ffeat%2Flogin",
+        "/repos/example/app/labels/a%20b%2Fc",
+        "/repos/example/app/git/refs/heads/main",
+    ] {
+        let mut headers = github_headers();
+        let (injected, url) =
+            authorize(&plan, "api.github.com", "DELETE", path, &mut headers).unwrap();
+
+        assert_eq!(injected, ["GITHUB_TOKEN"], "{path}");
+        assert_eq!(url, format!("https://api.github.com{path}"));
+        assert_eq!(headers[0].1, "Bearer real-token");
+    }
+}
+
+#[test]
+fn allow_encoded_slashes_refuses_a_path_with_another_reading() {
+    let plan = encoded_slash_plan(&["/repos/example/app/**", "/orgs/*/teams"]);
+    for path in [
+        // Allowed only once decoded
+        "/repos/example%2Fapp/git/refs/heads%2Fmain",
+        "/repos%2Fexample/app/issues",
+        // Allowed only as written
+        "/orgs/example%2Fother/teams",
+        // Another repository in both readings
+        "/repos/example/other/git/refs/heads%2Fmain",
+        "/repos/example/app%2Fother",
+        "/repos/example/app%2F..%2Fother/issues",
+        // Dot segments that only decoding shows
+        "/repos/example/app/..%2F..%2Fother/issues",
+        "/repos/example/app/x%2F..%2F..%2F..%2Fother",
+        "/repos/example/app/x%2f..",
+        "/repos/example/app/.%2Fx",
+        // Empty segments, which a server may drop
+        "/repos/example/app/%2Fissues",
+        "/repos/example/app/x%2F%2Fissues",
+        "/repos/example/app/git/refs/heads%2F",
+        // Other escapes, alone or next to an encoded slash
+        "/repos/example/app/a%5Cb",
+        "/repos/example/app/a%2Fb%5c..",
+        "/repos/example/app/a%252Fb",
+        "/repos/example/app/a%2F%252e%252e%2Fother",
+    ] {
+        for mut headers in [github_headers(), Vec::new()] {
+            let error =
+                authorize(&plan, "api.github.com", "DELETE", path, &mut headers).unwrap_err();
+
+            assert!(
+                error.to_string().contains("ambiguous encoding"),
+                "{path}: {error}"
+            );
+            assert!(headers.iter().all(|(_, value)| !value.contains("real")));
+        }
+    }
+}
+
+/// The segments of a path as a server that drops empty and dot segments reads it
+fn normalized(path: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    segments
+}
+
+#[test]
+fn no_reading_of_an_accepted_encoded_slash_leaves_the_allowed_repository() {
+    let plan = encoded_slash_plan(&["/repos/example/app/**"]);
+    let rule = &plan.policy.rules[0];
+    let words = ["example", "app", "other", "..", ".", ""];
+    let mut accepted = 0;
+    // Every path of `/repos` and four of these, joined by `/` or `%2F`
+    for choice in 0..(words.len() * 2).pow(4) {
+        let mut path = "/repos".to_string();
+        let mut rest = choice;
+        for _ in 0..4 {
+            path += if rest % 2 == 0 { "/" } else { "%2F" };
+            path += words[rest / 2 % words.len()];
+            rest /= words.len() * 2;
+        }
+        if !path.contains("%2F") || !rule.route_matches("DELETE", &path) {
+            continue;
+        }
+        accepted += 1;
+        for reading in [path.clone(), path.replace("%2F", "/")] {
+            assert!(
+                normalized(&reading).starts_with(&["repos", "example", "app"]),
+                "{path} can be read as {reading}"
+            );
+        }
+    }
+    assert!(accepted > 0);
+}
+
+#[tokio::test]
+async fn proxied_requests_with_allowed_encoded_slashes_still_refuse_rewritable_paths() {
+    let mut config = config();
+    config.rules[0].allow_encoded_slashes = true;
+    let refusal = async |target: &str| refusal_for_repeated_placeholder(&config, target).await;
+
+    let allowed = refusal("/repos/example/app/git/refs/heads%2Fmain").await;
+    assert!(allowed.contains("appeared more than once"), "{allowed}");
+    for path in [
+        "/repos/example/app%2F../../../other",
+        "/repos/example/app%2F%2E%2e%2Fother",
+        "/repos/example/app%2F..\\other",
+        "/repos/example/app%2F..%2F..%2F..%2Fother",
+    ] {
+        let refused = refusal(path).await;
+        assert!(refused.contains("ambiguous encoding"), "{path}: {refused}");
+    }
+}
+
+#[test]
+fn a_sibling_that_allows_encoded_slashes_does_not_lift_another_rules_restriction() {
+    let mut config = config();
+    let mut sibling = config.rules[0].clone();
+    sibling.paths = vec!["/repos/example/app/**".to_string()];
+    sibling.allow_encoded_slashes = true;
+    config.rules.push(sibling);
+    let mut other = config.rules[0].clone();
+    other.secret = Some("OTHER_TOKEN".to_string());
+    other.placeholder = Some("other_placeholder".to_string());
+    config.rules.push(other);
+    let plan = ProxyPlan::new(
+        &config,
+        &[
+            ("GITHUB_TOKEN".to_string(), "real-token".to_string()),
+            ("OTHER_TOKEN".to_string(), "other-token".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let get = |path: &str, headers: &mut [(String, String)]| {
+        authorize(&plan, "api.github.com", "GET", path, headers).map_err(|error| error.to_string())
+    };
+
+    get("/repos/example/app/a%2Fb", &mut github_headers()).unwrap();
+    let error = get("/repos/example/other/a%2Fb", &mut github_headers()).unwrap_err();
+    assert!(error.contains("ambiguous encoding"), "{error}");
+    let mut headers = vec![("authorization".to_string(), "other_placeholder".to_string())];
+    let error = get("/repos/example/app/a%2Fb", &mut headers).unwrap_err();
+    assert!(error.contains("ambiguous encoding"), "{error}");
+
+    // The path is fine here, so the message names the real problem
+    let mut headers = vec![("x-leak".to_string(), "ghp_placeholder".to_string())];
+    config.rules.remove(0);
+    config.rules.pop();
+    let plan = ProxyPlan::new(&config, &indexmap::IndexMap::new()).unwrap();
+    let error = authorize(
+        &plan,
+        "api.github.com",
+        "GET",
+        "/repos/example/app/a%2Fb",
+        &mut headers,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("outside its allowed route"),
+        "{error}"
+    );
+}
+
 #[test]
 fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
     let mut config = config();
@@ -320,6 +511,7 @@ fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
         query: None,
         methods: vec![],
         paths: vec![],
+        allow_encoded_slashes: false,
         placeholder: Some("other_placeholder".to_string()),
     });
     let plan = ProxyPlan::new(
@@ -359,6 +551,7 @@ fn sibling_rules_allow_any_matching_route() {
         query: None,
         methods: vec!["GET".to_string()],
         paths: vec!["/repos/example/pulls/**".to_string()],
+        allow_encoded_slashes: false,
         placeholder: Some("ghp_placeholder".to_string()),
     });
     let plan = ProxyPlan::new(
@@ -433,6 +626,7 @@ fn rejects_overlapping_placeholders() {
         query: None,
         methods: vec![],
         paths: vec![],
+        allow_encoded_slashes: false,
         placeholder: Some("ghp_placeholder_suffix".to_string()),
     });
     let values = [
@@ -471,6 +665,7 @@ fn query_rule(domain: &str, query: &str) -> ProxyRule {
         query: Some(query.to_string()),
         methods: vec![],
         paths: vec![],
+        allow_encoded_slashes: false,
         placeholder: Some("key_placeholder".to_string()),
     }
 }
@@ -1590,6 +1785,7 @@ fn lease_rule(lease: &str, credential: Option<&str>) -> ProxyRule {
         query: None,
         methods: vec!["POST".to_string()],
         paths: vec!["/api/v4/projects/42/merge_requests/*/notes".to_string()],
+        allow_encoded_slashes: false,
         placeholder: Some("forge_placeholder".to_string()),
     }
 }
@@ -2192,6 +2388,7 @@ fn an_encoded_login_that_spells_a_placeholder_does_not_hold_it() {
         config.rules.push(ProxyRule {
             machines: Vec::new(),
             secret: Some("OTHER".to_string()),
+            allow_encoded_slashes: false,
             placeholder: Some("QUJD".to_string()),
             ..config.rules[0].clone()
         });
@@ -2253,6 +2450,7 @@ fn a_placeholder_in_a_basic_login_gets_every_check() {
         machines: Vec::new(),
         secret: Some("OTHER".to_string()),
         paths: vec!["/open/**".to_string()],
+        allow_encoded_slashes: false,
         placeholder: Some("other-one".to_string()),
         ..config.rules[0].clone()
     });
@@ -2373,6 +2571,7 @@ fn encoding_a_login_again_does_not_spell_another_placeholder() {
             secret: Some("OTHER".to_string()),
             header: Some("x-key".to_string()),
             // How `AAA` starts a login
+            allow_encoded_slashes: false,
             placeholder: Some("QUFB".to_string()),
             ..config.rules[0].clone()
         });
@@ -2424,6 +2623,7 @@ fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
         config.rules.push(ProxyRule {
             machines: Vec::new(),
             secret: Some("OTHER".to_string()),
+            allow_encoded_slashes: false,
             placeholder: Some("ab-cd".to_string()),
             ..config.rules[0].clone()
         });
@@ -2454,6 +2654,7 @@ fn a_query_value_next_to_other_text_does_not_spell_another_placeholder() {
         config.rules.push(ProxyRule {
             machines: Vec::new(),
             secret: Some("OTHER".to_string()),
+            allow_encoded_slashes: false,
             placeholder: Some("abZ".to_string()),
             ..config.rules[0].clone()
         });

@@ -54,6 +54,30 @@ methods = ["GET"]
 
 A rule with `paths` refuses any path containing `%2F`, `%5C`, or `%25`, because the server may decode it into a path your globs don't allow. Every rule, with or without `paths`, refuses `.` and `..` segments, `%2E`, and backslashes.
 
+To keep `paths` and still accept `%2F`, set `allow_encoded_slashes`. For example, `gh pr merge --delete-branch` deletes the branch `feat/login` with a request to `/repos/example/app/git/refs/heads%2Ffeat%2Flogin`:
+
+```toml
+[[proxy.rules]]
+secret = "GITHUB_TOKEN"
+domain = "api.github.com"
+methods = ["DELETE"]
+paths = ["/repos/example/app/git/refs/heads/**", "/repos/example/app/git/refs/heads%2F*"]
+allow_encoded_slashes = true
+```
+
+The rule then accepts a path with `%2F` only if its globs allow the path **both as written and with every `%2F` decoded**, so it doesn't matter which one the server uses. The path is forwarded as written.
+
+| Path                                       | With `paths = ["/repos/example/app/**"]`                 |
+| ------------------------------------------ | -------------------------------------------------------- |
+| `/repos/example/app/git/refs/heads%2Fmain` | Accepted                                                 |
+| `/repos/example%2Fapp/issues`              | Refused: the globs don't allow it as written             |
+| `/repos/example/app%2Fother`               | Refused: the globs don't allow it as written             |
+| `/repos/example/app/..%2F..%2Fother`       | Refused: decoding shows a `..` segment                   |
+| `/repos/example/app/x%2F%2Fy`              | Refused: decoding shows an empty segment                 |
+| `/repos/example/app/x%252Fy`               | Refused: `%25` and `%5C` are never accepted with `paths` |
+
+A `/` in a glob matches only a `/`, so a narrow rule needs a glob for each form, like the one above. A GitLab project needs both too: `paths = ["/api/v4/projects/group%2Fapp/**", "/api/v4/projects/group/app/**"]`. Globs are case-sensitive, so write `%2F` the way your client does.
+
 ### Secrets in the query string
 
 Some APIs take the key as a query parameter. Use `query` instead of `header` to name the parameter:
