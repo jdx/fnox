@@ -88,10 +88,10 @@ pub trait Shell: fmt::Display + Send + Sync {
 
 /// Parse shell name into Shell implementation
 /// If name is None, detect shell from environment
-pub fn get_shell(name: Option<&str>) -> anyhow::Result<Box<dyn Shell>> {
+pub fn get_shell(name: Option<&str>) -> jdx_err::Result<Box<dyn Shell>> {
     let shell_name = match name {
         Some(n) => n.to_string(),
-        None => detect_shell().ok_or_else(|| anyhow::anyhow!("Could not detect shell"))?,
+        None => detect_shell().ok_or_else(|| jdx_err::err!("Could not detect shell"))?,
     };
 
     match shell_name.as_str() {
@@ -100,7 +100,7 @@ pub fn get_shell(name: Option<&str>) -> anyhow::Result<Box<dyn Shell>> {
         "fish" => Ok(Box::new(Fish)),
         "nu" => Ok(Box::new(Nushell)),
         "pwsh" | "powershell" => Ok(Box::new(Pwsh)),
-        _ => anyhow::bail!("unsupported shell: {}", shell_name),
+        _ => jdx_err::bail!("unsupported shell: {}", shell_name),
     }
 }
 

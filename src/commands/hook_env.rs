@@ -4,7 +4,7 @@ use crate::hook_env::{self, HookEnvSession, PREV_SESSION};
 use crate::settings::Settings;
 use crate::shell;
 use crate::temp_file_secrets::create_persistent_secret_file;
-use anyhow::Result;
+use jdx_err::Result;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -51,7 +51,7 @@ impl HookEnvCommand {
 
         // Get settings for output mode
         let settings =
-            Settings::try_get().map_err(|e| anyhow::anyhow!("Failed to get settings: {}", e))?;
+            Settings::try_get().map_err(|e| jdx_err::err!("Failed to get settings: {}", e))?;
         let output_mode = OutputMode::from_string(&settings.shell_integration_output);
 
         // Detect shell
@@ -189,7 +189,7 @@ pub(crate) fn cleanup_session_temp_files() -> Result<()> {
     if errors.is_empty() {
         Ok(())
     } else {
-        anyhow::bail!(errors.join("; "))
+        jdx_err::bail!("{}", errors.join("; "))
     }
 }
 
@@ -243,7 +243,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     // Use load_smart to ensure provider inheritance from parent configs
     // This handles fnox.toml and fnox.local.toml with proper recursion
     let settings =
-        Settings::try_get().map_err(|e| anyhow::anyhow!("Failed to get settings: {}", e))?;
+        Settings::try_get().map_err(|e| jdx_err::err!("Failed to get settings: {}", e))?;
     // A bare default filename triggers full upward discovery (including the
     // `.config/` and local override variants), so one call is authoritative.
     // Trying each filename separately let a later "file not found" error mask
@@ -254,12 +254,12 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     let profile_name = &settings.profile;
     config
         .validate_profiles(profile_name, None)
-        .map_err(|e| anyhow::anyhow!(e))?;
+        .map_err(jdx_err::Report::diagnostic)?;
 
     // Get secrets for the profile using the Config method (inherits top-level secrets)
     let profile_secrets = config
         .get_secrets(profile_name)
-        .map_err(|e| anyhow::anyhow!("Failed to get secrets: {}", e))?;
+        .map_err(|e| jdx_err::err!("Failed to get secrets: {}", e))?;
 
     // A provider may authenticate with a secret kept out of the shell
     let in_shell = profile_secrets

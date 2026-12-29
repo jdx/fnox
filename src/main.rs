@@ -1,30 +1,36 @@
 use fnox::commands::Cli;
 use fnox::settings;
+use jdx_err::{ColorChoice, Mode, PanicHook, Renderer};
+use std::process::ExitCode;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-fn main() -> miette::Result<()> {
+fn main() -> ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(target_os = "macos")]
     {
         match argv.first().and_then(|argument| argument.to_str()) {
-            Some("__touch-id-read") => return run_touch_id_read(&argv),
-            Some("__touch-id-set") => return run_touch_id_set(&argv),
-            Some("__touch-id-delete") => return run_touch_id_delete(&argv),
+            Some("__touch-id-read") => {
+                return Renderer::new().handle_exit(run_touch_id_read(&argv));
+            }
+            Some("__touch-id-set") => return Renderer::new().handle_exit(run_touch_id_set(&argv)),
+            Some("__touch-id-delete") => {
+                return Renderer::new().handle_exit(run_touch_id_delete(&argv));
+            }
             _ => {}
         }
     }
     if fnox::hook_env::can_exit_before_startup(&argv) {
-        return Ok(());
+        return ExitCode::SUCCESS;
     }
     run(argv)
 }
 
 #[cfg(target_os = "macos")]
-fn run_touch_id_read(argv: &[std::ffi::OsString]) -> miette::Result<()> {
+fn run_touch_id_read(argv: &[std::ffi::OsString]) -> jdx_err::Result<()> {
     use std::io::Write;
 
     if argv.len() != 7 {
-        miette::bail!("Invalid internal Touch ID request");
+        jdx_err::bail!("Invalid internal Touch ID request");
     }
     await_touch_id_helper_approval()?;
     validate_touch_id_helper_parent()?;
@@ -36,7 +42,7 @@ fn run_touch_id_read(argv: &[std::ffi::OsString]) -> miette::Result<()> {
         Ok(secret) => std::io::stdout()
             .lock()
             .write_all(secret.as_bytes())
-            .map_err(|error| miette::miette!("Unable to return Keychain value: {error}")),
+            .map_err(|error| jdx_err::err!("Unable to return Keychain value: {error}")),
         Err((status, details)) => {
             eprintln!("{status}\n{details}");
             std::process::exit(1);
@@ -45,11 +51,11 @@ fn run_touch_id_read(argv: &[std::ffi::OsString]) -> miette::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn run_touch_id_set(argv: &[std::ffi::OsString]) -> miette::Result<()> {
+fn run_touch_id_set(argv: &[std::ffi::OsString]) -> jdx_err::Result<()> {
     use std::io::Read;
 
     if argv.len() != 4 {
-        miette::bail!("Invalid internal Touch ID write request");
+        jdx_err::bail!("Invalid internal Touch ID write request");
     }
     await_touch_id_helper_approval()?;
     validate_touch_id_helper_parent()?;
@@ -61,7 +67,7 @@ fn run_touch_id_set(argv: &[std::ffi::OsString]) -> miette::Result<()> {
     std::io::stdin()
         .lock()
         .read_to_end(&mut secret)
-        .map_err(|error| miette::miette!("Unable to read protected Keychain value: {error}"))?;
+        .map_err(|error| jdx_err::err!("Unable to read protected Keychain value: {error}"))?;
     match fnox::providers::keychain::write_touch_id_for_helper(
         &values[0], &values[1], &secret, &values[2],
     ) {
@@ -74,9 +80,9 @@ fn run_touch_id_set(argv: &[std::ffi::OsString]) -> miette::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn run_touch_id_delete(argv: &[std::ffi::OsString]) -> miette::Result<()> {
+fn run_touch_id_delete(argv: &[std::ffi::OsString]) -> jdx_err::Result<()> {
     if argv.len() != 3 {
-        miette::bail!("Invalid internal Touch ID cleanup request");
+        jdx_err::bail!("Invalid internal Touch ID cleanup request");
     }
     await_touch_id_helper_approval()?;
     validate_touch_id_helper_parent()?;
@@ -94,16 +100,16 @@ fn run_touch_id_delete(argv: &[std::ffi::OsString]) -> miette::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn validate_touch_id_helper_parent() -> miette::Result<()> {
+fn validate_touch_id_helper_parent() -> jdx_err::Result<()> {
     fnox::providers::keychain::validate_touch_id_helper_parent().map_err(|(status, details)| {
-        miette::miette!("Untrusted Touch ID helper caller (status {status}): {details}")
+        jdx_err::err!("Untrusted Touch ID helper caller (status {status}): {details}")
     })
 }
 
 #[cfg(target_os = "macos")]
-fn await_touch_id_helper_approval() -> miette::Result<()> {
+fn await_touch_id_helper_approval() -> jdx_err::Result<()> {
     read_touch_id_helper_approval(&mut std::io::stdin().lock())
-        .map_err(|error| miette::miette!("Fnox did not approve the Touch ID helper: {error}"))
+        .map_err(|error| jdx_err::err!("Fnox did not approve the Touch ID helper: {error}"))
 }
 
 #[cfg(target_os = "macos")]
@@ -139,7 +145,7 @@ mod touch_id_helper_tests {
 }
 
 #[tokio::main]
-async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
+async fn run(argv: Vec<std::ffi::OsString>) -> ExitCode {
     // Restore the default SIGPIPE handler. Rust inherits SIG_IGN from libc,
     // so writes to a closed pipe return EPIPE and `println!` panics — e.g.
     // `fnox get FOO | head -c 0` would crash with "failed printing to stdout".
@@ -147,14 +153,17 @@ async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
     #[cfg(unix)]
     set_sigpipe(nix::sys::signal::SigHandler::SigDfl);
 
-    miette::set_panic_hook();
+    PanicHook::new()
+        .app("fnox", env!("CARGO_PKG_VERSION"))
+        .issues_url("https://github.com/jdx/fnox/issues")
+        .install();
 
     if let Some(answer) = fnox::commands::completion_app()
         .completion_request(&argv)
         .await
     {
         print!("{answer}");
-        return Ok(());
+        return ExitCode::SUCCESS;
     }
 
     // Initialize rustls crypto provider for GCP SDKs
@@ -201,7 +210,23 @@ async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
 
     tracing::debug!("Using config file: {}", cli.config.display());
 
-    let result = cli.command.run(&cli).await.map_err(miette::Report::new);
+    let renderer = Renderer::new()
+        .mode(if cli.verbose {
+            Mode::Verbose
+        } else {
+            Mode::Friendly
+        })
+        .color(if cli.no_color {
+            ColorChoice::Never
+        } else {
+            ColorChoice::Auto
+        });
+
+    let result = cli
+        .command
+        .run(&cli)
+        .await
+        .map_err(jdx_err::Report::diagnostic);
     if fnox::read_timeout::fired() {
         // A read abandoned at the `--timeout` deadline may be blocking a
         // thread, such as a Keychain read waiting on a system dialog, and the
@@ -210,12 +235,12 @@ async fn run(argv: Vec<std::ffi::OsString>) -> miette::Result<()> {
         use std::io::Write;
         let _ = std::io::stdout().flush();
         if let Err(error) = &result {
-            eprintln!("Error: {error:?}");
+            renderer.eprint(error);
             std::process::exit(1);
         }
         std::process::exit(0);
     }
-    result
+    renderer.handle_exit(result)
 }
 
 #[cfg(unix)]

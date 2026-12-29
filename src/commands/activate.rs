@@ -1,5 +1,5 @@
 use crate::shell::{self, ActivateOptions};
-use anyhow::Result;
+use jdx_err::Result;
 
 /// Print shell code that loads secrets when you enter a project
 ///
@@ -35,7 +35,7 @@ impl ActivateCommand {
         let shell_name = match &self.shell {
             Some(s) => s.clone(),
             None => shell::detect_shell().ok_or_else(|| {
-                anyhow::anyhow!(
+                jdx_err::err!(
                     "Could not detect shell. Please specify shell explicitly: fnox activate <shell>"
                 )
             })?,

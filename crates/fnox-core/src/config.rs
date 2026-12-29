@@ -12,7 +12,6 @@ use std::fs;
 use std::io::IsTerminal;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use strum::{EnumString, VariantNames};
 
 /// Default config filename, used as the clap default for `--config`.
@@ -1452,7 +1451,7 @@ impl Config {
 
     /// Load configuration from a file
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
-        use miette::{NamedSource, SourceSpan};
+        use jdx_err::{Source, Span};
 
         let path = path.as_ref();
         let content = read_config_file(path).map_err(|source| FnoxError::ConfigReadFailed {
@@ -1468,11 +1467,8 @@ impl Config {
             if let Some(span) = e.span() {
                 FnoxError::ConfigParseErrorWithSource {
                     message: e.message().to_string(),
-                    src: Arc::new(NamedSource::new(
-                        path.display().to_string(),
-                        Arc::new(content.clone()),
-                    )),
-                    span: SourceSpan::new(span.start.into(), span.end - span.start),
+                    src: Source::new(path.display().to_string(), content.clone()),
+                    span: Span::from(span),
                 }
             } else {
                 // Fall back to the basic error if no span available

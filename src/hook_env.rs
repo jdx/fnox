@@ -1,5 +1,5 @@
-use anyhow::Result;
 use indexmap::IndexMap;
+use jdx_err::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -134,7 +134,7 @@ impl HookEnvSession {
 fn decode_session(encoded: &str) -> Result<HookEnvSession> {
     let compressed = data_encoding::BASE64.decode(encoded.as_bytes())?;
     let bytes = miniz_oxide::inflate::decompress_to_vec(&compressed)
-        .map_err(|e| anyhow::anyhow!("failed to decompress session: {:?}", e))?;
+        .map_err(|e| jdx_err::err!("failed to decompress session: {:?}", e))?;
     let session = rmp_serde::from_slice(&bytes)?;
     Ok(session)
 }
