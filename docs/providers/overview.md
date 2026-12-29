@@ -80,12 +80,12 @@ Add an instance with `fnox provider add <name> <type>` or by editing `fnox.toml`
 
 ## Password managers and services
 
-These read from a vault people already use. All of them are read-only in fnox: create and edit items in the password manager, then reference them.
+These read from a vault people already use. Create and edit items in the password manager, then reference them. Bitwarden can also be [written from fnox](/providers/bitwarden#writing-secrets); the others are read-only.
 
 | Provider                                  | Config type     | Writes (`fnox set`) | Requires                                            |
 | ----------------------------------------- | --------------- | ------------------- | --------------------------------------------------- |
 | [1Password](/providers/1password)         | `1password`     | No (read-only)      | `op` CLI, signed in or with a service account token |
-| [Bitwarden](/providers/bitwarden)         | `bitwarden`     | No (read-only)      | `bw` CLI and an unlocked session, or `rbw`          |
+| [Bitwarden](/providers/bitwarden)         | `bitwarden`     | With `writable`     | `bw` CLI and an unlocked session, or `rbw`          |
 | [Enpass](/providers/enpass)               | `enpass`        | No (read-only)      | The local vault files and the master password       |
 | [Infisical](/providers/infisical)         | `infisical`     | No (read-only)      | `infisical` CLI and a token or machine identity     |
 | [Passwordstate](/providers/passwordstate) | `passwordstate` | No (read-only)      | Network access to the server and a list API key     |

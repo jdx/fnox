@@ -519,3 +519,39 @@ EOF
 	assert_success
 	assert_output "testuser"
 }
+
+@test "fnox set creates and edits a Bitwarden item when writable" {
+	folder_name=$(create_test_bw_folder | cut -d'|' -f2)
+	item_name="fnox-test-write-$$-${BATS_TEST_NUMBER:-0}"
+
+	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+[providers.bitwarden]
+type = "bitwarden"
+folder = "$folder_name"
+writable = true
+EOF
+
+	run "$FNOX_BIN" set WRITTEN first-value --provider bitwarden --key-name "$item_name"
+	assert_success
+	item=$(bw list items --search "$item_name" --session "$BW_SESSION")
+	register_bw_cleanup item "$(jq -r '.[0].id' <<<"$item")"
+	assert_equal "$(jq -r '.[0].login.password' <<<"$item")" "first-value"
+
+	# Another field of the same item, then the password again
+	run "$FNOX_BIN" set WRITTEN_FIELD field-value --provider bitwarden --key-name "$item_name/API Key"
+	assert_success
+	run "$FNOX_BIN" set WRITTEN second-value
+	assert_success
+
+	run "$FNOX_BIN" get WRITTEN
+	assert_success
+	assert_output "second-value"
+	run "$FNOX_BIN" get WRITTEN_FIELD
+	assert_success
+	assert_output "field-value"
+
+	item=$(bw list items --search "$item_name" --session "$BW_SESSION")
+	assert_equal "$(jq 'length' <<<"$item")" "1"
+	run cat "${FNOX_CONFIG_FILE:-fnox.toml}"
+	refute_output --partial "second-value"
+}

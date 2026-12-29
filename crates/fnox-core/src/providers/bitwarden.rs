@@ -1,18 +1,35 @@
 use crate::env;
 use crate::error::{FnoxError, Result};
+use crate::providers::ProviderCapability;
 use async_trait::async_trait;
+use base64::Engine;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::fmt;
 use std::fs::File;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 
 const URL: &str = "https://fnox.jdx.dev/providers/bitwarden";
 
-/// Reads secrets from a Bitwarden vault through the `bw` or `rbw` CLI.
+/// `type` of a login item in `bw` JSON.
+const LOGIN_ITEM: u64 = 1;
+/// `type` of a text and a hidden custom field in `bw` JSON. The others, boolean and linked, don't
+/// hold free text.
+const TEXT_FIELD: u64 = 0;
+const HIDDEN_FIELD: u64 = 1;
+
+/// Held while one `bw` command runs. See [`lock_bw`].
+const COMMAND_LOCK: &str = "bitwarden.lock";
+/// Held from looking an item up to saving it, so two fnox processes can't both create it, or
+/// undo each other's change to it. Always taken before [`COMMAND_LOCK`].
+const WRITE_LOCK: &str = "bitwarden-write.lock";
+
+/// Reads secrets from a Bitwarden vault through the `bw` or `rbw` CLI, and with `writable` set
+/// also stores them there through `bw`.
 pub struct BitwardenProvider {
     collection: Option<String>,
     organization_id: Option<String>,
@@ -20,6 +37,8 @@ pub struct BitwardenProvider {
     /// Folder name or nested path (e.g. `MyApp/Production`) that scopes item lookups.
     folder: Option<String>,
     backend: BitwardenBackend,
+    /// Whether `fnox set` may create and edit items.
+    writable: bool,
     /// `bw` folder ID for `folder`, resolved on first use and shared by later lookups.
     folder_id: OnceCell<String>,
 }
@@ -75,13 +94,21 @@ impl BitwardenProvider {
         profile: Option<String>,
         folder: Option<String>,
         backend: Option<BitwardenBackend>,
+        writable: bool,
     ) -> Result<Self> {
+        if writable && backend == Some(BitwardenBackend::Rbw) {
+            return Err(FnoxError::Config(
+                "Bitwarden provider: writable = true needs the bw backend; rbw is read-only in fnox"
+                    .to_string(),
+            ));
+        }
         Ok(Self {
             collection,
             organization_id,
             profile,
             folder,
             backend: backend.unwrap_or(BitwardenBackend::Bw),
+            writable,
             folder_id: OnceCell::new(),
         })
     }
@@ -144,8 +171,12 @@ impl BitwardenProvider {
 
     /// Builds `bw list <args>` with the session token and profile applied.
     fn build_bw_list_command(&self, args: &[&str]) -> Result<tokio::process::Command> {
+        self.build_bw_args_command(&[&["list"], args].concat())
+    }
+
+    /// Builds `bw <args>` with the session token and profile applied.
+    fn build_bw_args_command(&self, args: &[&str]) -> Result<tokio::process::Command> {
         let mut cmd = Command::new("bw");
-        cmd.arg("list");
         cmd.args(args);
         self.apply_bw_session_and_profile(&mut cmd)?;
         Ok(cmd)
@@ -248,6 +279,15 @@ impl BitwardenProvider {
     }
 
     async fn execute_command(&self, cmd: &mut Command) -> Result<String> {
+        self.execute_command_with_input(cmd, None).await
+    }
+
+    /// Runs `cmd`, writing `input` to its stdin if there is any.
+    async fn execute_command_with_input(
+        &self,
+        cmd: &mut Command,
+        input: Option<&str>,
+    ) -> Result<String> {
         // Close stdin to prevent bw from prompting for passwords interactively
         // This is especially important in CI environments where there's no TTY
         cmd.stdin(Stdio::null());
@@ -261,21 +301,36 @@ impl BitwardenProvider {
             BitwardenBackend::Rbw => "rbw",
         };
         let lock = match self.backend {
-            BitwardenBackend::Bw => lock_bw().await,
+            BitwardenBackend::Bw => lock_bw(COMMAND_LOCK).await,
             BitwardenBackend::Rbw => None,
         };
         // `--timeout` drops this future but leaves `bw` running. As its stdin, the (empty) lock
         // file stays open, and so locked, until `bw` exits. A Windows lock belongs to the process
         // that took it, so there it is only held while fnox waits.
-        #[cfg(unix)]
-        if let Some(lock) = lock {
-            cmd.stdin(lock);
-        }
-        let output = cmd.output().await;
-        #[cfg(unix)]
-        cmd.stdin(Stdio::null()); // closes our copy of the lock file
-        #[cfg(not(unix))]
-        drop(lock);
+        let output = match input {
+            None => {
+                #[cfg(unix)]
+                if let Some(lock) = lock {
+                    cmd.stdin(lock);
+                }
+                let output = cmd.output().await;
+                #[cfg(unix)]
+                cmd.stdin(Stdio::null()); // closes our copy of the lock file
+                #[cfg(not(unix))]
+                drop(lock);
+                output
+            }
+            Some(input) => {
+                // Stdin is taken, so `bw` inherits the lock file as an extra descriptor instead
+                #[cfg(unix)]
+                if let Some(lock) = &lock {
+                    keep_open_in_child(cmd, lock);
+                }
+                let output = output_with_input(cmd, input).await;
+                drop(lock);
+                output
+            }
+        };
         let output = output.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 FnoxError::ProviderCliNotFound {
@@ -362,7 +417,7 @@ impl BitwardenProvider {
         let output = self.execute_command(&mut cmd).await?;
         let mut items = parse_list_entries("items", &output)?;
         self.retain_in_scope(&mut items);
-        select_entry("item", item_name, items).map_err(|e| match e {
+        select_item_by_id_or_name(item_name, items).map_err(|e| match e {
             FnoxError::ProviderSecretNotFound { hint, url, .. } => {
                 FnoxError::ProviderSecretNotFound {
                     provider: "Bitwarden".to_string(),
@@ -394,6 +449,113 @@ impl BitwardenProvider {
         let mut items = parse_list_entries("items", &output)?;
         self.retain_in_scope(&mut items);
         select_item_by_id_or_name(reference, items)
+    }
+
+    /// Finds the ID of the item `item_name` when neither a folder nor a collection is set.
+    ///
+    /// Only for a writable provider: `bw get` fails when a name is also part of other items'
+    /// names, so it could not read back an item that a write matched by its exact name.
+    async fn resolve_bw_unscoped_item_id(&self, item_name: &str) -> Result<String> {
+        let mut cmd = self.build_bw_list_command(&["items", "--search", item_name])?;
+        let output = self.execute_command(&mut cmd).await?;
+        let mut items = parse_list_entries("items", &output)?;
+        self.retain_in_scope(&mut items);
+        select_entry("item", item_name, items)
+    }
+
+    /// Returns the full JSON of the item a write to `item_name` (a name or an ID) edits, or
+    /// `None` if there is no such item in the provider's scope yet.
+    ///
+    /// Unlike reads, this accepts only an exact name. `folder_id` is that of the configured folder.
+    async fn find_item_to_edit(
+        &self,
+        item_name: &str,
+        folder_id: Option<&str>,
+    ) -> Result<Option<Value>> {
+        let by_id = is_item_id(item_name);
+        let json = if by_id {
+            let mut cmd = self.build_bw_args_command(&["get", "item", item_name])?;
+            format!("[{}]", self.execute_command(&mut cmd).await?)
+        } else {
+            let mut cmd = self.build_bw_list_command(&["items", "--search", item_name])?;
+            self.execute_command(&mut cmd).await?
+        };
+        let items: Vec<Value> = parse_json("items", &json)?;
+        let mut matches: Vec<_> = items
+            .into_iter()
+            .filter(|item| by_id || item["name"].as_str() == Some(item_name))
+            .filter(|item| self.contains_item(item, folder_id))
+            .collect();
+        match matches.len() {
+            0 if by_id => Err(FnoxError::ProviderSecretNotFound {
+                provider: "Bitwarden".to_string(),
+                secret: format!("item '{item_name}'"),
+                hint: "The item with this ID is outside the provider's folder, collection or organization"
+                    .to_string(),
+                url: URL.to_string(),
+            }),
+            0 => Ok(None),
+            1 => Ok(matches.pop()),
+            n => Err(FnoxError::ProviderCliFailed {
+                provider: "Bitwarden".to_string(),
+                details: format!("{n} items are named '{item_name}'; not choosing one to overwrite"),
+                hint: "Set the secret's value to the item's ID, or limit the provider to a folder or collection"
+                    .to_string(),
+                url: URL.to_string(),
+            }),
+        }
+    }
+
+    /// Whether `item`, as `bw` JSON, is in the configured folder, collection and organization.
+    fn contains_item(&self, item: &Value, folder_id: Option<&str>) -> bool {
+        folder_id.is_none_or(|id| item["folderId"] == id)
+            && self.collection.as_ref().is_none_or(|collection| {
+                item["collectionIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == collection))
+            })
+            && self
+                .organization_id
+                .as_ref()
+                .is_none_or(|org| item["organizationId"] == org.as_str())
+    }
+
+    /// Returns the ID of the folder named exactly `folder`, for writes.
+    async fn exact_folder_id(&self, folder: &str) -> Result<String> {
+        let mut cmd = self.build_bw_list_command(&["folders", "--search", folder])?;
+        let output = self.execute_command(&mut cmd).await?;
+        let mut folders = parse_list_entries("folders", &output)?;
+        folders.retain(|entry| entry.name == folder);
+        select_entry("folder", folder, folders)
+    }
+
+    /// Returns the organization that a new item belongs to, or `None` for a personal item.
+    async fn organization_for_new_item(&self) -> Result<Option<String>> {
+        let Some(collection) = &self.collection else {
+            return match &self.organization_id {
+                None => Ok(None),
+                Some(_) => Err(FnoxError::Config(
+                    "Bitwarden provider: creating an item in an organization needs a collection; set collection next to organization_id"
+                        .to_string(),
+                )),
+            };
+        };
+        if let Some(org) = &self.organization_id {
+            return Ok(Some(org.clone()));
+        }
+        let mut cmd = self.build_bw_list_command(&["collections"])?;
+        let output = self.execute_command(&mut cmd).await?;
+        parse_list_entries("collections", &output)?
+            .into_iter()
+            .find(|entry| entry.id.as_ref() == Some(collection))
+            .and_then(|entry| entry.organization_id)
+            .map(Some)
+            .ok_or_else(|| FnoxError::ProviderSecretNotFound {
+                provider: "Bitwarden".to_string(),
+                secret: format!("collection '{collection}'"),
+                hint: "Set collection to an ID from 'bw list collections'".to_string(),
+                url: URL.to_string(),
+            })
     }
 
     /// Drops items outside the configured collection or organization.
@@ -453,6 +615,72 @@ impl BitwardenProvider {
 
 #[async_trait]
 impl crate::providers::Provider for BitwardenProvider {
+    fn capabilities(&self) -> Vec<ProviderCapability> {
+        if self.writable {
+            vec![ProviderCapability::RemoteStorage]
+        } else {
+            vec![ProviderCapability::RemoteRead]
+        }
+    }
+
+    /// Stores `value` in the field that reading the reference `key` returns, creating the item
+    /// if no item has that exact name. Returns `key`.
+    async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
+        if !self.writable {
+            return Err(FnoxError::Config(
+                "Bitwarden provider is read-only; set writable = true on it to store secrets"
+                    .to_string(),
+            ));
+        }
+        let (item_name, field_name) = Self::parse_reference(key);
+        check_writable_reference(key, item_name, field_name)?;
+
+        let _writing = lock_bw(WRITE_LOCK).await;
+
+        // `bw` works on a local copy of the vault. An old one would hide an item created
+        // elsewhere, or bring back old values of the fields that this write leaves alone.
+        let mut cmd = self.build_bw_args_command(&["sync"])?;
+        self.execute_command(&mut cmd).await?;
+
+        let folder_id = match &self.folder {
+            Some(folder) => Some(self.exact_folder_id(folder).await?),
+            None => None,
+        };
+        let (args, item) = match self
+            .find_item_to_edit(item_name, folder_id.as_deref())
+            .await?
+        {
+            Some(mut item) => {
+                set_item_field(&mut item, item_name, field_name, value)?;
+                let id = item["id"].as_str().unwrap_or_default().to_string();
+                tracing::debug!("Editing Bitwarden item '{item_name}' ({id}) field '{field_name}'");
+                (vec!["edit".to_string(), "item".to_string(), id], item)
+            }
+            None => {
+                let mut item = json!({
+                    "type": LOGIN_ITEM,
+                    "name": item_name,
+                    "folderId": folder_id,
+                    "organizationId": self.organization_for_new_item().await?,
+                    "collectionIds": self.collection.iter().collect::<Vec<_>>(),
+                    "login": {},
+                    "fields": [],
+                });
+                set_item_field(&mut item, item_name, field_name, value)?;
+                tracing::debug!("Creating Bitwarden item '{item_name}' with field '{field_name}'");
+                (vec!["create".to_string(), "item".to_string()], item)
+            }
+        };
+
+        // Through stdin, so the secret is not part of the command line
+        let encoded = base64::engine::general_purpose::STANDARD.encode(item.to_string());
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut cmd = self.build_bw_args_command(&args)?;
+        self.execute_command_with_input(&mut cmd, Some(&encoded))
+            .await?;
+        Ok(key.to_string())
+    }
+
     /// Resolves an `item` or `item/field` reference; `field` defaults to `password`.
     ///
     /// With `folder` set, `rbw` filters by folder directly, while `bw` first resolves the
@@ -484,6 +712,10 @@ impl crate::providers::Provider for BitwardenProvider {
                 let item_id = self
                     .resolve_bw_collection_item_id(collection, item_name)
                     .await?;
+                self.build_command(Some(field_name), &item_id)?
+            }
+            (BitwardenBackend::Bw, None) if self.writable && !is_item_id(item_name) => {
+                let item_id = self.resolve_bw_unscoped_item_id(item_name).await?;
                 self.build_command(Some(field_name), &item_id)?
             }
             _ => self.build_command(Some(field_name), item_name)?,
@@ -520,7 +752,116 @@ impl crate::providers::Provider for BitwardenProvider {
     }
 }
 
-/// Waits until no other fnox lookup, in this process or another, is running `bw`.
+/// Fails for a reference that a write can't honor.
+fn check_writable_reference(key: &str, item_name: &str, field_name: &str) -> Result<()> {
+    let details = if item_name.is_empty() || field_name.is_empty() {
+        format!("'{key}' does not name an item and a field")
+    } else if field_name == "totp" {
+        // Reading it returns the current code, not the key that a write would have to store
+        format!("Cannot write the 'totp' field of item '{item_name}'")
+    } else {
+        return Ok(());
+    };
+    Err(FnoxError::ProviderInvalidResponse {
+        provider: "Bitwarden".to_string(),
+        details,
+        hint: "Use 'item' for the password, or 'item/field' with username, password, notes, uri or a custom field's name"
+            .to_string(),
+        url: URL.to_string(),
+    })
+}
+
+/// Sets the field of `item` (`bw` JSON) that reading `<item>/<field_name>` returns, and leaves the
+/// rest as it is. A custom field that doesn't exist is added as a hidden one.
+fn set_item_field(item: &mut Value, item_name: &str, field_name: &str, value: &str) -> Result<()> {
+    let unsupported = |details: String, hint: &str| FnoxError::ProviderInvalidResponse {
+        provider: "Bitwarden".to_string(),
+        details,
+        hint: hint.to_string(),
+        url: URL.to_string(),
+    };
+    match field_name {
+        "notes" => item["notes"] = json!(value),
+        "password" | "username" | "uri" | "url" => {
+            if item["type"] != LOGIN_ITEM {
+                return Err(unsupported(
+                    format!("Item '{item_name}' is not a login, so it has no '{field_name}'"),
+                    "Store the value in the item's notes or in a custom field instead",
+                ));
+            }
+            let login = &mut item["login"];
+            match field_name {
+                // Reads return the first URI
+                "uri" | "url" => match login["uris"].as_array_mut() {
+                    Some(uris) if !uris.is_empty() => uris[0]["uri"] = json!(value),
+                    _ => login["uris"] = json!([{ "match": null, "uri": value }]),
+                },
+                _ => login[field_name] = json!(value),
+            }
+        }
+        _ => {
+            if !item["fields"].is_array() {
+                item["fields"] = json!([]);
+            }
+            let fields = item["fields"]
+                .as_array_mut()
+                .expect("set to an array above");
+            match fields.iter_mut().find(|field| field["name"] == field_name) {
+                Some(field) if field["type"] == TEXT_FIELD || field["type"] == HIDDEN_FIELD => {
+                    field["value"] = json!(value);
+                }
+                Some(_) => {
+                    return Err(unsupported(
+                        format!(
+                            "Custom field '{field_name}' of item '{item_name}' is not a text or hidden field"
+                        ),
+                        "Change checkbox and linked fields in Bitwarden",
+                    ));
+                }
+                None => fields.push(json!({
+                    "name": field_name,
+                    "value": value,
+                    "type": HIDDEN_FIELD,
+                })),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs `cmd` with `input` as its stdin and collects its output.
+async fn output_with_input(cmd: &mut Command, input: &str) -> std::io::Result<Output> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let written = match child.stdin.take() {
+        Some(stdin) => crate::child_stdin::write_all(stdin, input.as_bytes()).await,
+        None => Ok(()),
+    };
+    let output = child.wait_with_output().await?;
+    written.map(|()| output)
+}
+
+/// Leaves `file` open in the process that `cmd` starts, and in no other.
+#[cfg(unix)]
+fn keep_open_in_child(cmd: &mut Command, file: &File) {
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: the closure runs between fork and exec, where only async-signal-safe calls are
+    // allowed. fcntl is one, and reading errno does not allocate. The caller keeps `file` open
+    // until the child has started.
+    unsafe {
+        cmd.pre_exec(move || match libc::fcntl(fd, libc::F_SETFD, 0) {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+}
+
+/// Waits for the lock file `name`. [`COMMAND_LOCK`] waits until no other fnox lookup, in this
+/// process or another, is running `bw`.
 ///
 /// Every `bw` command rewrites its `data.json` in place, even `bw get`. A `bw` that starts during
 /// that write can read half a file, which it replaces with an empty one, logging the user out.
@@ -530,9 +871,10 @@ impl crate::providers::Provider for BitwardenProvider {
 /// login, so it is used only when the default can't be, as with a read-only home.
 ///
 /// Returns `None` if the lock can't be taken; the lookup then runs without it.
-async fn lock_bw() -> Option<File> {
-    let lock = tokio::task::spawn_blocking(|| {
-        lock_bw_in(&env::DEFAULT_STATE_DIR).or_else(|_| lock_bw_in(&env::FNOX_STATE_DIR))
+async fn lock_bw(name: &'static str) -> Option<File> {
+    let lock = tokio::task::spawn_blocking(move || {
+        lock_bw_in(&env::DEFAULT_STATE_DIR, name)
+            .or_else(|_| lock_bw_in(&env::FNOX_STATE_DIR, name))
     });
     lock.await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)))
@@ -540,14 +882,14 @@ async fn lock_bw() -> Option<File> {
         .ok()
 }
 
-fn lock_bw_in(dir: &Path) -> std::io::Result<File> {
+fn lock_bw_in(dir: &Path, name: &str) -> std::io::Result<File> {
     std::fs::create_dir_all(dir)?;
     let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join("bitwarden.lock"))?;
+        .open(dir.join(name))?;
     file.lock()?;
     Ok(file)
 }
@@ -582,9 +924,13 @@ pub fn env_dependencies() -> &'static [&'static str] {
 
 /// Parses `bw list <kind>` JSON output.
 fn parse_list_entries(kind: &str, json: &str) -> Result<Vec<BitwardenListEntry>> {
+    parse_json(kind, json)
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(kind: &str, json: &str) -> Result<T> {
     serde_json::from_str(json).map_err(|e| FnoxError::ProviderInvalidResponse {
         provider: "Bitwarden".to_string(),
-        details: format!("Failed to parse 'bw list {kind}' output: {e}"),
+        details: format!("Failed to parse the {kind} that bw returned: {e}"),
         hint: "Check that the Bitwarden CLI returned valid JSON".to_string(),
         url: URL.to_string(),
     })
@@ -671,7 +1017,7 @@ mod tests {
     use super::*;
 
     fn provider(backend: BitwardenBackend) -> BitwardenProvider {
-        BitwardenProvider::new(None, None, None, None, Some(backend)).unwrap()
+        BitwardenProvider::new(None, None, None, None, Some(backend), false).unwrap()
     }
 
     fn provider_with_folder(backend: BitwardenBackend) -> BitwardenProvider {
@@ -681,6 +1027,7 @@ mod tests {
             None,
             Some("MyApp/Production".to_string()),
             Some(backend),
+            false,
         )
         .unwrap()
     }
@@ -814,6 +1161,7 @@ mod tests {
             None,
             Some("MyApp/Production".to_string()),
             Some(BitwardenBackend::Bw),
+            false,
         )
         .unwrap();
 
@@ -929,5 +1277,86 @@ mod tests {
             BitwardenProvider::parse_reference("Database/API/Key"),
             ("Database", "API/Key")
         );
+    }
+
+    #[test]
+    fn writes_only_when_opted_in() {
+        use crate::providers::Provider;
+        let writable = |backend| BitwardenProvider::new(None, None, None, None, backend, true);
+
+        assert_eq!(
+            provider(BitwardenBackend::Bw).capabilities(),
+            [ProviderCapability::RemoteRead]
+        );
+        assert_eq!(
+            writable(None).unwrap().capabilities(),
+            [ProviderCapability::RemoteStorage]
+        );
+        assert!(writable(Some(BitwardenBackend::Rbw)).is_err());
+    }
+
+    #[test]
+    fn rejects_references_that_cannot_be_written() {
+        for reference in ["Database/totp", "/password", "Database/", ""] {
+            let (item, field) = BitwardenProvider::parse_reference(reference);
+            assert!(
+                check_writable_reference(reference, item, field).is_err(),
+                "{reference}"
+            );
+        }
+        assert!(check_writable_reference("Database", "Database", "password").is_ok());
+    }
+
+    #[test]
+    fn setting_a_field_keeps_the_rest_of_the_item() {
+        let original = json!({
+            "id": "item-id",
+            "type": 1,
+            "name": "Database",
+            "notes": "keep",
+            "login": {
+                "username": "app",
+                "password": "old",
+                "totp": "seed",
+                "uris": [{"match": 3, "uri": "https://old"}, {"match": null, "uri": "https://two"}],
+            },
+            "fields": [{"name": "Region", "value": "old", "type": 0}],
+        });
+
+        for (field, path) in [
+            ("password", "/login/password"),
+            ("username", "/login/username"),
+            ("notes", "/notes"),
+            ("uri", "/login/uris/0/uri"),
+            ("url", "/login/uris/0/uri"),
+            ("Region", "/fields/0/value"),
+        ] {
+            let mut item = original.clone();
+            set_item_field(&mut item, "Database", field, "new").unwrap();
+
+            let mut expected = original.clone();
+            *expected.pointer_mut(path).unwrap() = json!("new");
+            assert_eq!(item, expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn setting_a_new_custom_field_adds_a_hidden_one() {
+        let mut item = json!({"type": 1, "login": {}, "fields": null});
+        set_item_field(&mut item, "Database", "API/Key", "new").unwrap();
+
+        assert_eq!(
+            item["fields"],
+            json!([{"name": "API/Key", "value": "new", "type": 1}])
+        );
+    }
+
+    #[test]
+    fn refuses_fields_that_the_item_cannot_hold() {
+        let mut note = json!({"type": 2, "fields": [{"name": "On", "value": "true", "type": 2}]});
+
+        assert!(set_item_field(&mut note, "Note", "password", "new").is_err());
+        assert!(set_item_field(&mut note, "Note", "On", "new").is_err());
+        assert!(set_item_field(&mut note, "Note", "notes", "new").is_ok());
     }
 }

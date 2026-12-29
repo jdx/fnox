@@ -1,16 +1,16 @@
 ---
-description: "Read Bitwarden or Vaultwarden vault items with fnox through bw or rbw, scoped by folder, collection or organization."
+description: "Read and write Bitwarden or Vaultwarden vault items with fnox, scoped by folder, collection or organization."
 ---
 
 # Bitwarden
 
-Read items from a Bitwarden or self-hosted Vaultwarden vault through the Bitwarden CLI (`bw`) or the [`rbw`](https://github.com/doy/rbw) client. `fnox.toml` stores item references; values stay in the vault. The provider is read-only: create and edit items in Bitwarden, not with `fnox set`.
+Read items from a Bitwarden or self-hosted Vaultwarden vault through the Bitwarden CLI (`bw`) or the [`rbw`](https://github.com/doy/rbw) client. `fnox.toml` stores item references; values stay in the vault. The provider only reads unless you set `writable = true`, which lets `fnox set` [create and edit items](#writing-secrets).
 
 |                     |                                                                               |
 | ------------------- | ----------------------------------------------------------------------------- |
 | Config type         | `bitwarden`                                                                   |
 | Storage             | Remote service (Bitwarden vault)                                              |
-| Writes (`fnox set`) | No (read-only)                                                                |
+| Writes (`fnox set`) | With `writable = true`, `bw` only                                             |
 | Requires            | [`bw` CLI](https://bitwarden.com/help/cli/) and an unlocked session, or `rbw` |
 
 For machine-account tokens in Bitwarden Secrets Manager, use [`bitwarden-sm`](/providers/bitwarden-sm) instead.
@@ -78,13 +78,14 @@ The `rbw` backend is experimental. `auth_command` makes fnox offer `rbw unlock` 
 
 ## Configuration
 
-| Field             | Required | Default | Description                                                                          |
-| ----------------- | -------- | ------- | ------------------------------------------------------------------------------------ |
-| `backend`         | No       | `"bw"`  | `"bw"` or `"rbw"`.                                                                   |
-| `folder`          | No       | none    | Folder name, or `Parent/Child` path, that items must be in. See [Folders](#folders). |
-| `collection`      | No       | none    | Collection ID that items must be in. See [Collections](#collections). `bw` only.     |
-| `organization_id` | No       | none    | Organization ID passed to `bw --organizationid`. `bw` only.                          |
-| `profile`         | No       | none    | Account profile. See [Multiple accounts](#multiple-accounts).                        |
+| Field             | Required | Default | Description                                                                               |
+| ----------------- | -------- | ------- | ----------------------------------------------------------------------------------------- |
+| `backend`         | No       | `"bw"`  | `"bw"` or `"rbw"`.                                                                        |
+| `folder`          | No       | none    | Folder name, or `Parent/Child` path, that items must be in. See [Folders](#folders).      |
+| `collection`      | No       | none    | Collection ID that items must be in. See [Collections](#collections). `bw` only.          |
+| `organization_id` | No       | none    | Organization ID passed to `bw --organizationid`. `bw` only.                               |
+| `profile`         | No       | none    | Account profile. See [Multiple accounts](#multiple-accounts).                             |
+| `writable`        | No       | `false` | Let `fnox set` create and edit items. See [Writing secrets](#writing-secrets). `bw` only. |
 
 `folder`, `collection`, `organization_id` and `profile` accept `{ secret = "NAME" }` to read their value from another secret. Find IDs with `bw list collections` and `bw list organizations`.
 
@@ -100,6 +101,44 @@ The `rbw` backend is experimental. `auth_command` makes fnox offer `rbw unlock` 
 - With `bw`, custom field names are case-sensitive and must match exactly.
 - `totp` returns the current code (`bw get totp`, or `rbw code`).
 
+## Writing secrets
+
+Set `writable = true` to store secrets in the vault with `fnox set`:
+
+```toml
+[providers.personal]
+type = "bitwarden"
+folder = "Development"
+writable = true
+
+[providers.team]
+type = "bitwarden"
+collection = "<collection ID>"
+writable = true
+
+[secrets]
+DATABASE_PASSWORD = { provider = "team", value = "Postgres/password" }
+```
+
+```sh
+fnox set DATABASE_PASSWORD                                          # edits the password of "Postgres"
+fnox set API_SECRET --generate --provider team                      # creates the item "API_SECRET"
+fnox set GITHUB_TOKEN --provider personal --key-name "GitHub/token" # writes the custom field "token" of "GitHub"
+```
+
+A write goes to the field that the [reference](#reference-formats) reads, and leaves the rest of the item as it is:
+
+- Writes need the item's exact name, including case, or its ID. Several items with that name are an error. If there is none, fnox creates a login item with that name.
+- With `folder`, `collection` or `organization_id` set, only items that match all of them are edited, and new items are created there. `folder` must be the folder's full name, and fnox does not create folders. Creating an item in an organization needs `collection`.
+- A custom field that doesn't exist is added as a hidden field.
+- `totp` can't be written. `username`, `password` and `uri` need a login item; a secure note can hold `notes` and custom fields.
+- Each write runs `bw sync` first, so it needs a connection to the server.
+- Reads drop whitespace at the start and end of a value.
+
+Without `writable`, `fnox set` does not touch the vault. It saves what you pass as the reference in `fnox.toml`, in plain text, so pass an item name and not a secret.
+
+With `writable`, fnox also reads items by the rules under [Folders](#folders), where an exact name wins, even when no folder is set.
+
 ## Folders
 
 Scope a provider to a folder so items with the same name can live in different folders, for example one provider per environment:
@@ -114,7 +153,7 @@ DATABASE_PASSWORD = { provider = "bw-prod", value = "Database" } # "Database" in
 ```
 
 - `rbw` passes `--folder` to `rbw get` and `rbw code`.
-- `bw` resolves the folder ID with `bw list folders`, then searches that folder with `bw list items --folderid`. For both the folder and the item, an exact name match wins; otherwise a single name that contains the reference (case-insensitive) is used. Matches on usernames, URIs or other fields are ignored.
+- `bw` resolves the folder ID with `bw list folders`, then searches that folder with `bw list items --folderid`. `value` can also be the item's ID. For both the folder and the item, an exact name match wins; otherwise a single name that contains the reference (case-insensitive) is used. Matches on usernames, URIs or other fields are ignored.
 - Several candidates are an error rather than a guess.
 - When `collection` or `organization_id` is also set, the item must be in the folder and match those filters.
 

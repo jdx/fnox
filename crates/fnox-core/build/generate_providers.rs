@@ -864,24 +864,6 @@ fn generate_from_wizard_fields_body(provider: &ProviderToml) -> TokenStream {
         };
     }
 
-    // Special handling for bitwarden provider
-    if provider.serde_rename == "bitwarden" {
-        return quote! {
-            Ok(ProviderConfig::Bitwarden {
-                collection: get_optional("collection"),
-                organization_id: get_optional("organization_id"),
-                profile: get_optional("profile"),
-                folder: get_optional("folder"),
-                backend: None,
-                auth_command: None,
-                daemon_cache: None,
-                merge: None,
-                cache_ttl: None,
-                max_cache_ttl: None,
-            })
-        };
-    }
-
     let mut field_inits = Vec::new();
     for (name, field) in &provider.fields {
         let field_name = Ident::new(name, Span::call_site());
@@ -908,7 +890,10 @@ fn generate_from_wizard_fields_body(provider: &ProviderToml) -> TokenStream {
             "string_map" | "string_or_provider_ref_map" => {
                 field_inits.push(quote! { #field_name: Default::default() });
             }
-            "vec_string" | "string_list_or_map" | "backend_enum" => {
+            "backend_enum" => {
+                field_inits.push(quote! { #field_name: None });
+            }
+            "vec_string" | "string_list_or_map" => {
                 // Skip - handled specially
             }
             _ => {}

@@ -1,0 +1,190 @@
+#!/usr/bin/env bats
+#
+# Bitwarden `writable = true`
+#
+# Uses a stub `bw` that keeps a vault in a JSON file and logs its arguments, so
+# these run without a server and can cover organizations. test/bitwarden.bats
+# checks writes against a real vault.
+
+setup() {
+	load 'test_helper/common_setup'
+	_common_setup
+
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	export VAULT="$TEST_TEMP_DIR/vault.json" BW_LOG="$TEST_TEMP_DIR/bw.log"
+	cat >"$TEST_TEMP_DIR/bin/bw" <<'STUB'
+#!/usr/bin/env bash
+set -eo pipefail
+echo "$*" >>"$BW_LOG"
+save() {
+	cat >"$VAULT.new"
+	mv "$VAULT.new" "$VAULT"
+}
+case "$1 $2" in
+"sync ") ;;
+"list folders") echo '[{"id": "f-prod", "name": "MyApp/Production"}, {"id": null, "name": "No Folder"}]' ;;
+"list collections") echo '[{"id": "coll-1", "name": "Team", "organizationId": "org-1"}]' ;;
+"list items") cat "$VAULT" ;;
+"get item") jq -e --arg id "$3" '.[] | select(.id == $id)' "$VAULT" ;;
+"get password") jq -er --arg id "$3" '.[] | select(.id == $id) | .login.password' "$VAULT" ;;
+"create item")
+	item=$(base64 --decode)
+	sleep "${STUB_CREATE_SECONDS:-0}"
+	jq --argjson item "$item" '. + [$item + {id: "new-\(length)"}]' "$VAULT" | save
+	;;
+"edit item")
+	item=$(base64 --decode)
+	jq --arg id "$3" --argjson item "$item" 'map(if .id == $id then $item else . end)' "$VAULT" | save
+	;;
+*)
+	echo "unexpected: $*" >&2
+	exit 1
+	;;
+esac
+STUB
+	chmod +x "$TEST_TEMP_DIR/bin/bw"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	export FNOX_BW_SESSION=test-session
+	echo '[]' >"$VAULT"
+	: >"$BW_LOG"
+}
+
+teardown() {
+	_common_teardown
+}
+
+# Usage: write_config [provider setting]...
+write_config() {
+	{
+		printf 'root = true\n\n[providers.bw]\ntype = "bitwarden"\n'
+		[ $# -eq 0 ] || printf '%s\n' "$@"
+	} >fnox.toml
+}
+
+@test "bitwarden set creates an item and keeps the value off the command line" {
+	write_config 'writable = true'
+	run "$FNOX_BIN" set API_TOKEN s3cret-value --provider bw
+	assert_success
+
+	run jq -r '.[] | "\(.type) \(.name) \(.login.password) \(.organizationId) \(.folderId)"' "$VAULT"
+	assert_output "1 API_TOKEN s3cret-value null null"
+	run cat "$BW_LOG"
+	assert_output "sync
+list items --search API_TOKEN
+create item"
+	run cat fnox.toml
+	assert_output --partial 'value = "API_TOKEN"'
+	refute_output --partial "s3cret-value"
+
+	run "$FNOX_BIN" get API_TOKEN
+	assert_success
+	assert_output "s3cret-value"
+}
+
+@test "bitwarden set edits only the item with the exact name" {
+	write_config 'writable = true' '[secrets]' 'DB = { provider = "bw", value = "Database" }'
+	echo '[{"id": "old", "type": 1, "name": "Database old", "login": {"password": "a"}},
+		{"id": "db", "type": 1, "name": "Database", "notes": "keep", "login": {"username": "app", "password": "b"}}]' >"$VAULT"
+
+	run "$FNOX_BIN" set DB new-value
+	assert_success
+	run jq -c '.' "$VAULT"
+	assert_output '[{"id":"old","type":1,"name":"Database old","login":{"password":"a"}},{"id":"db","type":1,"name":"Database","notes":"keep","login":{"username":"app","password":"new-value"}}]'
+
+	run "$FNOX_BIN" get DB
+	assert_success
+	assert_output "new-value"
+}
+
+@test "bitwarden set refuses to choose between items with the same name" {
+	write_config 'writable = true'
+	echo '[{"id": "a", "type": 1, "name": "DB", "login": {}}, {"id": "b", "type": 1, "name": "DB", "login": {}}]' >"$VAULT"
+	before=$(cat "$VAULT")
+
+	run "$FNOX_BIN" set DB new-value --provider bw
+	assert_failure
+	assert_output --partial "2 items are named 'DB'"
+	assert_equal "$(cat "$VAULT")" "$before"
+}
+
+@test "bitwarden set stays in the configured folder" {
+	write_config 'writable = true' 'folder = "MyApp/Production"'
+	echo '[{"id": "a", "type": 1, "name": "DB", "folderId": "f-dev", "login": {"password": "dev"}}]' >"$VAULT"
+
+	run "$FNOX_BIN" set DB prod --provider bw
+	assert_success
+	run jq -r '.[] | "\(.folderId) \(.login.password)"' "$VAULT"
+	assert_output "f-dev dev
+f-prod prod"
+}
+
+@test "bitwarden set fails when the folder is not an exact match" {
+	write_config 'writable = true' 'folder = "production"'
+	run "$FNOX_BIN" set DB prod --provider bw
+	assert_failure
+	assert_output --partial "folder 'production'"
+	assert_equal "$(cat "$VAULT")" "[]"
+}
+
+@test "bitwarden set creates in a collection and finds its organization" {
+	write_config 'writable = true' 'collection = "coll-1"'
+	echo '[{"id": "a", "type": 1, "name": "DB", "organizationId": null, "collectionIds": [], "login": {"password": "mine"}}]' >"$VAULT"
+
+	run "$FNOX_BIN" set DB team --provider bw
+	assert_success
+	run jq -c '.[] | [.organizationId, .collectionIds, .login.password]' "$VAULT"
+	assert_output '[null,[],"mine"]
+["org-1",["coll-1"],"team"]'
+}
+
+@test "bitwarden set needs a collection to create an item in an organization" {
+	write_config 'writable = true' 'organization_id = "org-1"'
+	run "$FNOX_BIN" set DB team --provider bw
+	assert_failure
+	assert_output --partial "needs a collection"
+	assert_equal "$(cat "$VAULT")" "[]"
+}
+
+@test "bitwarden set creates an item once when two fnox processes write it" {
+	write_config 'writable = true'
+	export STUB_CREATE_SECONDS=0.5
+	mkdir other
+	cp fnox.toml other/
+	"$FNOX_BIN" set DB one --provider bw >"$TEST_TEMP_DIR/one" 2>&1 &
+	(cd other && "$FNOX_BIN" set DB_USER two --provider bw --key-name DB/username) >"$TEST_TEMP_DIR/two" 2>&1 &
+	wait
+	run jq -c '.[] | [.name, .login.password, .login.username]' "$VAULT"
+	assert_output '["DB","one","two"]'
+}
+
+@test "bitwarden waits for a write that outlived fnox" {
+	write_config 'writable = true' '[secrets]' 'DB = { provider = "bw", value = "DB" }'
+	STUB_CREATE_SECONDS=2 "$FNOX_BIN" set DB late-value >/dev/null 2>&1 3>&- &
+	pid=$!
+	for _i in $(seq 100); do
+		grep -q "create item" "$BW_LOG" && break
+		sleep 0.1
+	done
+	kill -9 "$pid"
+	assert_equal "$(cat "$VAULT")" "[]"
+
+	run "$FNOX_BIN" get DB
+	assert_success
+	assert_output "late-value"
+}
+
+@test "bitwarden set does not write to the vault by default" {
+	write_config
+	run "$FNOX_BIN" set DB Database --provider bw
+	assert_success
+	assert_equal "$(cat "$BW_LOG")" ""
+	run cat fnox.toml
+	assert_output --partial 'value = "Database"'
+}
+
+@test "bitwarden rejects writable with the rbw backend" {
+	write_config 'writable = true' 'backend = "rbw"'
+	run "$FNOX_BIN" set DB new-value --provider bw
+	assert_failure
+	assert_output --partial "needs the bw backend"
+}
