@@ -11,27 +11,62 @@ pub struct MountPoint {
     lease: File,
 }
 
-// Use a stable per-account location even when commands override HOME.
-// The runtime directory is already hidden behind bwrap's fresh /run.
+// All launches must agree even across login sessions and HOME overrides.
+// Look for our directory before choosing an unused name: a foreign entry
+// that occupied an earlier name may have disappeared in the meantime.
+fn registry_path(base: &Path, uid: u32) -> io::Result<PathBuf> {
+    let prefix = format!("fnox-bwrap-{uid}-");
+    let mut existing = None;
+    let mut occupied = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(base)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(index) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(&prefix))
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0 {
+            if existing.is_some() {
+                return Err(io::Error::other("multiple bwrap mount point directories"));
+            }
+            existing = Some(entry.path());
+        }
+        occupied.insert(index);
+    }
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+    let index = (0..).find(|i| !occupied.contains(i)).unwrap();
+    Ok(base.join(format!("{prefix}{index}")))
+}
+
 pub(super) fn registry() -> PathBuf {
     static DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
-        let uid = nix::unistd::geteuid();
-        let runtime = Path::new("/run/user").join(uid.to_string());
-        let home = super::account_home().ok().flatten();
-        for base in [Some(runtime), home].into_iter().flatten() {
-            if let Ok(meta) = fs::symlink_metadata(&base)
-                && meta.is_dir()
-                && meta.uid() == uid.as_raw()
-                && meta.mode() & 0o022 == 0
-            {
-                return base.join(".fnox-bwrap");
-            }
-        }
-        // Containers can have neither a login session nor a home. Always
-        // verify ownership before using an existing temporary directory.
-        Path::new("/tmp").join(format!("fnox-bwrap-{uid}"))
+        let uid = nix::unistd::geteuid().as_raw();
+        let base = super::canonicalize_lossy(Path::new("/tmp"));
+        registry_path(&base, uid).unwrap_or_else(|_| base.join(format!("fnox-bwrap-{uid}-0")))
     });
     DIR.clone()
+}
+
+#[test]
+fn a_foreign_entry_cannot_displace_an_active_registry() {
+    let root = tempfile::tempdir().unwrap();
+    let uid = nix::unistd::geteuid().as_raw();
+    let first = registry_path(root.path(), uid).unwrap();
+    File::create(&first).unwrap();
+    let second = registry_path(root.path(), uid).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&second).unwrap();
+    fs::remove_file(first).unwrap();
+    assert_eq!(registry_path(root.path(), uid).unwrap(), second);
 }
 
 // Include dangling symlinks, since bwrap can create a missing target.
@@ -52,10 +87,19 @@ pub(super) fn lock_registry() -> io::Result<File> {
     let directory = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)?;
+        .open(&dir)?;
     let meta = directory.metadata()?;
     if meta.uid() != nix::unistd::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
         return Err(io::Error::other("insecure bwrap mount point directory"));
+    }
+    // Concurrent initializers may have observed different occupied names.
+    // Refuse a split registry before creating any project files.
+    static VERIFIED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if VERIFIED.get().is_none() {
+        if registry_path(dir.parent().unwrap(), meta.uid())? != dir {
+            return Err(io::Error::other("bwrap mount point directory changed"));
+        }
+        let _ = VERIFIED.set(());
     }
     directory.lock()?;
     Ok(directory)

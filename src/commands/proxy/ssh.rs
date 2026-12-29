@@ -155,7 +155,7 @@ impl ProxySshCommand {
             ssh.env_remove(key);
         }
 
-        let outcome = run_until_interrupted(ssh).await;
+        let outcome = run_until_interrupted(ssh, SandboxSignals::new()?).await;
         // Hangs up, which stops the command if it is still running
         session.close();
         running.shutdown().await;
