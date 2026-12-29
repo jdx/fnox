@@ -2105,6 +2105,7 @@ mod tests {
         std::fs::create_dir_all(extra.join("nested/.git")).unwrap();
         let config = ProxyConfig {
             sandbox_allow_write: vec!["../extra".into()],
+            sandbox_allow_read: vec!["fnox.toml".into()],
             ..Default::default()
         };
         let cwd = root.path().join("project");
