@@ -54,6 +54,11 @@ impl ProxyRelay {
                 MAX_CLAIMED - OWN_LABELS
             )));
         }
+        if labels.iter().any(|label| label.len() > MAX_CLAIMED_LENGTH) {
+            return Err(proxy_error(format!(
+                "a label's name can have at most {MAX_CLAIMED_LENGTH} bytes"
+            )));
+        }
         let domains: Vec<_> = domains
             .iter()
             .map(|name| name.to_ascii_lowercase())

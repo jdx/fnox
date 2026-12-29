@@ -291,7 +291,7 @@ async fn a_lost_link_comes_back_and_requests_wait_for_it() {
 
     // One that is under way fails, and says so
     let started = relay.begin(PARTIAL).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    setup.received(2).await;
     network.cut();
     let reply = read_all(started).await;
     assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
@@ -328,7 +328,7 @@ async fn a_frozen_link_is_replaced() {
     let relay = Relay::start(&setup, &network);
     assert!(relay.send(GET).await.contains("one=true"));
     let started = relay.begin(PARTIAL).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    setup.received(2).await;
     network.freeze();
     let before = Instant::now();
     let (started, new) = tokio::join!(read_all(started), relay.send(GET));
@@ -372,7 +372,7 @@ async fn stopping_cuts_off_requests() {
     let setup = Setup::start().await;
     let mut relay = Relay::start(&setup, &Network::new());
     let _started = relay.begin(PARTIAL).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    setup.received(1).await;
     relay.stop.take().unwrap().send(()).unwrap();
     let before = Instant::now();
     soon(&mut relay.task).await.unwrap();
@@ -405,6 +405,10 @@ fn checks_its_domains_and_labels() {
     let label = |count| vec!["A".to_string(); count];
     assert!(ProxyRelay::new(&["github.com".into()], label(5)).is_ok());
     assert!(ProxyRelay::new(&["github.com".into()], label(6)).is_err());
+    for (length, good) in [(512, true), (513, false)] {
+        let relay = ProxyRelay::new(&["github.com".into()], vec!["A".repeat(length)]);
+        assert_eq!(relay.is_ok(), good, "{length}");
+    }
     assert!(ProxyRelay::new(&[], label(0)).is_err());
     for domain in ["*.github.com", "https://github.com", ""] {
         assert!(

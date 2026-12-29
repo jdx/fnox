@@ -194,10 +194,12 @@ impl Link {
         claimed: Option<&hyper::header::HeaderValue>,
     ) -> std::result::Result<Tunnel, Unavailable> {
         let mut state = self.0.clone();
+        // Kept if the link comes back and fails again, so that the wait ends
+        let mut down_since = None;
         loop {
             let current = state.borrow_and_update().clone();
-            let (since, wait) = match current {
-                State::Down { since } => (since, since + GRACE),
+            let failed = match current {
+                State::Down { since } => since,
                 State::Up(mut sender) => {
                     let mut request =
                         Request::connect(format!("{domain}:443")).header(PROTOCOL_HEADER, PROTOCOL);
@@ -216,11 +218,11 @@ impl Link {
                         }
                     }
                     // The link is failing, and nothing of the request was sent
-                    let now = Instant::now();
-                    (now, now + GRACE)
+                    Instant::now()
                 }
             };
-            let changed = tokio::time::timeout_at(wait, state.changed()).await;
+            let since = *down_since.get_or_insert(failed);
+            let changed = tokio::time::timeout_at(since + GRACE, state.changed()).await;
             if !matches!(changed, Ok(Ok(()))) {
                 return Err(Unavailable::Down { since });
             }
@@ -335,5 +337,37 @@ impl AsyncWrite for Watched {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.check_open(cx)?;
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_no_longer_when_the_link_fails_again() {
+        let since = Instant::now();
+        let (state, link) = watch::channel(State::Down { since });
+        let request = tokio::spawn(async move { Link(link).open("localhost", None).await });
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // A link that never answers, and is lost 2 s later
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let (sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(near))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        state.send_replace(State::Up(sender));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(far);
+        let Err(Unavailable::Down { since: reported }) = request.await.unwrap() else {
+            panic!("the link was down");
+        };
+        assert_eq!(reported, since);
+        let waited = since.elapsed();
+        assert!(
+            waited >= GRACE && waited < GRACE + Duration::from_millis(100),
+            "{waited:?}"
+        );
     }
 }

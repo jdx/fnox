@@ -47,6 +47,8 @@ pub(super) struct Setup {
     pub(super) dir: tempfile::TempDir,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     served: Option<tokio::task::JoinHandle<()>>,
+    /// How many requests the HTTPS server has the headers of
+    received: tokio::sync::watch::Receiver<usize>,
 }
 
 impl Setup {
@@ -63,9 +65,10 @@ impl Setup {
         let acceptor = TlsAcceptor::from(Arc::new(authority.server_config("localhost").unwrap()));
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = upstream.local_addr().unwrap();
+        let (count, received) = tokio::sync::watch::channel(0);
         tokio::spawn(async move {
             while let Ok((stream, _)) = upstream.accept().await {
-                let acceptor = acceptor.clone();
+                let (acceptor, count) = (acceptor.clone(), count.clone());
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(acceptor.accept(stream).await.unwrap());
                     let mut head = String::new();
@@ -74,6 +77,7 @@ impl Setup {
                             return;
                         }
                     }
+                    count.send_modify(|count| *count += 1);
                     let head = head.to_ascii_lowercase();
                     let length = head
                         .split_once("content-length: ")
@@ -126,7 +130,16 @@ impl Setup {
             dir,
             stop: Some(stop),
             served: Some(served),
+            received,
         }
+    }
+
+    /// Waits until the HTTPS server has the headers of `count` requests
+    pub(super) async fn received(&self, count: usize) {
+        let mut received = self.received.clone();
+        soon(received.wait_for(|received| *received >= count))
+            .await
+            .unwrap();
     }
 
     /// Connects as `fnox proxy accept MACHINE` does
