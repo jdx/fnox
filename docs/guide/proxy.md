@@ -76,7 +76,18 @@ The rule then accepts a path with `%2F` only if its globs allow the path **both 
 | `/repos/example/app/x%2F%2Fy`              | Refused: decoding shows an empty segment                 |
 | `/repos/example/app/x%252Fy`               | Refused: `%25` and `%5C` are never accepted with `paths` |
 
-A `/` in a glob matches only a `/`, so a narrow rule needs a glob for each form, like the one above. A GitLab project needs both too: `paths = ["/api/v4/projects/group%2Fapp/**", "/api/v4/projects/group/app/**"]`. Globs are case-sensitive, so write `%2F` the way your client does.
+A `/` in a glob matches only a `/`, so a narrow rule needs a glob for each form, like the one above. A GitLab project needs both too, and `/**` doesn't cover the project's own path:
+
+```toml
+paths = [
+  "/api/v4/projects/group%2Fapp",
+  "/api/v4/projects/group%2Fapp/**",
+  "/api/v4/projects/group/app",
+  "/api/v4/projects/group/app/**",
+]
+```
+
+Globs are case-sensitive, so write `%2F` the way your client does.
 
 ### Secrets in the query string
 

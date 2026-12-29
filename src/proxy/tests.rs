@@ -342,6 +342,42 @@ fn allow_encoded_slashes_accepts_a_path_allowed_in_both_readings() {
     }
 }
 
+/// The two narrow rules in the credential proxy guide
+#[test]
+fn allow_encoded_slashes_accepts_a_glob_for_each_form() {
+    let branches = encoded_slash_plan(&[
+        "/repos/example/app/git/refs/heads/**",
+        "/repos/example/app/git/refs/heads%2F*",
+    ]);
+    let project = encoded_slash_plan(&[
+        "/api/v4/projects/group%2Fapp",
+        "/api/v4/projects/group%2Fapp/**",
+        "/api/v4/projects/group/app",
+        "/api/v4/projects/group/app/**",
+    ]);
+    for (plan, path, allowed) in [
+        (
+            &branches,
+            "/repos/example/app/git/refs/heads%2Ffeat%2Flogin",
+            true,
+        ),
+        (&branches, "/repos/example/app/git/refs/tags%2Fv1", false),
+        (&project, "/api/v4/projects/group%2Fapp", true),
+        (&project, "/api/v4/projects/group%2Fapp/issues", true),
+        (&project, "/api/v4/projects/group%2Fother", false),
+        (&project, "/api/v4/projects/group%2Fapp%2Fother", false),
+    ] {
+        let result = authorize(
+            plan,
+            "api.github.com",
+            "DELETE",
+            path,
+            &mut github_headers(),
+        );
+        assert_eq!(result.is_ok(), allowed, "{path}");
+    }
+}
+
 #[test]
 fn allow_encoded_slashes_refuses_a_path_with_another_reading() {
     let plan = encoded_slash_plan(&["/repos/example/app/**", "/orgs/*/teams"]);
