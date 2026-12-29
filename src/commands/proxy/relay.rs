@@ -37,9 +37,21 @@ pub(super) struct ProxyRelayCommand {
     #[usage(short = 'o', long, value_name = "OPTION")]
     ssh_option: Vec<String>,
 
+    /// Also fetch what an answer redirects to on another domain
+    ///
+    /// GitHub does this for logs, artifacts and release files. The relay
+    /// connects to that domain directly from this machine, without a
+    /// credential. It accepts only GET and HEAD requests for the exact address,
+    /// for 5 minutes after the redirect, and only connects to public IP
+    /// addresses. It logs them itself, because HOST doesn't see them. Works for
+    /// programs that use the socket directly, such as `gh`, but not for `git`.
+    #[usage(long)]
+    allow_redirects: bool,
+
     /// Domain to relay requests for; can be repeated
     ///
-    /// Requests for others are refused. A rule on HOST must also allow each.
+    /// Requests for others are refused, except as `--allow-redirects` says. A
+    /// rule on HOST must also allow each.
     #[usage(long, value_name = "DOMAIN")]
     domain: Vec<String>,
 
@@ -74,7 +86,10 @@ impl ProxyRelayCommand {
 #[cfg(unix)]
 impl ProxyRelayCommand {
     pub(super) async fn run(&self) -> Result<()> {
-        let relay = crate::proxy::ProxyRelay::new(&self.domain, self.label.clone())?;
+        let mut relay = crate::proxy::ProxyRelay::new(&self.domain, self.label.clone())?;
+        if self.allow_redirects {
+            relay.allow_redirects()?;
+        }
         let stop = serve::stop_signal()
             .map_err(|error| FnoxError::Config(format!("failed to handle signals: {error}")))?;
         let (listener, socket) = socket::listen(self.socket.as_deref(), "relay", false).await?;

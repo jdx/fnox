@@ -7,11 +7,15 @@
 //! their usual TLS connection through it, which ends here: with a certificate
 //! from an authority that this relay made, and that is only good for the domains
 //! it serves.
+//!
+//! With `--allow-redirects` it also fetches what an answer redirected to, itself
+//! and without a credential. See `super::redirects`.
 
 use super::link::{Connect, Link, Tunnel, Unavailable, keep};
 use super::policy::loggable_target;
+use super::redirects::{Redirects, Watch};
 use super::serve::{MAX_CLAIMED, MAX_CLAIMED_LENGTH};
-use super::server::write_error;
+use super::server::{method_has_response_body, write_error, write_streamed_response};
 use super::*;
 use hyper::header::HeaderValue;
 use std::collections::BTreeMap;
@@ -22,7 +26,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 
 /// How long a program gets to set up its connection and send its request's head
-const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long to keep reading after the answer. Closing with unread data can
 /// reset the connection before the program has read it.
@@ -39,6 +43,8 @@ pub struct ProxyRelay {
     domains: IndexMap<String, TlsAcceptor>,
     /// Environment variables of the connecting process to pass on as labels
     labels: Vec<String>,
+    /// Set if programs may follow redirects to other domains
+    pub(super) redirects: Option<Redirects>,
     /// The certificate that programs using TLS must trust, as PEM
     pub ca_pem: String,
 }
@@ -79,8 +85,19 @@ impl ProxyRelay {
         Ok(Self {
             domains,
             labels,
+            redirects: None,
             ca_pem: authority.certificate.pem(),
         })
+    }
+
+    /// Lets programs fetch what an answer redirects them to, directly from this
+    /// machine and without a credential.
+    pub fn allow_redirects(&mut self) -> Result<()> {
+        let client = Redirects::client().build().map_err(|error| {
+            proxy_error(format!("failed to build the client for redirects: {error}"))
+        })?;
+        self.redirects = Some(Redirects::new(client));
+        Ok(())
     }
 
     /// Relays requests until `stop` resolves, over a link that `connect` makes.
@@ -243,16 +260,17 @@ impl ProxyRelay {
             .map(str::to_string)
             .or_else(|| head.host.clone())
             .unwrap_or_default();
-        let opened = if head.method == "CONNECT" || !self.domains.contains_key(&named) {
-            let reason = if head.method == "CONNECT" {
-                "this socket takes plain HTTP requests or SOCKS5, not CONNECT".to_string()
-            } else {
-                format!("this relay is not for '{}'", named.escape_default())
-            };
-            Err((403, reason))
-        } else {
+        let redirected = self.redirects.as_ref().and_then(|redirects| {
+            let url = redirects.find(head.authority.as_deref()?, &head.target)?;
+            Some((redirects, url))
+        });
+        let opened = if head.method == "CONNECT" {
+            let reason = "this socket takes plain HTTP requests or SOCKS5, not CONNECT";
+            Err((403, reason.to_string()))
+        } else if self.domains.contains_key(&named) {
             link.open(&named, claimed.as_ref())
                 .await
+                .map(Opened::Link)
                 .map_err(|error| match error {
                     Unavailable::Down { since } => (
                         503,
@@ -263,9 +281,39 @@ impl ProxyRelay {
                     ),
                     Unavailable::Refused(reason) => (502, reason),
                 })
+        } else if let Some((redirects, url)) = redirected {
+            // `serve` can't log this one
+            let claimed = claimed
+                .as_ref()
+                .and_then(|claimed| claimed.to_str().ok())
+                .unwrap_or("{}");
+            tracing::info!(target: "fnox::proxy", "sending {} {named} {} directly, without a credential, after a redirect; client: {claimed}", head.method, url.path());
+            redirects.fetch(&head, url).await.map(Opened::Direct)
+        } else {
+            let mut reason = format!("this relay is not for '{}'", named.escape_default());
+            if self.redirects.is_some() {
+                reason += ", and no recent answer redirected to this address";
+            }
+            Err((403, reason))
         };
         let answer = match opened {
-            Ok(tunnel) => pass_on(&head.bytes, &mut reader, &mut writer, tunnel).await,
+            Ok(Opened::Link(tunnel)) => {
+                let watch = self.redirects.as_ref().map(Watch::new);
+                pass_on(&head.bytes, &mut reader, &mut writer, tunnel, watch).await
+            }
+            Ok(Opened::Direct(mut response)) => {
+                let (status, headers) = (response.status(), response.headers().clone());
+                let has_body = method_has_response_body(&head.method, status);
+                write_streamed_response(
+                    &mut writer,
+                    status,
+                    &headers,
+                    has_body,
+                    Arc::default,
+                    &mut response,
+                )
+                .await
+            }
             Err((status, reason)) => {
                 let (method, target) = (&head.method, loggable_target(&head.target));
                 tracing::warn!(target: "fnox::proxy", "did not send {method} {named} {target}: {reason}");
@@ -276,8 +324,21 @@ impl ProxyRelay {
     }
 }
 
+/// Where a request can be made
+enum Opened {
+    Link(Tunnel),
+    /// It was made, and this is the answer
+    Direct(reqwest::Response),
+}
+
 /// Sends a request through `tunnel` and its answer back. `serve` checks both.
-async fn pass_on<R, W>(head: &[u8], reader: &mut R, writer: &mut W, tunnel: Tunnel) -> Result<()>
+async fn pass_on<R, W>(
+    head: &[u8],
+    reader: &mut R,
+    writer: &mut W,
+    tunnel: Tunnel,
+    mut watch: Option<Watch<'_>>,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -307,6 +368,9 @@ where
                 }
             };
             started = true;
+            if let Some(watch) = &mut watch {
+                watch.see(&buffer[..read]);
+            }
             let sent = async {
                 writer.write_all(&buffer[..read]).await?;
                 writer.flush().await
@@ -336,11 +400,13 @@ where
     Ok(())
 }
 
-struct Head {
-    bytes: Vec<u8>,
-    method: String,
+pub(super) struct Head {
+    pub(super) bytes: Vec<u8>,
+    pub(super) method: String,
     target: String,
-    /// The domain in the `Host` header
+    /// The `Host` header
+    authority: Option<String>,
+    /// The domain in it
     host: Option<String>,
 }
 
@@ -384,19 +450,22 @@ where
         }
     }
     let (method, target) = first.expect("the first line was read");
-    let host = match &hosts[..] {
-        [host] => Some(
-            host.strip_suffix(":443")
-                .or_else(|| host.strip_suffix(":80"))
-                .unwrap_or(host)
-                .to_string(),
-        ),
+    // Anything else in it could be part of an address, and get logged
+    let authority = match &hosts[..] {
+        [host] if !host.contains(['/', '\\', '?', '#', '@']) => Some(host.clone()),
         _ => None,
     };
+    let host = authority.as_ref().map(|host| {
+        host.strip_suffix(":443")
+            .or_else(|| host.strip_suffix(":80"))
+            .unwrap_or(host)
+            .to_string()
+    });
     Ok(Some(Head {
         bytes,
         method,
         target,
+        authority,
         host,
     }))
 }

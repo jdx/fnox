@@ -2,6 +2,7 @@
 //! cut, freeze or slow down.
 
 use super::link::{Connect, Transport};
+use super::redirects::{Redirects, Watch};
 use super::serve::greet_server;
 use super::serve_tests::Setup;
 use super::*;
@@ -125,7 +126,12 @@ struct Relay {
 
 impl Relay {
     fn start(setup: &Setup, network: &Arc<Network>) -> Self {
-        let relay = ProxyRelay::new(&["localhost".into()], vec!["PATH".into()]).unwrap();
+        Self::start_with(setup, network, None)
+    }
+
+    fn start_with(setup: &Setup, network: &Arc<Network>, redirects: Option<Redirects>) -> Self {
+        let mut relay = ProxyRelay::new(&["localhost".into()], vec!["PATH".into()]).unwrap();
+        relay.redirects = redirects;
         let ca_pem = relay.ca_pem.clone();
         let socket = setup.dir.path().join("r");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -280,6 +286,259 @@ async fn refuses_other_domains_and_unclear_requests() {
     let reply = relay.send(&long).await;
     assert!(reply.starts_with("HTTP/1.1 431"), "{reply}");
     assert!(setup.log().await.is_empty());
+}
+
+/// An HTTPS server at `files.example` and `other.example`, which answers with
+/// the head of the request. Returns a relay's client for it.
+async fn file_server() -> Redirects {
+    let authority = CertificateAuthority::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let root = reqwest::Certificate::from_pem(authority.certificate.pem().as_bytes()).unwrap();
+    let config = authority.server_config("files.example").unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let Ok(stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut stream = BufReader::new(stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                tokio::io::AsyncBufReadExt::read_line(&mut stream, &mut head)
+                    .await
+                    .unwrap();
+            }
+            if head.starts_with("GET /stuck") {
+                // From here on time passes at once
+                tokio::time::pause();
+                std::future::pending::<()>().await;
+            }
+            let is_head = head.starts_with("HEAD");
+            let size = if is_head { 12345 } else { head.len() };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: x-test\r\nConnection: close, X-Hop\r\nX-Hop: 1\r\nX-Kept: 1\r\nContent-Length: {size}\r\n\r\n"
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            if !is_head {
+                stream.write_all(head.as_bytes()).await.unwrap();
+            }
+            stream.flush().await.unwrap();
+        }
+    });
+    let client = Redirects::client()
+        .resolve("files.example", address)
+        .add_root_certificate(root);
+    Redirects::new(client.build().unwrap())
+}
+
+fn redirecting_to(location: &str) -> String {
+    GET.replacen(
+        "\r\n\r\n",
+        &format!("\r\nX-Answer-Location: {location}\r\n\r\n"),
+        1,
+    )
+}
+
+/// As `gh` would send it, if it sent its credentials along
+const DOWNLOAD: &str = "GET /log?sig=a%2Fb HTTP/1.1\r\nHost: files.example\r\nAuthorization: Bearer placeholder-one\r\nCookie: placeholder-one\r\nX-Key: placeholder-one\r\nProxy-Authorization: placeholder-one\r\nRange: bytes=0-\r\nUser-Agent: test\r\n\r\n";
+
+#[tokio::test]
+async fn fetches_what_an_answer_redirected_to_without_credentials() {
+    let setup = Setup::start().await;
+    let relay = Relay::start_with(&setup, &Network::new(), Some(file_server().await));
+    let refused = |reply: &str| {
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(reply.contains("not for 'files.example'"), "{reply}");
+        assert!(reply.contains("no recent answer redirected"), "{reply}");
+    };
+    // Nothing redirected to it yet
+    refused(&relay.send(DOWNLOAD).await);
+    let to = "https://files.example/log?sig=a%2fb";
+    let reply = relay.send(&redirecting_to(to)).await;
+    assert!(reply.starts_with("HTTP/1.1 302"), "{reply}");
+    assert!(reply.contains(&format!("location: {to}")), "{reply}");
+    // The test's server lowercases what it is sent
+    let download = DOWNLOAD.replacen("%2F", "%2f", 1);
+    for _ in 0..2 {
+        let reply = relay.send(&download).await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.contains("content-encoding: x-test"), "{reply}");
+        assert!(reply.contains("x-kept: 1"), "{reply}");
+        assert!(!reply.contains("x-hop"), "{reply}");
+        assert!(reply.contains("GET /log?sig=a%2fb HTTP/1.1"), "{reply}");
+        assert!(reply.contains("host: files.example"), "{reply}");
+        assert!(reply.contains("range: bytes=0-"), "{reply}");
+        assert!(reply.contains("user-agent: test"), "{reply}");
+        assert!(!reply.contains("placeholder"), "{reply}");
+    }
+    let reply = relay.send(&download.replacen("GET", "HEAD", 1)).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert!(head.contains("content-length: 12345\r\n"), "{reply}");
+    assert_eq!(body, "");
+    // A header that is only for the relay
+    let only_here = "Connection: close, range\r\nRange:";
+    let reply = relay.send(&download.replacen("Range:", only_here, 1)).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(!reply.contains("range: "), "{reply}");
+    assert!(reply.contains("user-agent: test"), "{reply}");
+
+    // Nothing else there, nor the same on another host
+    for (from, to) in [
+        ("/log", "/other"),
+        ("a%2fb", "changed"),
+        ("?sig=a%2fb", ""),
+        ("Host: files.example", "Host: files.example:8443"),
+        ("Host: files.example", "Host: files.example:80"),
+        // The same address, but it would be logged as the host
+        (
+            "/log?sig=a%2fb HTTP/1.1\r\nHost: files.example",
+            " HTTP/1.1\r\nHost: files.example/log?sig=a%2fb",
+        ),
+        (
+            "/log?sig=a%2fb HTTP/1.1\r\nHost: files.example",
+            "/log?sig=a%2fb HTTP/1.1\r\nHost: @files.example",
+        ),
+    ] {
+        let reply = relay.send(&download.replacen(from, to, 1)).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    }
+    let other = download.replacen("files.example", "other.example", 1);
+    let reply = relay.send(&other).await;
+    assert!(reply.contains("not for 'other.example'"), "{reply}");
+    let reply = relay.send(&download.replacen("GET", "PUT", 1)).await;
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    assert!(reply.contains("only GET and HEAD"), "{reply}");
+    // Not over TLS, for which it has no certificate
+    assert_eq!(relay.socks("files.example").await.unwrap_err(), 2);
+    // Only the request with the redirect went to `serve`
+    assert_eq!(setup.log().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_download_that_never_answers_fails() {
+    let redirects = file_server().await;
+    redirects.note(b"HTTP/1.1 302 Found\r\nLocation: https://files.example/stuck");
+    let setup = Setup::start().await;
+    let relay = Relay::start_with(&setup, &Network::new(), Some(redirects));
+    let request = "GET /stuck HTTP/1.1\r\nHost: files.example\r\n\r\n";
+    let mut stream = relay.begin(request).await;
+    // Without a limit of its own, which would pass at once too
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+    assert!(reply.contains("no answer came in time"), "{reply}");
+}
+
+#[tokio::test]
+async fn does_not_follow_redirects_unless_allowed() {
+    let setup = Setup::start().await;
+    let relay = Relay::start(&setup, &Network::new());
+    let to = "https://files.example/log?sig=a%2fb";
+    let reply = relay.send(&redirecting_to(to)).await;
+    assert!(reply.starts_with("HTTP/1.1 302"), "{reply}");
+    let reply = relay.send(&DOWNLOAD.replacen("%2F", "%2f", 1)).await;
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    assert!(reply.ends_with("not for 'files.example'\n"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_redirect_does_not_reach_a_private_address() {
+    let setup = Setup::start().await;
+    let relay = Relay {
+        socket: setup.dir.path().join("r"),
+        ca_pem: String::new(),
+        task: {
+            let mut relay = ProxyRelay::new(&["api.example".into()], vec![]).unwrap();
+            relay.allow_redirects().unwrap();
+            let head = b"HTTP/1.1 302 Found\r\nLocation: https://localhost/log\r\n\r\n";
+            Watch::new(relay.redirects.as_ref().unwrap()).see(head);
+            let listener = UnixListener::bind(setup.dir.path().join("r")).unwrap();
+            let connect = Network::new().connect(setup.dir.path().join("s"));
+            tokio::spawn(relay.run(listener, connect, std::future::pending()))
+        },
+        stop: None,
+    };
+    let reply = relay
+        .send("GET /log HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await;
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+    assert!(reply.contains("a non-public address"), "{reply}");
+    relay.task.abort();
+}
+
+#[test]
+fn remembers_only_redirects_it_can_follow_safely() {
+    let redirects = || Redirects::new(Redirects::client().build().unwrap());
+    let found = |status: &str, location: &str| {
+        let redirects = redirects();
+        let answer = format!("HTTP/1.1 {status}\r\nX: y\r\nLOCATION: {location}\r\n\r\nbody");
+        // However it is split up
+        let mut watch = Watch::new(&redirects);
+        for byte in answer.as_bytes() {
+            watch.see(&[*byte]);
+        }
+        let host = location.split('/').nth(2).unwrap_or_default();
+        let host = host.rsplit('@').next().unwrap();
+        redirects.find(host, "/a?b=c").is_some()
+    };
+    for status in ["301 M", "302 F", "303 S", "307 T", "308 P"] {
+        assert!(found(status, "https://files.example/a?b=c"), "{status}");
+    }
+    assert!(found("302", "https://files.example:443/a?b=c#d"));
+    assert!(!found("200 OK", "https://files.example/a?b=c"));
+    assert!(!found("201 Created", "https://files.example/a?b=c"));
+    for location in [
+        "http://files.example/a?b=c",
+        "https://files.example:8443/a?b=c",
+        "https://user@files.example/a?b=c",
+        "https://user:password@files.example/a?b=c",
+        "https://127.0.0.1/a?b=c",
+        "https://2130706433/a?b=c",
+        "https://169.254.169.254/a?b=c",
+        "https://[::1]/a?b=c",
+        "https://1.1.1.1/a?b=c",
+        "/a?b=c",
+        "//files.example/a?b=c",
+        "",
+    ] {
+        assert!(!found("302 Found", location), "{location}");
+    }
+
+    // A redirect in the body of an answer is not one
+    let seen = redirects();
+    let mut watch = Watch::new(&seen);
+    watch.see(b"HTTP/1.1 200 OK\r\n\r\n");
+    watch.see(b"HTTP/1.1 302 Found\r\nLocation: https://files.example/a\r\n\r\n");
+    assert!(seen.find("files.example", "/a").is_none());
+
+    // One can follow an interim answer, also in the same read
+    for split in [true, false] {
+        let seen = redirects();
+        let mut watch = Watch::new(&seen);
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        let answer = "HTTP/1.1 302 Found\r\nLocation: https://files.example/a\r\n\r\n";
+        if split {
+            watch.see(interim.as_bytes());
+            watch.see(answer.as_bytes());
+        } else {
+            watch.see(format!("{interim}{answer}").as_bytes());
+        }
+        assert!(seen.find("files.example", "/a").is_some(), "{split}");
+    }
+
+    // Old ones make room
+    for number in 0..300 {
+        let url = format!("https://files.example/{number}");
+        seen.note(format!("HTTP/1.1 302 Found\r\nLocation: {url}").as_bytes());
+    }
+    assert!(seen.find("files.example", "/43").is_none());
+    assert!(seen.find("files.example", "/44").is_some());
+    seen.age(Duration::from_secs(299));
+    assert!(seen.find("files.example", "/299").is_some());
+    seen.age(Duration::from_secs(2));
+    assert!(seen.find("files.example", "/299").is_none());
 }
 
 #[tokio::test]

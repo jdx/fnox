@@ -28,9 +28,13 @@ Experimental: a relay and server of different fnox versions may not work togethe
 
   Your `~/.ssh/config` applies too.
 
+- **`--allow-redirects`** — Also fetch what an answer redirects to on another domain
+
+  GitHub does this for logs, artifacts and release files. The relay connects to that domain directly from this machine, without a credential. It accepts only GET and HEAD requests for the exact address, for 5 minutes after the redirect, and only connects to public IP addresses. It logs them itself, because HOST doesn't see them. Works for programs that use the socket directly, such as `gh`, but not for `git`.
+
 - **`--domain <DOMAIN>`** — Domain to relay requests for; can be repeated
 
-  Requests for others are refused. A rule on HOST must also allow each.
+  Requests for others are refused, except as `--allow-redirects` says. A rule on HOST must also allow each.
 
 - **`--label <VARIABLE>`** — Environment variable to label requests with; can be repeated
 

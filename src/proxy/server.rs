@@ -642,7 +642,7 @@ where
 }
 
 /// Whether a response to `method` with `status` carries a body to frame.
-fn method_has_response_body(method: &str, status: reqwest::StatusCode) -> bool {
+pub(super) fn method_has_response_body(method: &str, status: reqwest::StatusCode) -> bool {
     !method.eq_ignore_ascii_case("HEAD")
         && !status.is_informational()
         && status != reqwest::StatusCode::NO_CONTENT
@@ -688,11 +688,23 @@ where
     B: BodyChunks,
 {
     let header_redactions = redactions();
+    // Without a body to frame it only tells the size, which is right as long
+    // as redaction would not change it
+    let keep_length = !has_body && header_redactions.is_empty();
+    // Headers that `Connection` names are only for the proxy
+    let for_proxy: Vec<_> = headers
+        .get_all("connection")
+        .iter()
+        .filter_map(|names| names.to_str().ok())
+        .flat_map(|names| names.split(',').map(str::trim))
+        .collect();
     let reason = status.canonical_reason().unwrap_or("");
     let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), reason);
     for (name, value) in headers {
-        if is_hop_by_hop_header(name.as_str())
-            || name.as_str().eq_ignore_ascii_case("content-length")
+        if is_hop_by_hop_header(name.as_str()) && !(keep_length && name == "content-length")
+            || for_proxy
+                .iter()
+                .any(|other| name.as_str().eq_ignore_ascii_case(other))
         {
             continue;
         }

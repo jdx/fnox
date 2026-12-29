@@ -46,6 +46,8 @@ mod link;
 mod plan;
 mod policy;
 #[cfg(unix)]
+mod redirects;
+#[cfg(unix)]
 mod relay;
 #[cfg(all(test, unix))]
 mod relay_tests;

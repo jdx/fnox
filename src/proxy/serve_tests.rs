@@ -94,9 +94,14 @@ impl Setup {
                         seen = "x".repeat(rest.lines().next().unwrap().parse().unwrap());
                     }
                     let size = seen.len();
+                    let mut status = "200 OK".to_string();
+                    if let Some((_, rest)) = head.split_once("x-answer-location: ") {
+                        let location = rest.lines().next().unwrap();
+                        status = format!("302 Found\r\nlocation: {location}");
+                    }
                     let _ = stream
                         .write_all(
-                            format!("HTTP/1.1 200 OK\r\ncontent-length: {size}\r\n\r\n{seen}")
+                            format!("HTTP/1.1 {status}\r\ncontent-length: {size}\r\n\r\n{seen}")
                                 .as_bytes(),
                         )
                         .await;
