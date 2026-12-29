@@ -59,7 +59,22 @@ fn initialize(base: &Path, uid: u32) -> io::Result<PathBuf> {
         }
         dirs = candidates(base, uid)?.0;
     }
-    let selected = || dirs.iter().find(|dir| dir.join("ready").is_file()).cloned();
+    // A sandbox with a writable /tmp can create a younger sibling, even
+    // with a lower index. The original ready file is never modified, so
+    // its inode change time stays stable even as leases come and go.
+    let selected = || {
+        dirs.iter()
+            .filter_map(|dir| {
+                let meta = fs::symlink_metadata(dir.join("ready")).ok()?;
+                (meta.is_file() && meta.uid() == uid && meta.nlink() == 1).then_some((
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                    dir,
+                ))
+            })
+            .min()
+            .map(|(_, _, dir)| dir.clone())
+    };
     if let Some(dir) = selected() {
         return Ok(dir);
     }
@@ -124,7 +139,11 @@ fn a_foreign_entry_cannot_displace_an_active_registry() {
     let parent = File::open(root.path()).unwrap();
     parent.lock().unwrap();
     let second = initialize(root.path(), uid).unwrap();
-    fs::remove_file(first).unwrap();
+    fs::remove_file(&first).unwrap();
+    // Wait for a distinct filesystem timestamp before simulating a later launch.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::DirBuilder::new().mode(0o700).create(&first).unwrap();
+    File::create_new(first.join("ready")).unwrap();
     for suffix in ["00", "2", "999"] {
         fs::DirBuilder::new()
             .mode(0o700)
