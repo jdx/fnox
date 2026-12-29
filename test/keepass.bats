@@ -48,6 +48,7 @@ track_entry_name() {
 }
 
 @test "fnox export unlocks KeePass once for multiple secrets" {
+	bats_require_minimum_version 1.5.0
 	create_keepass_config
 	run "$FNOX_BIN" set FIRST "first-value" --provider keepass --key-name "env/first"
 	assert_success
