@@ -1086,6 +1086,11 @@ pub struct ProxyRule {
     #[serde(default)]
     pub paths: Vec<String>,
 
+    /// Accept `%2F` in a request path that `paths` allows both as written and
+    /// with `%2F` decoded. Without it, a rule with `paths` refuses `%2F`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_encoded_slashes: bool,
+
     /// Machines `fnox proxy serve` applies this rule to, by the names given to
     /// `fnox proxy accept`. Required there; other commands ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5652,6 +5657,7 @@ inherits = []
             query: None,
             methods: Vec::new(),
             paths: Vec::new(),
+            allow_encoded_slashes: false,
             placeholder: None,
         }
     }

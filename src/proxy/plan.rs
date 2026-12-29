@@ -239,6 +239,7 @@ impl ProxyPlan {
                     .map(|method| method.to_ascii_uppercase())
                     .collect(),
                 paths: compile_paths(&rule.paths)?,
+                allow_encoded_slashes: rule.allow_encoded_slashes,
                 placeholder,
             });
         }

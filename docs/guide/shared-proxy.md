@@ -91,10 +91,12 @@ machines = ["buildbox"]
 domain = "api.github.com"
 methods = ["POST", "PATCH", "PUT", "DELETE"]
 paths = ["/graphql", "/repos/example/app/**"]
+allow_encoded_slashes = true
 ```
 
 - **`machines`** names the machines a rule is for. You choose the names. A machine can't claim another's: its SSH key decides which one it is.
 - **`placeholder`** is a constant that you put in the settings on `buildbox`. It is not secret.
+- **`allow_encoded_slashes`** lets `gh pr merge --delete-branch` and `gh pr close --delete-branch` delete the branch. `gh` writes a slash in that request as `%2F`, which a rule with `paths` refuses otherwise. An encoded slash can't take the request to another repository: see [encoded slashes](/guide/proxy#encoded-slashes-in-paths).
 
 ::: danger The rules can't limit GraphQL to a repository
 `gh pr create` and many other `gh` commands use `/graphql`. A request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
@@ -351,15 +353,16 @@ Other programs that take a token from `gh` get the placeholder, and GitHub answe
 
 ## When something fails
 
-| What you see on buildbox                                                             | What it means                                                                                                                     |
-| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `fnox: the credential proxy is down (no link for 2m). github.com was not contacted.` | The relay has no connection to `proxyhost`. Its log says why. It reconnects by itself, and nothing on `buildbox` needs a restart. |
-| Git or `gh` can't connect to the socket                                              | The relay isn't running.                                                                                                          |
-| `does not match an allowed route`                                                    | No rule on `proxyhost` allows the request.                                                                                        |
-| `is not a placeholder`                                                               | The request carried another credential, such as one from `GH_TOKEN`.                                                              |
-| `this relay is not for '…'`                                                          | The relay has no `--domain` for it. `gh` sends requests for every host to the relay, including a GitHub Enterprise one.           |
-| `Bad credentials` or `Invalid username or token`                                     | The request reached GitHub, which refused the token on `proxyhost`.                                                               |
-| A certificate error from Git                                                         | `sslCAInfo` doesn't point to the relay's current certificate.                                                                     |
+| What you see on buildbox                                                             | What it means                                                                                                                               |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fnox: the credential proxy is down (no link for 2m). github.com was not contacted.` | The relay has no connection to `proxyhost`. Its log says why. It reconnects by itself, and nothing on `buildbox` needs a restart.           |
+| Git or `gh` can't connect to the socket                                              | The relay isn't running.                                                                                                                    |
+| `does not match an allowed route`                                                    | No rule on `proxyhost` allows the request.                                                                                                  |
+| `request path contains an ambiguous encoding`                                        | The path has an encoded character, such as `%2F`, that the rules don't allow. See [encoded slashes](/guide/proxy#encoded-slashes-in-paths). |
+| `is not a placeholder`                                                               | The request carried another credential, such as one from `GH_TOKEN`.                                                                        |
+| `this relay is not for '…'`                                                          | The relay has no `--domain` for it. `gh` sends requests for every host to the relay, including a GitHub Enterprise one.                     |
+| `Bad credentials` or `Invalid username or token`                                     | The request reached GitHub, which refused the token on `proxyhost`.                                                                         |
+| A certificate error from Git                                                         | `sslCAInfo` doesn't point to the relay's current certificate.                                                                               |
 
 A request that arrives just after the connection is lost waits up to 5 seconds for it to return. A request that was in progress fails, and fnox doesn't repeat it, because GitHub may already have acted on it.
 

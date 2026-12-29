@@ -300,8 +300,13 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
             .or_else(|| credential.clone())
             .unwrap_or_else(|| name.clone());
         println!(
-            "{name} -> https://{} methods={methods} paths={paths} {} env={env}{}{}",
+            "{name} -> https://{} methods={methods} paths={paths}{} {} env={env}{}{}",
             rule.domain,
+            if rule.allow_encoded_slashes {
+                " allow_encoded_slashes"
+            } else {
+                ""
+            },
             crate::proxy::target_label(rule),
             credential
                 .map(|credential| format!(" credential={credential}"))
