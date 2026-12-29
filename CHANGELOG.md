@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.58.0](https://github.com/jdx/fnox/compare/v1.57.0..v1.58.0) - 2026-12-29
+
+### 🚀 Features
+
+- **(proxy)** let a rule with paths accept encoded slashes by [@jdx](https://github.com/jdx) in [#1465](https://github.com/jdx/fnox/pull/1465)
+- **(proxy)** let the relay fetch CI logs and other downloads GitHub redirects to by [@jdx](https://github.com/jdx) in [#1467](https://github.com/jdx/fnox/pull/1467)
+
+### 🐛 Bug Fixes
+
+- **(proxy)** let concurrent bwrap sandboxes share a working directory by [@jdx](https://github.com/jdx) in [#1455](https://github.com/jdx/fnox/pull/1455)
+- **(proxy)** protect git metadata across bwrap writable paths by [@jdx](https://github.com/jdx) in [#1464](https://github.com/jdx/fnox/pull/1464)
+
+### 🚜 Refactor
+
+- consolidate anyhow and miette onto jdx-err by [@jdx](https://github.com/jdx) in [#1466](https://github.com/jdx/fnox/pull/1466)
+
+### 🛡️ Security
+
+- **(proxy)** show how to share one proxy for git and gh between machines by [@jdx](https://github.com/jdx) in [#1460](https://github.com/jdx/fnox/pull/1460)
+
+### 🔍 Other Changes
+
+- skip Rust jobs for documentation-only pull requests by [@jdx](https://github.com/jdx) in [#1462](https://github.com/jdx/fnox/pull/1462)
+
 ## [1.57.0](https://github.com/jdx/fnox/compare/v1.56.0..v1.57.0) - 2026-12-29
 
 ### 🚀 Features
