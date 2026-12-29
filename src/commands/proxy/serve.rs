@@ -121,14 +121,25 @@ impl ProxyServeCommand {
         }
         let stop = stop_signal()
             .map_err(|error| FnoxError::Config(format!("failed to handle signals: {error}")))?;
+        let mut stop = Box::pin(stop);
         // Before the secrets, so that a second one started by mistake stops here
         let (listener, socket) = self.listen().await?;
         crate::proxy::deny_inspection();
-        let Prepared {
+        let prepared = tokio::select! {
+            prepared = prepare(cli, &config, proxy_config, configs.values()) => Some(prepared?),
+            () = &mut stop => None,
+        };
+        let Some(Prepared {
             plans,
             guards: _guards,
             ..
-        } = prepare(cli, &config, proxy_config, configs.values()).await?;
+        }) = prepared
+        else {
+            drop(socket);
+            // Returning would wait for a provider that is stuck. No lease has
+            // been made yet: that takes a request.
+            std::process::exit(0);
+        };
         // Removed while this still listens: once it doesn't, a new server may
         // have put its own socket there
         let stop = async move {
@@ -146,7 +157,7 @@ impl ProxyServeCommand {
 
     /// Binds the socket, replacing one that nothing answers.
     async fn listen(&self) -> Result<(tokio::net::UnixListener, SocketFile)> {
-        use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+        use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
         let path = self.socket.clone().unwrap_or_else(default_socket);
         let failed = |error: std::io::Error| {
             FnoxError::Config(format!("failed to listen on {}: {error}", path.display()))
@@ -160,6 +171,15 @@ impl ProxyServeCommand {
                 .create(dir)
                 .map_err(failed)?;
         }
+        let running = || {
+            FnoxError::Config(format!(
+                "`fnox proxy serve` is already running on {}",
+                path.display()
+            ))
+        };
+        // Held for as long as this listens, so that of two that start at once,
+        // one can't remove the other's socket
+        let lock = lock_beside(&path).map_err(failed)?.ok_or_else(running)?;
         if let Ok(found) = std::fs::symlink_metadata(&path) {
             if !found.file_type().is_socket() {
                 return Err(FnoxError::Config(format!(
@@ -171,35 +191,60 @@ impl ProxyServeCommand {
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
                     std::fs::remove_file(&path).map_err(failed)?;
                 }
-                _ => {
-                    return Err(FnoxError::Config(format!(
-                        "`fnox proxy serve` is already running on {}",
-                        path.display()
-                    )));
-                }
+                _ => return Err(running()),
             }
         }
-        let listener = tokio::net::UnixListener::bind(&path).map_err(failed)?;
-        let guard = SocketFile(path.clone());
         // `serve` checks who connects. This only decides who can try.
-        let mode = if self.allow_user.is_some() {
-            0o666
+        let hidden = if self.allow_user.is_some() {
+            0o111
         } else {
-            0o600
+            0o177
         };
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).map_err(failed)?;
-        Ok((listener, guard))
+        // Not `chmod` afterwards: someone who can write to the directory could
+        // have put a link to another file there by then
+        // SAFETY: umask takes only an integer and always succeeds. It is
+        // process-wide, but nothing else here creates files yet.
+        let before = unsafe { libc::umask(hidden) };
+        let bound = tokio::net::UnixListener::bind(&path);
+        // SAFETY: as above.
+        unsafe { libc::umask(before) };
+        let listener = bound.map_err(failed)?;
+        Ok((listener, SocketFile { path, _lock: lock }))
     }
 }
 
-/// Removes the socket file when dropped
+/// Locks `<path>.lock`, or returns `None` if another process has it locked. The
+/// file is left behind: removing it would let two processes lock two of them.
 #[cfg(unix)]
-struct SocketFile(PathBuf);
+fn lock_beside(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(PathBuf::from(name))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Removes the socket file when dropped, and only then lets another server in
+#[cfg(unix)]
+struct SocketFile {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
 
 #[cfg(unix)]
 impl Drop for SocketFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

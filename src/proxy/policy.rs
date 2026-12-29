@@ -547,7 +547,16 @@ impl ProxyPolicy {
 
     /// Revokes the leases the proxy minted and finishes writing its log
     pub(super) async fn finish(self: Arc<Self>) {
+        self.revoke_leases().await;
+        self.close_log().await;
+    }
+
+    pub(super) async fn revoke_leases(&self) {
         self.leases.revoke_all(&self.values).await;
+    }
+
+    /// Finishes writing the log. Policies that share a writer need only one call.
+    pub(super) async fn close_log(self: Arc<Self>) {
         // The caller may `process::exit` next; queued audit records must be on disk
         if self.audit_log.get().is_some() {
             let policy = self.clone();

@@ -141,7 +141,7 @@ impl AuditWriter {
                             WriterMessage::Entry(entry) => batch.push(*entry),
                             WriterMessage::Confirmed(entry, done) => {
                                 write(&mut batch, &mut failed);
-                                confirm(&path, *entry, done);
+                                failed |= !confirm(&path, *entry, done);
                             }
                             WriterMessage::Flush(done) => {
                                 write(&mut batch, &mut failed);
@@ -242,8 +242,9 @@ impl AuditWriter {
 
 /// Appends an entry for [`AuditWriter::send_confirmed`]. If its caller has
 /// stopped waiting, and so refused the request, the log says that instead of
-/// showing a request that was never sent as served.
-fn confirm(path: &Path, mut entry: AuditEntry, done: tokio::sync::oneshot::Sender<bool>) {
+/// showing a request that was never sent as served. Returns whether every write
+/// worked.
+fn confirm(path: &Path, mut entry: AuditEntry, done: tokio::sync::oneshot::Sender<bool>) -> bool {
     let write = |entry: &AuditEntry| {
         let written = append(path, std::slice::from_ref(entry));
         if let Err(error) = &written {
@@ -251,14 +252,20 @@ fn confirm(path: &Path, mut entry: AuditEntry, done: tokio::sync::oneshot::Sende
         }
         written.is_ok()
     };
-    if !done.is_closed() && done.send(write(&entry)).is_ok() {
-        return;
+    let mut all_written = true;
+    if !done.is_closed() {
+        let written = write(&entry);
+        if done.send(written).is_ok() {
+            return written;
+        }
+        all_written = written;
     }
+    // Still names the secrets, so that a search for one that finds the entry
+    // above finds its correction too
     if let Some(request) = &mut entry.request {
-        request.injected.clear();
         request.refused = Some("the audit log was too slow".to_string());
     }
-    write(&entry);
+    all_written & write(&entry)
 }
 
 /// The default log location: `audit.log` in the fnox state directory.
@@ -486,6 +493,17 @@ mod tests {
         assert!(read[1].request.is_none());
     }
 
+    #[tokio::test]
+    async fn flush_reports_a_confirmed_write_that_failed() {
+        // A directory can't be appended to
+        let dir = tempfile::tempdir().unwrap();
+        let writer = AuditWriter::spawn(dir.path().to_path_buf());
+        assert!(!writer.send_confirmed(entry("A", "proxy")).await);
+        let timeout = std::time::Duration::from_secs(5);
+        assert!(!writer.flush(timeout));
+        assert!(writer.flush(timeout));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_request_refused_because_the_log_stalled_is_logged_as_refused() {
@@ -518,6 +536,7 @@ mod tests {
                 .take(3)
                 .map(|line| serde_json::from_str::<AuditEntry>(&line.unwrap()).unwrap())
                 .map(|entry| entry.request.unwrap())
+                .inspect(|request| assert_eq!(request.injected, ["TOKEN"]))
                 .map(|request| (request.path, request.refused.is_some()))
                 .collect::<Vec<_>>()
         });

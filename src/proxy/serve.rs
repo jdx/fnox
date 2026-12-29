@@ -161,7 +161,11 @@ impl ProxyServer {
         drop(running);
         let _ = tokio::time::timeout(DRAIN, finished.recv()).await;
         for policy in server.machines.values() {
-            policy.clone().finish().await;
+            policy.revoke_leases().await;
+        }
+        // Every machine's policy has the same writer
+        if let Some(policy) = server.machines.values().next() {
+            policy.clone().close_log().await;
         }
     }
 }

@@ -57,7 +57,7 @@ Requests to `fnox proxy serve` also have a `client` object, which `fnox audit` p
 
 `machine` comes from the SSH key the machine connected with. `claimed` is what that machine says about the process that sent the request. Nothing checks it, so use it to find your way around the log, not as proof.
 
-A failure to write the log is reported as a warning and never fails the read. `fnox proxy serve` is stricter: it refuses a request that it can't log.
+A failure to write the log is reported as a warning and never fails the read. `fnox proxy serve` is stricter: it refuses a request that it can't log. If the log stalls and then recovers, that request appears with `"refused": "the audit log was too slow"`, and `injected` names what it would have used. An entry for the same request without `refused` can come just before it.
 
 ## Read it
 

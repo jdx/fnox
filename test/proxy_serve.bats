@@ -134,8 +134,9 @@ request() {
 	run timeout 10 "${SSH[@]}" "touch $TEST_TEMP_DIR/ran" </dev/null
 	assert_file_not_exists "$TEST_TEMP_DIR/ran"
 	run timeout 10 "${SSH[@]:0:${#SSH[@]}-1}" -N -o ExitOnForwardFailure=yes -R 0:127.0.0.1:1 127.0.0.1 </dev/null
-	assert_failure
-	refute_output --partial "Allocated port"
+	# Not 124, which would mean that it stayed connected
+	assert_equal "$status" 255
+	assert_output --partial "remote port forwarding failed"
 }
 
 @test "proxy accept refuses a machine without rules, and says when serve is down" {
@@ -196,4 +197,51 @@ request() {
 	wait "$old"
 	assert_socket_exists "$SOCKET"
 	pkill -P $$ sleep || true
+}
+
+@test "proxy serve starts only once per socket, and only its user can reach it" {
+	start_serve
+	assert_equal "$(find "$SOCKET" -perm 600)" "$SOCKET"
+	# Leaves a socket that nothing answers, which each of these may replace
+	kill -9 "$SERVE_PID"
+	wait "$SERVE_PID" 2>/dev/null || true
+	local pid pids=() running=()
+	for i in 1 2 3 4 5 6; do
+		"$FNOX_BIN" proxy serve --allow-user "$(id -un)" --socket "$SOCKET" >"start$i.log" 2>&1 3>&- &
+		pids+=($!)
+	done
+	for _ in $(seq 1 100); do
+		[[ $(grep -l "serving buildbox\|already running" start*.log | wc -l) -eq 6 ]] && break
+		sleep 0.1
+	done
+	sleep 0.5
+	for pid in "${pids[@]}"; do
+		! kill -0 "$pid" 2>/dev/null || running+=("$pid")
+	done
+	SERVE_PID="${running[0]:-}"
+	assert_equal "${#running[@]}" 1
+	assert_equal "$(find "$SOCKET" -perm 666)" "$SOCKET"
+}
+
+@test "proxy serve can be stopped while a provider is stuck" {
+	mkdir bin
+	printf '#!/bin/sh\ntouch "%s/asked"\nexec sleep 30\n' "$TEST_TEMP_DIR" >bin/pass
+	chmod +x bin/pass
+	sed -e 's/type = "plain"/type = "password-store"/' fnox.toml >fnox.new
+	mv fnox.new fnox.toml
+	PATH="$TEST_TEMP_DIR/bin:$PATH" "$FNOX_BIN" proxy serve --socket "$SOCKET" >serve.log 2>&1 3>&- &
+	SERVE_PID=$!
+	for _ in $(seq 1 100); do
+		[[ -e asked ]] && break
+		sleep 0.1
+	done
+	assert_file_exists asked
+	kill -TERM "$SERVE_PID"
+	for _ in $(seq 1 30); do
+		kill -0 "$SERVE_PID" 2>/dev/null || break
+		sleep 0.1
+	done
+	run kill -0 "$SERVE_PID"
+	assert_failure
+	assert_not_exists "$SOCKET"
 }
