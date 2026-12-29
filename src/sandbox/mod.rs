@@ -1079,16 +1079,14 @@ fn binds_registry_parent(policy: &SandboxPolicy) -> bool {
 
 #[cfg(target_os = "linux")]
 fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
-    let git = policy.cwd.join(".git");
-    if git.is_symlink()
-        && !policy
-            .writable
-            .iter()
-            .any(|root| follow_links(&git).starts_with(root))
-    {
-        return Err(FnoxError::Config(
-            "bwrap cannot protect a .git symlink outside the writable roots".into(),
-        ));
+    // A bind mount follows a symlink, leaving the directory entry
+    // replaceable even if the target itself is read-only.
+    for name in [".git", ".git/hooks", ".git/config"] {
+        if policy.cwd.join(name).is_symlink() {
+            return Err(FnoxError::Config(format!(
+                "bwrap cannot protect {name} because it is a symlink"
+            )));
+        }
     }
     // Rebinding the host temporary directory through a symlink exposes
     // private state. Skipping the bind could leave Git hooks writable.
@@ -2277,21 +2275,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn symlinked_git_directory_shares_mount_points() {
-        let root = tempfile::tempdir().unwrap();
-        let cwd = root.path().join("project");
-        std::fs::create_dir_all(cwd.join("gitdir")).unwrap();
-        std::os::unix::fs::symlink("gitdir", cwd.join(".git")).unwrap();
-        let policy = project(root.path(), &[], &ProxyConfig::default());
-        let first = prepare_mount_points(&policy).unwrap();
-        assert!(cwd.join("gitdir/config").is_file());
-        let second = MountPoint::acquire(policy.cwd.join("gitdir/config"))
-            .unwrap()
-            .unwrap();
-        drop(first);
-        assert!(cwd.join(".git/config").is_file());
-        drop(second);
-        assert!(!cwd.join(".git/config").exists());
+    fn reject_replaceable_git_entries_before_creating_placeholders() {
+        for name in [".git", ".git/hooks", ".git/config"] {
+            let root = tempfile::tempdir().unwrap();
+            let cwd = root.path().join("project");
+            let link = cwd.join(name);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let target = cwd.join("shared");
+            if name == ".git/config" {
+                std::fs::write(&target, "").unwrap();
+            } else {
+                std::fs::create_dir(&target).unwrap();
+            }
+            std::os::unix::fs::symlink(target, link).unwrap();
+            let policy = project(root.path(), &["fnox.local.toml"], &ProxyConfig::default());
+            assert!(prepare_mount_points(&policy).is_err(), "{name}");
+            assert!(!cwd.join("fnox.local.toml").exists());
+        }
     }
 
     #[cfg(target_os = "linux")]
