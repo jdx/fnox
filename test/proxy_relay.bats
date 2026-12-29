@@ -168,6 +168,12 @@ relayed_git() {
 	assert_file_exists "$SOCKET_DIR/relay.socket.pem"
 	run cmp before.pem "$RELAY.pem"
 	assert_success
+	# Nor is a socket replaced that has the certificate's name
+	mv "$RELAY" "$SOCKET_DIR/taken.pem"
+	run limit 10 "$FNOX_BIN" proxy relay --domain localhost --socket "$SOCKET_DIR/taken" 127.0.0.1
+	assert_failure 1
+	assert_output --partial "is not a regular file"
+	assert_socket_exists "$SOCKET_DIR/taken.pem"
 	run limit 10 "$FNOX_BIN" proxy relay --socket "$SOCKET_DIR/other" 127.0.0.1
 	assert_failure 1
 	assert_output --partial "no domain to relay requests for"

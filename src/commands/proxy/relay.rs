@@ -14,8 +14,9 @@ use std::path::PathBuf;
 /// certificate. That is made anew at each start, is only good for the domains
 /// given, and is written next to the socket. `gh` can use the socket directly.
 ///
-/// While there is no connection to HOST, requests fail at once with an error
-/// that says so, and the relay keeps trying to connect. HOST's key must already
+/// If the connection to HOST is lost, requests wait up to 5 seconds for it to
+/// return. After that they fail at once with an error that says so, and the
+/// relay keeps trying to connect. HOST's key must already
 /// be in `known_hosts`. On Linux, requests are labeled in the log on HOST with
 /// the program and directory they come from. Only processes of this user, and
 /// root, can use the socket. It needs no fnox config. Unix only.
@@ -202,10 +203,14 @@ mod io {
     }
 }
 
-/// Replaces the file in one step, so that no program reads half of it.
+/// Replaces the file in one step, so that no program reads half of it. Anything
+/// else at `path`, such as another relay's socket, is left alone.
 #[cfg(unix)]
 fn write_certificate(path: &std::path::Path, pem: &str) -> std::io::Result<()> {
     use std::io::Write;
+    if std::fs::symlink_metadata(path).is_ok_and(|found| !found.is_file()) {
+        return Err(std::io::Error::other("it exists and is not a regular file"));
+    }
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())

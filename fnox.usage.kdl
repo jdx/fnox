@@ -1144,7 +1144,7 @@ Keeps running, with a Unix socket that `git`, `gh` and other programs can be set
 
 `git` connects to the socket as a SOCKS5 proxy, and must trust the relay's certificate. That is made anew at each start, is only good for the domains given, and is written next to the socket. `gh` can use the socket directly.
 
-While there is no connection to HOST, requests fail at once with an error that says so, and the relay keeps trying to connect. HOST's key must already be in `known_hosts`. On Linux, requests are labeled in the log on HOST with the program and directory they come from. Only processes of this user, and root, can use the socket. It needs no fnox config. Unix only.
+If the connection to HOST is lost, requests wait up to 5 seconds for it to return. After that they fail at once with an error that says so, and the relay keeps trying to connect. HOST's key must already be in `known_hosts`. On Linux, requests are labeled in the log on HOST with the program and directory they come from. Only processes of this user, and root, can use the socket. It needs no fnox config. Unix only.
 
 Experimental: a relay and server of different fnox versions may not work together.
 """#
