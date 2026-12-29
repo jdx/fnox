@@ -2889,7 +2889,7 @@ mod tests {
             default_secret("postgres://${DB_USER}@{{ fnox.profile }}.db/fnox"),
         );
         // Declare everything in the profile so the test does not depend on the
-        // process-wide `no_defaults` setting other tests may change.
+        // process-wide `no_defaults` setting.
         let mut prod = crate::config::ProfileConfig::new();
         prod.secrets
             .insert("DB_URL".to_string(), config.secrets["DB_URL"].clone());

@@ -244,6 +244,10 @@ impl Settings {
     }
 
     /// Set the command-line layer (called after parsing CLI args).
+    ///
+    /// This changes the settings of the whole process, so unit tests must not call it:
+    /// they share the process with every other test. Pass the setting explicitly instead,
+    /// as `Config::get_secrets_with_no_defaults` allows.
     pub fn set_cli_layer(layer: CliLayer) {
         *CLI_LAYER.lock().unwrap() = Some(layer);
         if *INITIALIZED.lock().unwrap() {
@@ -315,13 +319,6 @@ impl Settings {
     /// Expand tilde (~) in path strings to the user's home directory
     fn expand_path(path: &str) -> PathBuf {
         shellexpand::tilde(path).into_owned().into()
-    }
-
-    #[cfg(test)]
-    pub fn reset_for_tests() {
-        GLOBAL_SETTINGS.store(Arc::new(default_settings()));
-        *INITIALIZED.lock().unwrap() = false;
-        *CLI_LAYER.lock().unwrap() = None;
     }
 }
 

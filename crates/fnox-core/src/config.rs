@@ -4889,14 +4889,6 @@ root = true
 
     #[test]
     fn test_no_defaults_profile_only_secrets() {
-        crate::settings::Settings::reset_for_tests();
-        crate::settings::Settings::set_cli_snapshot(crate::settings::CliSnapshot {
-            age_key_file: None,
-            profile: vec!["prod".to_string()],
-            if_missing: None,
-            no_defaults: true,
-        });
-
         let mut config = Config::new();
         config
             .secrets
@@ -4908,27 +4900,23 @@ root = true
             .insert("PROD_ONLY".to_string(), SecretConfig::new());
         config.profiles.insert("prod".to_string(), prod_profile);
 
-        let secrets = config.get_secrets(&["prod".to_string()]).unwrap();
+        let secrets = config
+            .get_secrets_with_no_defaults(&["prod".to_string()], true)
+            .unwrap();
         assert!(secrets.contains_key("PROD_ONLY"));
         assert!(!secrets.contains_key("DEFAULT_ONLY"));
     }
 
     #[test]
     fn test_no_defaults_profile_without_section_is_empty() {
-        crate::settings::Settings::reset_for_tests();
-        crate::settings::Settings::set_cli_snapshot(crate::settings::CliSnapshot {
-            age_key_file: None,
-            profile: vec!["prod".to_string()],
-            if_missing: None,
-            no_defaults: true,
-        });
-
         let mut config = Config::new();
         config
             .secrets
             .insert("DEFAULT_ONLY".to_string(), SecretConfig::new());
 
-        let secrets = config.get_secrets(&["prod".to_string()]).unwrap();
+        let secrets = config
+            .get_secrets_with_no_defaults(&["prod".to_string()], true)
+            .unwrap();
         assert!(secrets.is_empty());
     }
 
@@ -5799,11 +5787,11 @@ DEV_INHERITED = { provider = "plain", value = "d" }
         assert_eq!(secrets["OPTED_IN"].env_mode(), EnvMode::Shell);
         assert_eq!(secrets["HIDDEN"].env_mode(), EnvMode::Never);
 
-        // Only assert on the profile-level secret here: merging top-level
-        // secrets into profiles depends on the global no_defaults setting,
-        // which other tests mutate concurrently.
-        let dev_secrets = parsed.get_secrets(&["dev".to_string()]).unwrap();
+        let dev_secrets = parsed
+            .get_secrets_with_no_defaults(&["dev".to_string()], false)
+            .unwrap();
         assert_eq!(dev_secrets["DEV_INHERITED"].env_mode(), EnvMode::Exec);
+        assert_eq!(dev_secrets["INHERITED"].env_mode(), EnvMode::Exec);
     }
 
     #[test]
