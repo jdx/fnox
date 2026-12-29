@@ -289,6 +289,27 @@ TOML
 	assert_file_not_exists .git/hooks/pre-commit
 }
 
+@test "bwrap protects nested Git metadata and linked worktrees" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	mkdir -p .git/worktrees/wt .worktrees/wt nested/.git/hooks .git/modules/sub sub
+	echo 'gitdir: ../../.git/worktrees/wt' >.worktrees/wt/.git
+	echo '../..' >.git/worktrees/wt/commondir
+	echo 'gitdir: ../.git/modules/sub' >sub/.git
+	run "$FNOX_BIN" proxy run --sandbox -- sh -ec '
+		echo editable >nested/source
+		for dir in nested .worktrees/wt .worktrees; do
+			mv "$dir" moved 2>/dev/null && exit 1
+		done
+		for path in .worktrees/wt/.git .git/worktrees/wt/commondir nested/.git/config nested/.git/hooks/example sub/.git .git/modules/sub/config; do
+			(echo changed >"$path") 2>/dev/null && exit 1
+		done
+		exit 0
+	'
+	assert_success
+	assert_file_exists nested/source
+}
+
 @test "overlapping bwrap sandboxes keep shared mount points until the last exit" {
 	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
 	# Keep HOME separate so user configuration cannot create .config here.
