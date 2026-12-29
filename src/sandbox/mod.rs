@@ -1090,6 +1090,19 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
             "bwrap cannot protect a .git symlink outside the writable roots".into(),
         ));
     }
+    // Rebinding the host temporary directory through a symlink exposes
+    // private state. Skipping the bind could leave Git hooks writable.
+    let tmp = canonicalize_lossy(Path::new("/tmp"));
+    for path in &policy.read_only {
+        let target = follow_links(path);
+        if target != *path && tmp.starts_with(&target) {
+            return Err(FnoxError::Config(format!(
+                "bwrap cannot protect {} through a symlink to {}",
+                path.display(),
+                target.display()
+            )));
+        }
+    }
     let paths = policy
         .hide
         .iter()
@@ -2220,10 +2233,7 @@ mod tests {
         std::os::unix::fs::symlink(&registry, &alias).unwrap();
         let dangling = policy.cwd.join("dangling");
         std::os::unix::fs::symlink(registry.join("missing"), &dangling).unwrap();
-        let hooks = policy.cwd.join(".git/hooks");
-        std::fs::create_dir(policy.cwd.join(".git")).unwrap();
-        std::os::unix::fs::symlink(registry.parent().unwrap(), &hooks).unwrap();
-        policy.read_only = vec![registry.clone(), alias, dangling, hooks];
+        policy.read_only = vec![registry.clone(), alias, dangling];
         policy.hide.push(HiddenPath {
             path: registry.join("hidden"),
             is_dir: false,
@@ -2237,6 +2247,19 @@ mod tests {
         }
         assert!(!args.contains(&registry.join("hidden").display().to_string()));
         assert!(position(&args, &["--tmpfs", registry.to_str().unwrap()]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reject_git_hooks_alias_to_host_tmp_even_when_writable() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join("project/.git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::os::unix::fs::symlink("/tmp", git.join("hooks")).unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        assert!(prepare_mount_points(&policy).is_err());
+        policy.writable.push("/tmp".into());
+        assert!(prepare_mount_points(&policy).is_err());
     }
 
     #[cfg(target_os = "linux")]
