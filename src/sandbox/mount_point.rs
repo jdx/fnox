@@ -18,6 +18,12 @@ pub(super) fn registry() -> PathBuf {
     Path::new("/tmp").join(format!("fnox-bwrap-{uid}"))
 }
 
+// Include dangling symlinks, since bwrap can create a missing target.
+pub(super) fn reserved(path: &Path) -> bool {
+    let dir = registry();
+    path.starts_with(&dir) || super::follow_links(path).starts_with(dir)
+}
+
 // Serialize joining with last-user removal. No directory lock is held
 // while running the command.
 pub(super) fn lock_registry() -> io::Result<File> {

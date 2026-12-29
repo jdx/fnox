@@ -1076,7 +1076,7 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
         .filter_map(|path| writable_mount_target(path, policy))
-        .filter(|path| !path.starts_with(mount_point::registry()))
+        .filter(|path| !mount_point::reserved(path))
         .collect::<std::collections::BTreeSet<_>>();
     let mut points = Vec::new();
     for path in paths {
@@ -1210,7 +1210,7 @@ pub fn bwrap_args(
         // A symlink may name the registry from outside /tmp. Never bind
         // its contents at another destination.
         #[cfg(target_os = "linux")]
-        if canonicalize_lossy(path).starts_with(mount_point::registry()) {
+        if mount_point::reserved(path) {
             continue;
         }
         if path.exists() {
@@ -1235,7 +1235,20 @@ pub fn bwrap_args(
             port_socket(Path::new(SANDBOX_DIR), port).as_os_str(),
         ]);
     }
+    // Mask after binds that could expose /tmp, but before a hide rule
+    // can replace /tmp or try to create files inside the host registry.
+    #[cfg(target_os = "linux")]
+    {
+        let registry = mount_point::registry();
+        if !hidden_by_tmpfs(&registry, policy) {
+            push(&[s("--tmpfs"), registry.as_os_str()]);
+        }
+    }
     for hidden in &policy.hide {
+        #[cfg(target_os = "linux")]
+        if mount_point::reserved(&hidden.path) {
+            continue;
+        }
         // Nothing to hide where nothing is mounted.
         if hidden_by_tmpfs(&hidden.path, policy)
             || !(policy.exposes(&hidden.path) || provided_by_backend(&hidden.path))
@@ -1252,14 +1265,6 @@ pub fn bwrap_args(
             push(&[s("--tmpfs"), hidden.path.as_os_str()]);
         } else {
             push(&[s("--ro-bind"), s("/dev/null"), hidden.path.as_os_str()]);
-        }
-    }
-    // Mask the host registry last, after all binds that could expose /tmp.
-    #[cfg(target_os = "linux")]
-    {
-        let registry = mount_point::registry();
-        if !hidden_by_tmpfs(&registry, policy) {
-            push(&[s("--tmpfs"), registry.as_os_str()]);
         }
     }
     push(&[s("--chdir"), policy.cwd.as_os_str(), s("--")]);
@@ -2168,13 +2173,21 @@ mod tests {
         let registry = mount_point::registry();
         let alias = policy.cwd.join("alias");
         std::os::unix::fs::symlink(&registry, &alias).unwrap();
-        policy.read_only = vec![registry.clone(), alias];
+        let dangling = policy.cwd.join("dangling");
+        std::os::unix::fs::symlink(registry.join("missing"), &dangling).unwrap();
+        policy.read_only = vec![registry.clone(), alias, dangling];
+        policy.hide.push(HiddenPath {
+            path: registry.join("hidden"),
+            is_dir: false,
+        });
         let _points = prepare_mount_points(&policy).unwrap();
         let args = argv(&policy);
         for path in &policy.read_only {
             let path = path.to_str().unwrap();
             assert!(position(&args, &["--ro-bind", path, path]).is_none());
+            assert!(position(&args, &["--ro-bind", "/dev/null", path]).is_none());
         }
+        assert!(!args.contains(&registry.join("hidden").display().to_string()));
         assert!(position(&args, &["--tmpfs", registry.to_str().unwrap()]).is_some());
     }
 
