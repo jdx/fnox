@@ -85,10 +85,6 @@ async fn malformed_tls_request_receives_http_error() {
     );
 }
 
-async fn proxy_response_to_post_of(body_len: usize) -> Vec<u8> {
-    proxy_response_to_post_with_limit(body_len, None).await
-}
-
 async fn proxy_response_to_post_with_limit(body_len: usize, limit: Option<u64>) -> Vec<u8> {
     let (mut client, mut server) = tokio::io::duplex(1024);
     let mut config = config();
@@ -114,29 +110,6 @@ async fn proxy_response_to_post_with_limit(body_len: usize, limit: Option<u64>) 
     client.read_to_end(&mut response).await.unwrap();
     task.await.unwrap().unwrap();
     response
-}
-
-#[tokio::test]
-async fn oversized_request_body_receives_413() {
-    let response = proxy_response_to_post_of(DEFAULT_MAX_BODY_BYTES + 1).await;
-    let text = String::from_utf8_lossy(&response);
-    assert!(
-        text.starts_with("HTTP/1.1 413 Content Too Large\r\n"),
-        "unexpected response: {text}"
-    );
-    assert!(text.contains("request body is larger than the 10 MiB limit"));
-    assert!(!text.contains("Configuration error"));
-}
-
-#[tokio::test]
-async fn request_body_at_the_limit_is_not_refused_as_too_large() {
-    // The body never arrives, so the read fails after the size check passes.
-    let response = proxy_response_to_post_of(DEFAULT_MAX_BODY_BYTES).await;
-    let text = String::from_utf8_lossy(&response);
-    assert!(
-        !text.contains("413") && !text.contains("larger than"),
-        "unexpected response: {text}"
-    );
 }
 
 #[test]
@@ -422,85 +395,18 @@ fn single_star_path_does_not_cross_directory_boundaries() {
 }
 
 #[tokio::test]
-async fn body_bearing_methods_require_content_length() {
-    let (mut client, mut server) = tokio::io::duplex(1024);
-    client
-        .write_all(b"POST /repos/example/fnox HTTP/1.1\r\nhost: api.github.com\r\n\r\nbody")
-        .await
-        .unwrap();
-    drop(client);
-
-    let error = read_http_request(&mut server, DEFAULT_MAX_BODY_BYTES)
-        .await
-        .err()
-        .unwrap();
-
-    assert!(error.to_string().contains("must include content-length"));
-}
-
-#[tokio::test]
-async fn explicit_empty_request_body_is_allowed() {
-    let (mut client, mut server) = tokio::io::duplex(1024);
-    client
-        .write_all(
-            b"POST /repos/example/fnox HTTP/1.1\r\nhost: api.github.com\r\ncontent-length: 0\r\n\r\n",
-        )
-        .await
-        .unwrap();
-    drop(client);
-
-    let request = read_http_request(&mut server, DEFAULT_MAX_BODY_BYTES)
-        .await
-        .unwrap();
-
-    assert!(request.body.is_empty());
-}
-
-#[tokio::test]
-async fn configured_max_body_bytes_applies_to_proxied_requests() {
+async fn a_body_over_the_configured_limit_receives_413() {
     let response = proxy_response_to_post_with_limit(2049, Some(2048)).await;
     let text = String::from_utf8_lossy(&response);
     assert!(
-        text.starts_with("HTTP/1.1 413"),
+        text.starts_with("HTTP/1.1 413 Content Too Large\r\n"),
         "unexpected response: {text}"
     );
-    assert!(
-        text.contains("2048 byte limit"),
-        "unexpected response: {text}"
-    );
+    assert!(text.contains("larger than the 2048 byte limit"), "{text}");
+    assert!(!text.contains("Configuration error"));
 
-    // Larger than the 10 MiB default, but within the configured limit.
-    let response =
-        proxy_response_to_post_with_limit(DEFAULT_MAX_BODY_BYTES + 1, Some(64 << 20)).await;
-    let text = String::from_utf8_lossy(&response);
-    assert!(
-        !text.contains("413") && !text.contains("larger than"),
-        "unexpected response: {text}"
-    );
-
-    // Omitting it keeps the default.
-    let response = proxy_response_to_post_with_limit(DEFAULT_MAX_BODY_BYTES + 1, None).await;
-    assert!(String::from_utf8_lossy(&response).contains("10 MiB limit"));
-}
-
-#[tokio::test]
-async fn request_body_limit_is_configurable() {
-    let request = b"POST /upload HTTP/1.1\r\nhost: api.github.com\r\ncontent-length: 20\r\n\r\n01234567890123456789";
-
-    let (mut client, mut server) = tokio::io::duplex(1024);
-    client.write_all(request).await.unwrap();
-    drop(client);
-    let error = read_http_request(&mut server, 10).await.err().unwrap();
-    assert!(
-        matches!(error, HttpReadError::BodyTooLarge { limit: 10 }),
-        "{error}"
-    );
-
-    let (mut client, mut server) = tokio::io::duplex(1024);
-    client.write_all(request).await.unwrap();
-    drop(client);
-    let parsed = read_http_request(&mut server, 20).await.unwrap();
-    assert_eq!(parsed.body.len(), 20);
+    let response = proxy_response_to_post_with_limit((2 << 20) + 1, Some(2 << 20)).await;
+    assert!(String::from_utf8_lossy(&response).contains("2 MiB limit"));
 }
 
 #[test]

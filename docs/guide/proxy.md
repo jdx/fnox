@@ -121,7 +121,7 @@ env GIT_CONFIG_COUNT=2 \
 - **The paths must match the remote's URL.** If your remote has no `.git` at the end, leave it out of the rule too.
 - **For read-only access, leave out `git-receive-pack`.** Pushes are then refused.
 - **The proxy can't tell branches apart.** A rule that allows a push allows a push to any branch the token can write, including a force-push or a deletion. Protect branches on the server, and use a token limited to the repository.
-- **Large pushes need a larger buffer.** Git sends a push over 1 MiB in chunks, which the proxy refuses. Git then reports `HTTP 400` or `Broken pipe`. Raise the limit in the repository with `git config http.postBuffer 10485760`. That matches the proxy's own cap of 10 MiB. For larger pushes, raise both `http.postBuffer` and [`max_body_bytes`](#limits), or push fewer commits at a time.
+- **Large pushes work without extra settings.** fnox passes a push on as Git sends it. If you set [`max_body_bytes`](#limits), Git reports `HTTP 413` for a push over it.
 - **Git LFS isn't covered** by these paths.
 
 ### Subdomains
@@ -236,7 +236,7 @@ With strict egress, the destination host must also be in `allow_domains`, so lis
 
 - Substitution happens in one HTTP header or one query parameter per rule. A header can hold a [Basic login](#basic-logins), but fnox looks inside no other encoding. Request bodies and the URL path are never rewritten.
 - Matched hosts must use HTTPS on port 443. Plain `http://` requests are refused.
-- Intercepted traffic uses HTTP/1.1. Request bodies need a `Content-Length` (no chunked uploads). Request bodies are capped at 10 MiB by default; raise or lower the cap with `max_body_bytes` under `[proxy]`. Bodies are held in memory, so each concurrent request can use up to that much. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
+- Intercepted traffic uses HTTP/1.1. Request bodies can have a `Content-Length` or be chunked. They are passed on as they arrive, not held in memory, and have no size limit unless you set `max_body_bytes` under `[proxy]`. A request over the limit gets `413 Content Too Large`; if it is chunked, the server may already have received the start of it, but never a complete request. HTTP trailers are dropped. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
 - Domains are exact, except for a leading `*.` that matches one subdomain label.
 - The program must honor the standard proxy and CA environment variables.
 

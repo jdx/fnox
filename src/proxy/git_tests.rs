@@ -7,7 +7,7 @@ use crate::config::ProxyRule;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+use tokio::io::AsyncBufReadExt;
 
 const PLACEHOLDER: &str = "placeholder-for-git";
 const REAL_LOGIN: &str = "x-access-token:made-up-real-token";
@@ -87,15 +87,7 @@ impl Forge {
             &[("FORGE_TOKEN".to_string(), token.to_string())].into(),
         )
         .unwrap();
-        // Rules only cover port 443, which a test can't listen on
-        let root = reqwest::Certificate::from_pem(authority.certificate.pem().as_bytes());
-        Arc::get_mut(&mut plan.policy).unwrap().client = reqwest::Client::builder()
-            .http1_only()
-            .no_proxy()
-            .resolve("localhost", address)
-            .add_root_certificate(root.unwrap())
-            .build()
-            .unwrap();
+        super::upload_tests::connect_to(&mut plan, address, &authority);
         let proxy = RunningProxy::start(plan, ProxyListener::Loopback)
             .await
             .unwrap();
@@ -162,6 +154,21 @@ impl Forge {
         assert!(self.dir.path().join(again).join(name).exists());
     }
 
+    /// Pushes a new clone with a file of `size` bytes that don't compress, or
+    /// returns what `git` printed.
+    async fn push_random(&self, name: &str, size: usize) -> std::result::Result<(), String> {
+        let url = "https://localhost/team/app.git";
+        self.must("", ORDINARY_HELPER, &["clone", "-q", url, name])
+            .await;
+        self.must(name, "", &["checkout", "-q", "-B", "main"]).await;
+        let mut content = vec![0; size];
+        rand::fill(&mut content[..]);
+        self.commit(name, "large", &content).await;
+        let push = ["push", "-q", "origin", "main"];
+        let (pushed, output) = self.git(name, ORDINARY_HELPER, &push).await;
+        if pushed { Ok(()) } else { Err(output) }
+    }
+
     fn assert_only_real_logins(&self) {
         let expected = format!(
             "Basic {}",
@@ -198,8 +205,21 @@ async fn serve_git(
         headers.insert(name.to_ascii_lowercase(), value.trim().to_string());
     }
     let header = |name: &str| headers.get(name).cloned().unwrap_or_default();
-    let mut body = vec![0; header("content-length").parse().unwrap_or(0)];
-    stream.read_exact(&mut body).await.unwrap();
+    let framing = if header("transfer-encoding") == "chunked" {
+        BodyFraming::Chunked
+    } else {
+        BodyFraming::Length(header("content-length").parse().unwrap_or(0))
+    };
+    let mut incoming = BodyReader::new(&mut stream, framing, None);
+    let mut body = Vec::new();
+    loop {
+        match incoming.next().await {
+            Ok(Some(piece)) => body.extend(piece),
+            Ok(None) => break,
+            // The proxy gave up on the upload
+            Err(_) => return,
+        }
+    }
 
     let real = base64::engine::general_purpose::STANDARD.encode(REAL_LOGIN);
     let login = header("authorization");
@@ -290,35 +310,29 @@ async fn git_cannot_push_without_a_rule_for_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn git_needs_a_larger_buffer_for_a_large_push() {
-    // Over git's default `http.postBuffer` of 1 MiB, then over fnox's cap
+async fn git_pushes_more_than_its_buffer_holds() {
+    let Some(forge) = Forge::start(&EVERY_PATH, None).await else {
+        return;
+    };
+    forge.push_random("app", 20 << 20).await.unwrap();
+    let url = "https://localhost/team/app.git";
+    forge
+        .must("", ORDINARY_HELPER, &["clone", "-q", url, "again"])
+        .await;
+    let sent = std::fs::read(forge.dir.path().join("app/large")).unwrap();
+    let received = std::fs::read(forge.dir.path().join("again/large")).unwrap();
+    assert!(sent == received);
+    forge.assert_only_real_logins();
+    forge.proxy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_cannot_push_more_than_the_limit() {
     let Some(forge) = Forge::start(&EVERY_PATH, Some(3 << 20)).await else {
         return;
     };
-    let url = "https://localhost/team/app.git";
-    forge
-        .must("", ORDINARY_HELPER, &["clone", "-q", url, "app"])
-        .await;
-    let random = |size: usize| (0..size).map(|_| rand::random::<u8>()).collect::<Vec<_>>();
-    forge.commit("app", "large", &random(2 << 20)).await;
-    let push = ["push", "-q", "origin", "HEAD:main"];
-    let (pushed, output) = forge.git("app", ORDINARY_HELPER, &push).await;
-    // A chunked upload, which fnox refuses. Git reports either that or that it
-    // could not send the rest.
-    assert!(!pushed, "{output}");
-
-    let push = [
-        "-c",
-        "http.postBuffer=16777216",
-        "push",
-        "-q",
-        "origin",
-        "HEAD:main",
-    ];
-    forge.must("app", ORDINARY_HELPER, &push).await;
-
-    forge.commit("app", "larger", &random(4 << 20)).await;
-    let (pushed, output) = forge.git("app", ORDINARY_HELPER, &push).await;
-    assert!(!pushed, "{output}");
+    forge.push_random("within", 2 << 20).await.unwrap();
+    let output = forge.push_random("over", 4 << 20).await.unwrap_err();
+    assert!(output.contains("413"), "{output}");
     forge.proxy.shutdown().await;
 }

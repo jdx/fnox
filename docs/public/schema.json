@@ -2647,7 +2647,7 @@
           "default": []
         },
         "max_body_bytes": {
-          "description": "Largest request body the proxy accepts, in bytes. Defaults to 10 MiB\n(10485760). Bodies are held in memory, so each concurrent request can\nuse up to this much. Must be greater than zero.",
+          "description": "Largest request body the proxy accepts, in bytes. Unlimited by default:\nbodies are passed on as they arrive, not held in memory. Must be greater\nthan zero.",
           "type": ["integer", "null"],
           "format": "uint64",
           "minimum": 1

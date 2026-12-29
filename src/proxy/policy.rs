@@ -147,8 +147,8 @@ pub(super) struct ProxyPolicy {
     /// Where request records go when the `[audit]` log is on, and the active
     /// profiles to record with them. Unset, requests are logged through tracing.
     pub(super) audit_log: std::sync::OnceLock<AuditSink>,
-    /// Largest request body accepted from a client
-    pub(super) max_body_bytes: usize,
+    /// Largest request body accepted from a client, if there is a limit
+    pub(super) max_body_bytes: Option<u64>,
     pub(super) rules: Vec<PreparedRule>,
     pub(super) allow_domains: Vec<String>,
     pub(super) destinations: Arc<DestinationPolicy>,
