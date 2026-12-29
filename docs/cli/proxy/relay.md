@@ -38,7 +38,7 @@ Experimental: a relay and server of different fnox versions may not work togethe
 
 - **`--socket <PATH>`** — Unix socket to listen on
 
-  Defaults to `proxy/relay.sock` in fnox's state directory. The certificate is written beside it, as in `relay-ca.pem`.
+  Defaults to `proxy/relay.sock` in fnox's state directory. The certificate is written beside it, as in `relay.sock.pem`.
 
 - **`-h --help`** — Print help
 

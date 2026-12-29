@@ -52,7 +52,7 @@ pub(super) struct ProxyRelayCommand {
     /// Unix socket to listen on
     ///
     /// Defaults to `proxy/relay.sock` in fnox's state directory. The
-    /// certificate is written beside it, as in `relay-ca.pem`.
+    /// certificate is written beside it, as in `relay.sock.pem`.
     #[usage(long, value_name = "PATH")]
     socket: Option<PathBuf>,
 
@@ -77,7 +77,7 @@ impl ProxyRelayCommand {
         let stop = serve::stop_signal()
             .map_err(|error| FnoxError::Config(format!("failed to handle signals: {error}")))?;
         let (listener, socket) = socket::listen(self.socket.as_deref(), "relay", false).await?;
-        let ca_path = socket.beside("-ca.pem");
+        let ca_path = socket.beside(".pem");
         write_certificate(&ca_path, &relay.ca_pem).map_err(|error| {
             FnoxError::Config(format!("failed to write {}: {error}", ca_path.display()))
         })?;

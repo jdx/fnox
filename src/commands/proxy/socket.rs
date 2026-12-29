@@ -111,10 +111,11 @@ impl SocketFile {
         &self.path
     }
 
-    /// A path in the same directory: `relay.sock` gives `relay<suffix>`
+    /// The path with `suffix` added. As the whole name of the socket is in it, its
+    /// lock covers this path too.
     pub(super) fn beside(&self, suffix: &str) -> PathBuf {
-        let mut name = self.path.file_stem().unwrap_or_default().to_owned();
-        name.push(suffix);
-        self.path.with_file_name(name)
+        let mut path = self.path.as_os_str().to_owned();
+        path.push(suffix);
+        path.into()
     }
 }

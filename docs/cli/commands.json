@@ -3875,7 +3875,7 @@
                 "name": "socket",
                 "usage": "--socket <PATH>",
                 "help": "Unix socket to listen on",
-                "help_long": "Unix socket to listen on\n\nDefaults to `proxy/relay.sock` in fnox's state directory. The certificate is written beside it, as in `relay-ca.pem`.",
+                "help_long": "Unix socket to listen on\n\nDefaults to `proxy/relay.sock` in fnox's state directory. The certificate is written beside it, as in `relay.sock.pem`.",
                 "help_first_line": "Unix socket to listen on",
                 "short": [],
                 "long": ["socket"],

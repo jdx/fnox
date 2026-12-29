@@ -54,7 +54,7 @@ request() {
 relayed_git() {
 	GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 SESSION_NAME=session-1 limit 20 git \
 		-c "http.https://localhost.proxy=socks5h://localhost$RELAY" \
-		-c "http.https://localhost.sslCAInfo=$SOCKET_DIR/relay-ca.pem" \
+		-c "http.https://localhost.sslCAInfo=$RELAY.pem" \
 		-c "http.https://localhost.extraHeader=Authorization: Bearer placeholder-token" "$@"
 }
 
@@ -162,6 +162,12 @@ relayed_git() {
 	run limit 10 "$FNOX_BIN" proxy relay "${RELAY_OPTIONS[@]}" 127.0.0.1
 	assert_failure 1
 	assert_output --partial "\`fnox proxy relay\` is already running"
+	# One with a similar name leaves this one's certificate alone
+	cp "$RELAY.pem" before.pem
+	run limit 2 "$FNOX_BIN" proxy relay --domain localhost --socket "$SOCKET_DIR/relay.socket" 127.0.0.1
+	assert_file_exists "$SOCKET_DIR/relay.socket.pem"
+	run cmp before.pem "$RELAY.pem"
+	assert_success
 	run limit 10 "$FNOX_BIN" proxy relay --socket "$SOCKET_DIR/other" 127.0.0.1
 	assert_failure 1
 	assert_output --partial "no domain to relay requests for"
