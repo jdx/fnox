@@ -1170,8 +1170,20 @@ impl EditCommand {
                             provider_config,
                         )
                         .await?;
+                        // The stored value of a remote secret names the entry that holds it.
+                        // Another provider has its own entries, so there the name starts over.
+                        let remote_key = secret_entry
+                            .original_config
+                            .value()
+                            .filter(|_| {
+                                secret_entry.provider_name.as_ref() == Some(&provider_name)
+                                    && !provider
+                                        .capabilities()
+                                        .contains(&ProviderCapability::Encryption)
+                            })
+                            .unwrap_or(&key_str);
                         provider
-                            .put_secret_with_options(&key_str, plaintext, options)
+                            .put_secret_with_options(remote_key, plaintext, options)
                             .await?
                     } else {
                         return Err(FnoxError::Config(format!(

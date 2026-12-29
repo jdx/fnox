@@ -301,7 +301,10 @@ impl BitwardenProvider {
             BitwardenBackend::Rbw => "rbw",
         };
         let lock = match self.backend {
-            BitwardenBackend::Bw => lock_bw(COMMAND_LOCK).await,
+            BitwardenBackend::Bw => lock_bw(COMMAND_LOCK)
+                .await
+                .inspect_err(|e| tracing::debug!("Running bw without a lock: {e}"))
+                .ok(),
             BitwardenBackend::Rbw => None,
         };
         // `--timeout` drops this future but leaves `bw` running. As its stdin, the (empty) lock
@@ -412,7 +415,11 @@ impl BitwardenProvider {
     /// A missing item is reported as `<folder>/<item>` not found.
     async fn resolve_bw_item_id(&self, folder: &str, item_name: &str) -> Result<String> {
         let folder_id = self.resolve_bw_folder_id(folder).await?;
-        let args = ["items", "--folderid", &folder_id, "--search", item_name];
+        let mut args = vec!["items", "--folderid", &folder_id];
+        // An ID is matched here, against the whole folder, not left to `--search`
+        if !is_item_id(item_name) {
+            args.extend(["--search", item_name]);
+        }
         let mut cmd = self.build_bw_list_command(&args)?;
         let output = self.execute_command(&mut cmd).await?;
         let mut items = parse_list_entries("items", &output)?;
@@ -635,7 +642,13 @@ impl crate::providers::Provider for BitwardenProvider {
         let (item_name, field_name) = Self::parse_reference(key);
         check_writable_reference(key, item_name, field_name)?;
 
-        let _writing = lock_bw(WRITE_LOCK).await;
+        // Without the lock, another fnox could create the item twice or lose this change
+        let _writing = lock_bw(WRITE_LOCK).await.map_err(|e| {
+            FnoxError::Config(format!(
+                "Cannot lock the Bitwarden vault for writing: {e}. Check that {} is writable, or set FNOX_STATE_DIR",
+                env::DEFAULT_STATE_DIR.display()
+            ))
+        })?;
 
         // `bw` works on a local copy of the vault. An old one would hide an item created
         // elsewhere, or bring back old values of the fields that this write leaves alone.
@@ -870,16 +883,13 @@ fn keep_open_in_child(cmd: &mut Command, file: &File) {
 /// directory: `FNOX_STATE_DIR` can differ between two fnox processes that use the same `bw`
 /// login, so it is used only when the default can't be, as with a read-only home.
 ///
-/// Returns `None` if the lock can't be taken; the lookup then runs without it.
-async fn lock_bw(name: &'static str) -> Option<File> {
+/// If the lock can't be taken, a `bw` command runs without it, but a write fails.
+async fn lock_bw(name: &'static str) -> std::io::Result<File> {
     let lock = tokio::task::spawn_blocking(move || {
         lock_bw_in(&env::DEFAULT_STATE_DIR, name)
             .or_else(|_| lock_bw_in(&env::FNOX_STATE_DIR, name))
     });
-    lock.await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
-        .inspect_err(|e| tracing::debug!("Running bw without a lock: {e}"))
-        .ok()
+    lock.await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
 }
 
 fn lock_bw_in(dir: &Path, name: &str) -> std::io::Result<File> {
