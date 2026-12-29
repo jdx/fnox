@@ -15,7 +15,7 @@ pub struct MountPoint {
 // process locks, these survive other opens and closes by the config loader.
 // F_OFD_GETLK ignores our own lock, so it can also identify the last user.
 fn is_marker(lock: &libc::flock) -> bool {
-    lock.l_type == libc::F_RDLCK as _
+    lock.l_type == libc::F_RDLCK as libc::c_short
         && lock.l_pid == -1
         && lock.l_start == MARKER
         && lock.l_len == 1
@@ -26,7 +26,7 @@ const MARKER: libc::off_t = 0x464e4f58; // FNOX
 fn record_lock(file: &File, operation: libc::c_int, kind: libc::c_int) -> io::Result<libc::flock> {
     // SAFETY: flock contains only integers. Zero means SEEK_SET and pid 0.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = kind as _;
+    lock.l_type = kind as libc::c_short;
     lock.l_start = MARKER;
     lock.l_len = 1;
     // SAFETY: both OFD operations take a pointer to a live flock.
@@ -79,7 +79,9 @@ impl MountPoint {
 
     fn release(&self) -> io::Result<()> {
         let _parent = lock_parent(&self.path)?;
-        if record_lock(&self.file, libc::F_OFD_GETLK, libc::F_WRLCK)?.l_type == libc::F_UNLCK as _ {
+        if record_lock(&self.file, libc::F_OFD_GETLK, libc::F_WRLCK)?.l_type
+            == libc::F_UNLCK as libc::c_short
+        {
             let original = self.file.metadata()?;
             let current = fs::symlink_metadata(&self.path)?;
             if current.len() == 0
