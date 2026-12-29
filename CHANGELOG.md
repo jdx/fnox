@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.57.0](https://github.com/jdx/fnox/compare/v1.56.0..v1.57.0) - 2026-12-29
+
+### 🚀 Features
+
+- **(proxy)** stream uploads of any size, such as large git pushes by [@jdx](https://github.com/jdx) in [#1450](https://github.com/jdx/fnox/pull/1450)
+- **(proxy)** serve several machines from one proxy by [@jdx](https://github.com/jdx) in [#1452](https://github.com/jdx/fnox/pull/1452)
+- **(proxy)** use git and gh through a proxy on another machine by [@jdx](https://github.com/jdx) in [#1456](https://github.com/jdx/fnox/pull/1456)
+
+### ⚡ Performance
+
+- **(keepass)** unlock the database once per secret batch by [@jdx](https://github.com/jdx) in [#1459](https://github.com/jdx/fnox/pull/1459)
+
+### 🧪 Testing
+
+- **(config)** stop unit tests from changing process-wide settings by [@jdx](https://github.com/jdx) in [#1451](https://github.com/jdx/fnox/pull/1451)
+
 ## [1.56.0](https://github.com/jdx/fnox/compare/v1.55.0..v1.56.0) - 2026-12-28
 
 ### 🚀 Features
