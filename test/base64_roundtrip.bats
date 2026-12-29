@@ -61,7 +61,7 @@ EOF
 	# Should fail when decoding non base64 secret
 	run "$FNOX_BIN" get --base64-decode MY_SECRET
 	assert_failure
-	assert_output --partial "× Failed to decode secret: Failed to base64 decode secret"
+	assert_output --partial "Failed to decode secret: Failed to base64 decode secret"
 }
 
 @test "fnox base64 roundtrips binary data from a file" {
