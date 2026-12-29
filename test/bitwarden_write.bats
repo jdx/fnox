@@ -31,6 +31,11 @@ case "$1 $2" in
 	item=$(base64 --decode)
 	touch "$VAULT.received"
 	sleep "${STUB_CREATE_SECONDS:-0}"
+	# Bounded, so that a failed test leaves nothing running
+	for _i in $(seq 300); do
+		[ -n "${STUB_CREATE_GATE:-}" ] && [ ! -e "$STUB_CREATE_GATE" ] || break
+		sleep 0.1
+	done
 	jq --argjson item "$item" '. + [$item + {id: "new-\(length)"}]' "$VAULT" | save
 	;;
 "edit item")
@@ -298,15 +303,20 @@ f-prod prod"
 
 @test "bitwarden waits for a write that outlived fnox" {
 	write_config 'writable = true' '[secrets]' 'DB = { provider = "bw", value = "DB" }'
-	STUB_CREATE_SECONDS=2 "$FNOX_BIN" set DB late-value >/dev/null 2>&1 3>&- &
+	gate="$TEST_TEMP_DIR/release"
+	STUB_CREATE_GATE="$gate" "$FNOX_BIN" set DB late-value >/dev/null 2>&1 3>&- &
 	pid=$!
 	for _i in $(seq 100); do
 		[ -e "$VAULT.received" ] && break
 		sleep 0.1
 	done
+	assert [ -e "$VAULT.received" ]
 	kill -9 "$pid"
+	wait "$pid" || true
 	assert_equal "$(cat "$VAULT")" "[]"
 
+	# The write finishes only after the read below has started
+	(sleep 1 && touch "$gate") 3>&- &
 	run "$FNOX_BIN" get DB
 	assert_success
 	assert_output "late-value"
