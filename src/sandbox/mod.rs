@@ -1058,8 +1058,14 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
         .filter(|hidden| !hidden_by_tmpfs(&hidden.path, policy))
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
-        .filter(|path| policy.writable.iter().any(|root| path.starts_with(root)))
         .map(|path| mask_target(path))
+        // Resolve a symlinked .git before deciding whether the destination
+        // belongs to a writable mount.
+        .map(|path| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
+            _ => path,
+        })
+        .filter(|path| policy.writable.iter().any(|root| path.starts_with(root)))
         .collect::<std::collections::BTreeSet<_>>();
     let mut points = Vec::new();
     for path in paths {
@@ -1180,6 +1186,14 @@ pub fn bwrap_args(
     }
     for path in &policy.writable {
         push(&[s("--bind"), path.as_os_str(), path.as_os_str()]);
+    }
+    // An explicit writable bind of /tmp can re-expose the host registry.
+    #[cfg(target_os = "linux")]
+    {
+        let registry = mount_point::registry();
+        if !hidden_by_tmpfs(&registry, policy) && registry.is_dir() {
+            push(&[s("--tmpfs"), registry.as_os_str()]);
+        }
     }
     // A plain `--bind` mounts without device access. A device unplugged since
     // the policy was built is skipped, like any other missing one.
@@ -2103,6 +2117,36 @@ mod tests {
             .to_string_lossy()
             .to_string();
         assert!(position(&argv(&policy), &["--ro-bind", "/dev/null", &local]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_locked_project_file_is_not_a_mount_point() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("existing");
+        let file = std::fs::File::create(&path).unwrap();
+        file.lock_shared().unwrap();
+        assert!(MountPoint::acquire(path.clone()).unwrap().is_none());
+        assert!(path.is_file());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symlinked_git_directory_shares_mount_points() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(cwd.join("gitdir")).unwrap();
+        std::os::unix::fs::symlink("gitdir", cwd.join(".git")).unwrap();
+        let policy = project(root.path(), &[], &ProxyConfig::default());
+        let first = prepare_mount_points(&policy).unwrap();
+        assert!(cwd.join("gitdir/config").is_file());
+        let second = MountPoint::acquire(policy.cwd.join("gitdir/config"))
+            .unwrap()
+            .unwrap();
+        drop(first);
+        assert!(cwd.join(".git/config").is_file());
+        drop(second);
+        assert!(!cwd.join(".git/config").exists());
     }
 
     #[cfg(target_os = "linux")]
