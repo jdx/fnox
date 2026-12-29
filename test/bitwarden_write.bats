@@ -321,6 +321,16 @@ f-prod prod"
 	assert_equal "$(cat "$BW_LOG")" ""
 }
 
+@test "bitwarden set runs no bw command without the command lock" {
+	write_config 'writable = true'
+	export FNOX_STATE_DIR="$TEST_TEMP_DIR/state"
+	mkdir -p "$HOME/.local/state/fnox/bitwarden.lock" "$FNOX_STATE_DIR/bitwarden.lock"
+	run "$FNOX_BIN" set DB new-value --provider bw
+	assert_failure
+	assert_output --partial "Cannot lock the Bitwarden vault"
+	assert_equal "$(cat "$BW_LOG")" ""
+}
+
 @test "bitwarden set does not write to the vault by default" {
 	write_config
 	run "$FNOX_BIN" set DB Database --provider bw

@@ -651,6 +651,13 @@ impl crate::providers::Provider for BitwardenProvider {
         let _writing = lock_bw(WRITE_LOCK)
             .await
             .map_err(|e| write_lock_failed(&e))?;
+        // Each command below takes this lock itself, but reads go on without it if it can't be
+        // taken. A write must not get as far as `bw sync` then.
+        drop(
+            lock_bw(COMMAND_LOCK)
+                .await
+                .map_err(|e| write_lock_failed(&e))?,
+        );
 
         // `bw` works on a local copy of the vault. An old one would hide an item created
         // elsewhere, or bring back old values of the fields that this write leaves alone.
