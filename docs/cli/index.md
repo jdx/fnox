@@ -113,6 +113,7 @@ Put fnox options before the `--` that starts a child command, as in `fnox -P pro
 - [`fnox provider test [-a --all] [PROVIDER]`](/cli/provider/test.md)
 - [`fnox proxy <SUBCOMMAND>`](/cli/proxy.md)
 - [`fnox proxy accept [--socket <PATH>] <MACHINE>`](/cli/proxy/accept.md)
+- [`fnox proxy relay [FLAGS] <HOST>`](/cli/proxy/relay.md)
 - [`fnox proxy rules`](/cli/proxy/rules.md)
 - [`fnox proxy run [FLAGS] [COMMAND]…`](/cli/proxy/run.md)
 - [`fnox proxy serve [--allow-user <USER>] [--socket <PATH>]`](/cli/proxy/serve.md)

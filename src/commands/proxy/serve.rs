@@ -7,7 +7,7 @@ use std::path::PathBuf;
 /// Run one proxy for several other machines
 ///
 /// Keeps running, and makes requests for the machines that connect to it over
-/// SSH, with the real credentials that `[[proxy.rules]]` names. The machines
+/// SSH, with `fnox proxy relay`, using the real credentials that `[[proxy.rules]]` names. The machines
 /// hold only placeholders. It opens no network port: each machine signs in to
 /// this one's SSH server with a key that can only run `fnox proxy accept`.
 ///
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// rule. Stop it with Ctrl-C or SIGTERM, and it revokes the leases it made.
 /// Unix only.
 ///
-/// Experimental: fnox has no command yet for the other machines to connect with.
+/// Experimental: a relay and server of different fnox versions may not work together.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox proxy serve", header = "Serve the machines the rules name"),

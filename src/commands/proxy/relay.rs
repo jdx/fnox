@@ -16,9 +16,11 @@ use std::path::PathBuf;
 ///
 /// While there is no connection to HOST, requests fail at once with an error
 /// that says so, and the relay keeps trying to connect. HOST's key must already
-/// be in `known_hosts`. Requests are labeled in the log on HOST with the program
-/// and directory they come from. Only processes of this user, and root, can use
-/// the socket. It needs no fnox config. Unix only.
+/// be in `known_hosts`. On Linux, requests are labeled in the log on HOST with
+/// the program and directory they come from. Only processes of this user, and
+/// root, can use the socket. It needs no fnox config. Unix only.
+///
+/// Experimental: a relay and server of different fnox versions may not work together.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example(

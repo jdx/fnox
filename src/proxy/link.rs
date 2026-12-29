@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::ReadBuf;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 /// How long `ssh` gets to log in and `serve` to answer
@@ -90,6 +90,12 @@ pub(super) fn keep(connect: Connect) -> (Link, impl Future<Output = ()>) {
                 }
                 Err(error) => {
                     let seconds = retry.as_secs();
+                    let error = match &error {
+                        FnoxError::Config(reason) => {
+                            reason.trim_start_matches("proxy: ").to_string()
+                        }
+                        error => error.to_string(),
+                    };
                     tracing::warn!(target: "fnox::proxy", "no link: {error}; trying again in {seconds}s");
                 }
             }
@@ -107,9 +113,11 @@ type Connection = Pin<Box<dyn Future<Output = String> + Send>>;
 async fn establish(connect: &Connect) -> Result<(SendRequest<String>, Connection)> {
     let connected = async {
         let activity = Arc::new(Activity::default());
+        let (keep_open, closed) = oneshot::channel();
         let stream = Watched {
             inner: connect().await?,
             activity: activity.clone(),
+            closed,
         };
         let (mut sender, connection) =
             hyper::client::conn::http2::Builder::new(TokioExecutor::new())
@@ -124,6 +132,7 @@ async fn establish(connect: &Connect) -> Result<(SendRequest<String>, Connection
                 .await
                 .map_err(|error| proxy_error(format!("failed to connect: {error}")))?;
         let mut connection: Connection = Box::pin(async move {
+            let _keep_open: oneshot::Sender<()> = keep_open;
             tokio::select! {
                 ended = connection => match ended {
                     Ok(()) => "the other machine closed it".to_string(),
@@ -270,10 +279,22 @@ impl Activity {
     }
 }
 
-/// Records the activity of a connection
+/// Records the activity of a connection, and fails once the sender of `closed`
+/// is dropped. Dropping hyper's connection is not enough: it lives on for as
+/// long as requests on it do, and those would wait for ever.
 struct Watched {
     inner: Box<dyn Transport>,
     activity: Arc<Activity>,
+    closed: oneshot::Receiver<()>,
+}
+
+impl Watched {
+    fn check_open(&mut self, cx: &mut Context<'_>) -> std::io::Result<()> {
+        if self.closed.is_terminated() || Pin::new(&mut self.closed).poll(cx).is_ready() {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        Ok(())
+    }
 }
 
 impl AsyncRead for Watched {
@@ -282,6 +303,7 @@ impl AsyncRead for Watched {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
+        self.check_open(cx)?;
         let before = buf.filled().len();
         let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
         if buf.filled().len() > before {
@@ -297,6 +319,7 @@ impl AsyncWrite for Watched {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        self.check_open(cx)?;
         let polled = Pin::new(&mut self.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(written)) = &polled {
             self.activity.wrote(*written);
@@ -305,10 +328,12 @@ impl AsyncWrite for Watched {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.check_open(cx)?;
         Pin::new(&mut self.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.check_open(cx)?;
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }

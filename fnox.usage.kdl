@@ -1112,7 +1112,7 @@ cmd proxy help="Inject credentials into a command's HTTPS requests through a loc
     long_help #"""
 Inject credentials into a command's HTTPS requests through a local proxy
 
-`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. `fnox proxy serve` runs one proxy that several machines share. Every subcommand except `accept` requires a `[proxy]` table.
+`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. `fnox proxy serve` runs one proxy that several machines share, through `fnox proxy relay` on each. Every subcommand except `accept` and `relay` requires a `[proxy]` table.
 """#
     after_long_help #"""
 See also:
@@ -1135,6 +1135,58 @@ See also:
         flag "-h --help" help="Print help" action=help builtin=#true
         arg <MACHINE> help="The machine this key belongs to, as in the rules' `machines`"
         example "restrict,command=\"/usr/local/bin/fnox proxy accept buildbox\" ssh-ed25519 AAAA..." header="In authorized_keys, for a machine that rules call `buildbox`"
+    }
+    cmd relay help="Send this machine's requests through `fnox proxy serve` on another" {
+        long_help #"""
+Send this machine's requests through `fnox proxy serve` on another
+
+Keeps running, with a Unix socket that `git`, `gh` and other programs can be set up to use. It passes their requests to HOST over one SSH connection, and the proxy there puts in the real credentials. This machine only ever has placeholders, and other traffic doesn't go through the relay.
+
+`git` connects to the socket as a SOCKS5 proxy, and must trust the relay's certificate. That is made anew at each start, is only good for the domains given, and is written next to the socket. `gh` can use the socket directly.
+
+While there is no connection to HOST, requests fail at once with an error that says so, and the relay keeps trying to connect. HOST's key must already be in `known_hosts`. On Linux, requests are labeled in the log on HOST with the program and directory they come from. Only processes of this user, and root, can use the socket. It needs no fnox config. Unix only.
+
+Experimental: a relay and server of different fnox versions may not work together.
+"""#
+        after_long_help #"""
+See also:
+- Credential proxy: https://fnox.jdx.dev/guide/proxy
+"""#
+        flag "-o --ssh-option" help="Option for `ssh`, as in `-o Port=2222`; can be repeated" var=#true {
+            long_help #"""
+Option for `ssh`, as in `-o Port=2222`; can be repeated
+
+Your `~/.ssh/config` applies too.
+"""#
+            arg <OPTION>
+        }
+        flag --domain help="Domain to relay requests for; can be repeated" var=#true {
+            long_help #"""
+Domain to relay requests for; can be repeated
+
+Requests for others are refused. A rule on HOST must also allow each.
+"""#
+            arg <DOMAIN>
+        }
+        flag --label help="Environment variable to label requests with; can be repeated" var=#true {
+            long_help #"""
+Environment variable to label requests with; can be repeated
+
+Its value in the process that connects is logged on HOST, to tell sessions apart. Don't name one that holds a secret. Linux only.
+"""#
+            arg <VARIABLE>
+        }
+        flag --socket help="Unix socket to listen on" {
+            long_help #"""
+Unix socket to listen on
+
+Defaults to `proxy/relay.sock` in fnox's state directory. The certificate is written beside it, as in `relay-ca.pem`.
+"""#
+            arg <PATH>
+        }
+        flag "-h --help" help="Print help" action=help builtin=#true
+        arg <HOST> help="The machine that runs `fnox proxy serve`, as you would give it to `ssh`"
+        example "fnox proxy relay --domain github.com --domain api.github.com proxyhost" header="Relay requests from git and gh"
     }
     cmd rules help="Print the effective proxy rules" {
         long_help #"""
@@ -1202,13 +1254,13 @@ Which Linux sandbox to use; implies `--sandbox`
         long_help #"""
 Run one proxy for several other machines
 
-Keeps running, and makes requests for the machines that connect to it over SSH, with the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.
+Keeps running, and makes requests for the machines that connect to it over SSH, with `fnox proxy relay`, using the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.
 
 Each rule must have `machines`, the names of the machines it is for, and a fixed `placeholder`. The audit log must be on. Each request is written there before it is sent, and refused if it can't be. A request that has a credential of its own where a rule puts one is refused too.
 
 Secrets are read once, at the start: restart it after you change one, or a rule. Stop it with Ctrl-C or SIGTERM, and it revokes the leases it made. Unix only.
 
-Experimental: fnox has no command yet for the other machines to connect with.
+Experimental: a relay and server of different fnox versions may not work together.
 """#
         after_long_help #"""
 See also:

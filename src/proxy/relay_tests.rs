@@ -23,9 +23,11 @@ async fn soon<F: std::future::IntoFuture>(future: F) -> F::Output {
 struct Network {
     /// Changes to cut the connections there are
     cut: watch::Sender<u32>,
-    /// Bytes per second, or 0 while it is frozen
+    /// Bytes per second
     speed: AtomicU32,
     connections: AtomicUsize,
+    /// How many of the first connections carry nothing any more
+    frozen: AtomicUsize,
 }
 
 const FAST: u32 = u32::MAX;
@@ -36,6 +38,7 @@ impl Network {
             cut: watch::channel(0).0,
             speed: AtomicU32::new(FAST),
             connections: AtomicUsize::new(0),
+            frozen: AtomicUsize::new(0),
         })
     }
 
@@ -47,29 +50,41 @@ impl Network {
         self.speed.store(speed, Ordering::Relaxed);
     }
 
-    async fn carry(&self, mut from: impl AsyncRead + Unpin, to: impl AsyncWrite + Unpin) {
+    /// Freezes the connections there are
+    fn freeze(&self) {
+        let count = self.connections.load(Ordering::Relaxed);
+        self.frozen.store(count, Ordering::Relaxed);
+    }
+
+    async fn carry(
+        &self,
+        number: usize,
+        mut from: impl AsyncRead + Unpin,
+        to: impl AsyncWrite + Unpin,
+    ) {
         // As much as systems and networks hold on its way
         let (mut held, on_its_way) = tokio::io::duplex(4 << 20);
         tokio::select! {
             _ = tokio::io::copy(&mut from, &mut held) => {}
-            () = self.deliver(on_its_way, to) => {}
+            () = self.deliver(number, on_its_way, to) => {}
         }
     }
 
-    async fn deliver(&self, mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin) {
+    async fn deliver(
+        &self,
+        number: usize,
+        mut from: impl AsyncRead + Unpin,
+        mut to: impl AsyncWrite + Unpin,
+    ) {
         let mut buffer = vec![0; 16 * 1024];
         while let Ok(read @ 1..) = from.read(&mut buffer).await {
-            loop {
-                let speed = self.speed.load(Ordering::Relaxed);
-                if speed == FAST {
-                    break;
-                }
-                if speed > 0 {
-                    let wait = read as f64 / f64::from(speed);
-                    tokio::time::sleep(Duration::from_secs_f64(wait)).await;
-                    break;
-                }
+            while number < self.frozen.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let speed = self.speed.load(Ordering::Relaxed);
+            if speed != FAST {
+                let wait = read as f64 / f64::from(speed);
+                tokio::time::sleep(Duration::from_secs_f64(wait)).await;
             }
             if to.write_all(&buffer[..read]).await.is_err() {
                 return;
@@ -84,14 +99,14 @@ impl Network {
             Box::pin(async move {
                 let mut cut = network.cut.subscribe();
                 let stream = greet_server(&server, "one", "192.0.2.7".into()).await?;
-                network.connections.fetch_add(1, Ordering::Relaxed);
+                let number = network.connections.fetch_add(1, Ordering::Relaxed);
                 let (near, far) = tokio::io::duplex(64 * 1024);
                 let (from_near, to_near) = tokio::io::split(far);
                 let (from_server, to_server) = tokio::io::split(stream);
                 tokio::spawn(async move {
                     tokio::select! {
-                        () = network.carry(from_near, to_server) => {}
-                        () = network.carry(from_server, to_near) => {}
+                        () = network.carry(number, from_near, to_server) => {}
+                        () = network.carry(number, from_server, to_near) => {}
                         _ = cut.changed() => {}
                     }
                 });
@@ -157,6 +172,9 @@ impl Relay {
         }
     }
 }
+
+/// A request whose body never ends
+const PARTIAL: &str = "POST /one HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer placeholder-one\r\nContent-Length: 10\r\n\r\nstart";
 
 async fn read_all(mut stream: impl AsyncRead + Unpin) -> String {
     let mut response = String::new();
@@ -254,8 +272,7 @@ async fn a_lost_link_comes_back_and_requests_wait_for_it() {
     assert!(relay.send(GET).await.contains("one=true"));
 
     // One that is under way fails, and says so
-    let partial = GET.replacen("\r\n\r\n", "\r\nContent-Length: 10\r\n\r\nstart", 1);
-    let started = relay.begin(&partial).await;
+    let started = relay.begin(PARTIAL).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     network.cut();
     let reply = read_all(started).await;
@@ -292,16 +309,17 @@ async fn a_frozen_link_is_replaced() {
     let network = Network::new();
     let relay = Relay::start(&setup, &network);
     assert!(relay.send(GET).await.contains("one=true"));
-    network.set_speed(0);
+    let started = relay.begin(PARTIAL).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    network.freeze();
     let before = Instant::now();
-    let waiting = relay.begin(GET).await;
-    while network.connections.load(Ordering::Relaxed) < 2 {
-        assert!(before.elapsed() < Duration::from_secs(12));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    network.set_speed(FAST);
-    let reply = read_all(waiting).await;
-    assert!(reply.contains("one=true"), "{reply}");
+    let (started, new) = tokio::join!(read_all(started), relay.send(GET));
+    // The server may have got this one, so it is not sent again
+    assert!(started.starts_with("HTTP/1.1 502"), "{started}");
+    // It never got this one
+    assert!(new.contains("one=true"), "{new}");
+    assert!(before.elapsed() < Duration::from_secs(12));
+    assert_eq!(network.connections.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
@@ -335,8 +353,7 @@ async fn a_slow_link_is_not_taken_for_a_lost_one() {
 async fn stopping_cuts_off_requests() {
     let setup = Setup::start().await;
     let mut relay = Relay::start(&setup, &Network::new());
-    let partial = GET.replacen("\r\n\r\n", "\r\nContent-Length: 10\r\n\r\nstart", 1);
-    let _started = relay.begin(&partial).await;
+    let _started = relay.begin(PARTIAL).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     relay.stop.take().unwrap().send(()).unwrap();
     let before = Instant::now();

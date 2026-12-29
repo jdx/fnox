@@ -3798,6 +3798,130 @@
             ],
             "headings": []
           },
+          "relay": {
+            "full_cmd": ["proxy", "relay"],
+            "usage": "proxy relay [FLAGS] <HOST>",
+            "subcommands": {},
+            "args": [
+              {
+                "name": "HOST",
+                "usage": "<HOST>",
+                "help": "The machine that runs `fnox proxy serve`, as you would give it to `ssh`",
+                "help_first_line": "The machine that runs `fnox proxy serve`, as you would give it to `ssh`",
+                "required": true,
+                "double_dash": "Optional",
+                "hide": false
+              }
+            ],
+            "flags": [
+              {
+                "name": "ssh-option",
+                "usage": "-o --ssh-option <OPTION>",
+                "help": "Option for `ssh`, as in `-o Port=2222`; can be repeated",
+                "help_long": "Option for `ssh`, as in `-o Port=2222`; can be repeated\n\nYour `~/.ssh/config` applies too.",
+                "help_first_line": "Option for `ssh`, as in `-o Port=2222`; can be repeated",
+                "short": ["o"],
+                "long": ["ssh-option"],
+                "var": true,
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "OPTION",
+                  "usage": "<OPTION>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "domain",
+                "usage": "--domain <DOMAIN>",
+                "help": "Domain to relay requests for; can be repeated",
+                "help_long": "Domain to relay requests for; can be repeated\n\nRequests for others are refused. A rule on HOST must also allow each.",
+                "help_first_line": "Domain to relay requests for; can be repeated",
+                "short": [],
+                "long": ["domain"],
+                "var": true,
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "DOMAIN",
+                  "usage": "<DOMAIN>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "label",
+                "usage": "--label <VARIABLE>",
+                "help": "Environment variable to label requests with; can be repeated",
+                "help_long": "Environment variable to label requests with; can be repeated\n\nIts value in the process that connects is logged on HOST, to tell sessions apart. Don't name one that holds a secret. Linux only.",
+                "help_first_line": "Environment variable to label requests with; can be repeated",
+                "short": [],
+                "long": ["label"],
+                "var": true,
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "VARIABLE",
+                  "usage": "<VARIABLE>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "socket",
+                "usage": "--socket <PATH>",
+                "help": "Unix socket to listen on",
+                "help_long": "Unix socket to listen on\n\nDefaults to `proxy/relay.sock` in fnox's state directory. The certificate is written beside it, as in `relay-ca.pem`.",
+                "help_first_line": "Unix socket to listen on",
+                "short": [],
+                "long": ["socket"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "PATH",
+                  "usage": "<PATH>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "help",
+                "usage": "-h --help",
+                "help": "Print help",
+                "help_first_line": "Print help",
+                "short": ["h"],
+                "long": ["help"],
+                "hide": false,
+                "global": false,
+                "action": "help",
+                "builtin": true
+              }
+            ],
+            "mounts": [],
+            "unknown_flags": null,
+            "hide": false,
+            "args_override_self": true,
+            "help": "Send this machine's requests through `fnox proxy serve` on another",
+            "help_long": "Send this machine's requests through `fnox proxy serve` on another\n\nKeeps running, with a Unix socket that `git`, `gh` and other programs can be set up to use. It passes their requests to HOST over one SSH connection, and the proxy there puts in the real credentials. This machine only ever has placeholders, and other traffic doesn't go through the relay.\n\n`git` connects to the socket as a SOCKS5 proxy, and must trust the relay's certificate. That is made anew at each start, is only good for the domains given, and is written next to the socket. `gh` can use the socket directly.\n\nWhile there is no connection to HOST, requests fail at once with an error that says so, and the relay keeps trying to connect. HOST's key must already be in `known_hosts`. On Linux, requests are labeled in the log on HOST with the program and directory they come from. Only processes of this user, and root, can use the socket. It needs no fnox config. Unix only.\n\nExperimental: a relay and server of different fnox versions may not work together.",
+            "name": "relay",
+            "aliases": [],
+            "hidden_aliases": [],
+            "after_help_long": "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy",
+            "examples": [
+              {
+                "code": "fnox proxy relay --domain github.com --domain api.github.com proxyhost",
+                "header": "Relay requests from git and gh",
+                "help": null,
+                "lang": ""
+              }
+            ],
+            "headings": []
+          },
           "rules": {
             "full_cmd": ["proxy", "rules"],
             "usage": "proxy rules",
@@ -4011,7 +4135,7 @@
             "hide": false,
             "args_override_self": true,
             "help": "Run one proxy for several other machines",
-            "help_long": "Run one proxy for several other machines\n\nKeeps running, and makes requests for the machines that connect to it over SSH, with the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.\n\nEach rule must have `machines`, the names of the machines it is for, and a fixed `placeholder`. The audit log must be on. Each request is written there before it is sent, and refused if it can't be. A request that has a credential of its own where a rule puts one is refused too.\n\nSecrets are read once, at the start: restart it after you change one, or a rule. Stop it with Ctrl-C or SIGTERM, and it revokes the leases it made. Unix only.\n\nExperimental: fnox has no command yet for the other machines to connect with.",
+            "help_long": "Run one proxy for several other machines\n\nKeeps running, and makes requests for the machines that connect to it over SSH, with `fnox proxy relay`, using the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.\n\nEach rule must have `machines`, the names of the machines it is for, and a fixed `placeholder`. The audit log must be on. Each request is written there before it is sent, and refused if it can't be. A request that has a credential of its own where a rule puts one is refused too.\n\nSecrets are read once, at the start: restart it after you change one, or a rule. Stop it with Ctrl-C or SIGTERM, and it revokes the leases it made. Unix only.\n\nExperimental: a relay and server of different fnox versions may not work together.",
             "name": "serve",
             "aliases": [],
             "hidden_aliases": [],
@@ -4212,7 +4336,7 @@
         "subcommand_required": true,
         "args_override_self": true,
         "help": "Inject credentials into a command's HTTPS requests through a local proxy",
-        "help_long": "Inject credentials into a command's HTTPS requests through a local proxy\n\n`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. `fnox proxy serve` runs one proxy that several machines share. Every subcommand except `accept` requires a `[proxy]` table.",
+        "help_long": "Inject credentials into a command's HTTPS requests through a local proxy\n\n`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. `fnox proxy serve` runs one proxy that several machines share, through `fnox proxy relay` on each. Every subcommand except `accept` and `relay` requires a `[proxy]` table.",
         "name": "proxy",
         "aliases": [],
         "hidden_aliases": [],
