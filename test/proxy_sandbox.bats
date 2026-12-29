@@ -298,6 +298,9 @@ TOML
 	echo 'gitdir: ../.git/modules/sub' >sub/.git
 	run "$FNOX_BIN" proxy run --sandbox -- sh -ec '
 		echo editable >nested/source
+		for dir in nested .worktrees/wt .worktrees; do
+			mv "$dir" moved 2>/dev/null && exit 1
+		done
 		for path in .worktrees/wt/.git .git/worktrees/wt/commondir nested/.git/config nested/.git/hooks/example sub/.git .git/modules/sub/config; do
 			(echo changed >"$path") 2>/dev/null && exit 1
 		done

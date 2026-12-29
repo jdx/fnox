@@ -1091,12 +1091,12 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
                 root.display()
             )));
         }
-        dirs.push(root.clone());
+        dirs.push((root.clone(), false));
     }
 
     // Include ignored and hidden directories. Never follow directory links:
     // writable targets are themselves covered by a writable root.
-    while let Some(dir) = dirs.pop() {
+    while let Some((dir, in_git)) = dirs.pop() {
         let inspect = |error| {
             FnoxError::Config(format!(
                 "bwrap cannot check {} for Git metadata: {error}",
@@ -1116,19 +1116,35 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
         for entry in std::fs::read_dir(&dir).map_err(inspect)? {
             let entry = entry.map_err(inspect)?;
             let kind = entry.file_type().map_err(inspect)?;
-            if entry.file_name() == ".git" {
-                if !kind.is_file() && !kind.is_dir() {
-                    return Err(FnoxError::Config(format!(
-                        "bwrap cannot protect {} because it is not a regular file or directory",
-                        entry.path().display()
-                    )));
-                }
+            let git_entry = !in_git && entry.file_name() == ".git";
+            if (in_git && kind.is_symlink()) || (git_entry && !kind.is_file() && !kind.is_dir()) {
+                return Err(FnoxError::Config(format!(
+                    "bwrap cannot protect {} because it is not a regular file or directory",
+                    entry.path().display()
+                )));
+            }
+            if git_entry {
                 git.insert(entry.path());
-            } else if kind.is_dir() {
-                dirs.push(entry.path());
+            }
+            if kind.is_dir() {
+                dirs.push((entry.path(), in_git || git_entry));
             }
         }
     }
+    // Pin each ancestor with a writable bind. Otherwise the command
+    // could move an entire nested checkout aside and replace it. Bind
+    // parents first so a later parent mount never obscures a child.
+    let mut binds: std::collections::BTreeSet<_> = policy.writable.iter().cloned().collect();
+    for path in &git {
+        for parent in path.ancestors().skip(1) {
+            if !policy.writable.iter().any(|root| parent.starts_with(root)) {
+                break;
+            }
+            binds.insert(parent.to_path_buf());
+        }
+    }
+    policy.writable = binds.into_iter().collect();
+
     // Replace the shared policy's individual hooks/config mounts. In
     // particular, don't create placeholders inside a read-only Git tree.
     policy
@@ -2124,18 +2140,21 @@ mod tests {
         for path in [
             policy.cwd.join(".git"),
             policy.cwd.join(".worktrees/wt/.git"),
-            policy.writable[1].join("nested/.git"),
+            extra.canonicalize().unwrap().join("nested/.git"),
         ] {
             let name = path.to_str().unwrap();
             let mount = position(&args, &["--ro-bind", name, name]).unwrap();
-            let writable = policy
-                .writable
-                .iter()
-                .find(|root| path.starts_with(root))
-                .unwrap()
-                .to_str()
-                .unwrap();
-            assert!(mount > position(&args, &["--bind", writable, writable]).unwrap());
+            let mut child = mount;
+            for parent in path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| *p != policy.cwd.parent().unwrap())
+            {
+                let name = parent.to_str().unwrap();
+                let bind = position(&args, &["--bind", name, name]).unwrap();
+                assert!(bind < child);
+                child = bind;
+            }
         }
     }
 
@@ -2158,9 +2177,18 @@ mod tests {
     fn bwrap_rejects_nested_git_symlinks() {
         let root = tempfile::tempdir().unwrap();
         let mut policy = project(root.path(), &[], &ProxyConfig::default());
-        std::fs::create_dir(policy.cwd.join("nested")).unwrap();
-        std::os::unix::fs::symlink("missing", policy.cwd.join("nested/.git")).unwrap();
-        assert!(protect_bwrap_git(&mut policy).is_err());
+        for name in [
+            "nested/.git",
+            "other/.git/hooks",
+            "sub/.git/modules/mod/config",
+            "repo/.git/worktrees/wt/commondir",
+        ] {
+            let link = policy.cwd.join(name);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("missing", &link).unwrap();
+            assert!(protect_bwrap_git(&mut policy).is_err(), "{name}");
+            std::fs::remove_file(link).unwrap();
+        }
     }
 
     #[test]
