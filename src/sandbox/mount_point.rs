@@ -12,11 +12,11 @@ pub struct MountPoint {
 }
 
 // All launches must agree even across login sessions and HOME overrides.
-// Look for our directory before choosing an unused name: a foreign entry
-// that occupied an earlier name may have disappeared in the meantime.
-fn registry_path(base: &Path, uid: u32) -> io::Result<PathBuf> {
+// A foreign entry can occupy a name in /tmp, so identify our directories
+// by ownership and permissions before opening any of them.
+fn candidates(base: &Path, uid: u32) -> io::Result<(Vec<PathBuf>, PathBuf)> {
     let prefix = format!("fnox-bwrap-{uid}-");
-    let mut existing = None;
+    let mut existing = Vec::new();
     let mut occupied = std::collections::BTreeSet::new();
     for entry in fs::read_dir(base)? {
         let entry = entry?;
@@ -28,7 +28,6 @@ fn registry_path(base: &Path, uid: u32) -> io::Result<PathBuf> {
         else {
             continue;
         };
-        // Ignore aliases such as -00, which must not tie the real -0.
         if name.to_str() != Some(format!("{prefix}{index}").as_str()) {
             continue;
         }
@@ -37,45 +36,45 @@ fn registry_path(base: &Path, uid: u32) -> io::Result<PathBuf> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        // A writable /tmp allows unrelated sibling directories. Prefer
-        // the oldest private directory, breaking ties by canonical index.
         if meta.is_dir() && meta.uid() == uid && meta.mode() & 0o777 == 0o700 {
-            let candidate = (meta.created().ok(), index);
-            existing = Some(existing.map_or(candidate, |old| std::cmp::min(old, candidate)));
+            existing.push(entry.path());
         }
         occupied.insert(index);
     }
-    if let Some((_, index)) = existing {
-        return Ok(base.join(format!("{prefix}{index}")));
-    }
+    existing.sort();
     let index = (0..).find(|i| !occupied.contains(i)).unwrap();
-    Ok(base.join(format!("{prefix}{index}")))
+    Ok((existing, base.join(format!("{prefix}{index}"))))
 }
 
-// Only first-time creation needs a lock common to all candidate names.
-// Recheck under the lock so a change in the available names cannot split
-// simultaneous launches. Bound the wait on the shared temporary directory.
+// Publish a choice under locks on the private candidates, never on /tmp.
+// A process that creates a second candidate after our scan must also lock
+// ours before publishing, and will see our choice. Sort to avoid deadlocks.
 fn initialize(base: &Path, uid: u32) -> io::Result<PathBuf> {
-    let path = registry_path(base, uid)?;
-    if path.is_dir() {
-        return Ok(path);
-    }
-    let parent = File::open(base)?;
-    let start = std::time::Instant::now();
-    loop {
-        match parent.try_lock() {
-            Ok(()) => break,
-            Err(TryLockError::WouldBlock) if start.elapsed().as_secs() < 2 => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(error) => return Err(error.into()),
+    let (mut dirs, next) = candidates(base, uid)?;
+    if dirs.is_empty() {
+        if let Err(e) = fs::DirBuilder::new().mode(0o700).create(next)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e);
         }
+        dirs = candidates(base, uid)?.0;
     }
-    let dir = registry_path(base, uid)?;
-    if !dir.is_dir() {
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let selected = || dirs.iter().find(|dir| dir.join("ready").is_file()).cloned();
+    if let Some(dir) = selected() {
+        return Ok(dir);
     }
-    Ok(dir)
+    let _locks = dirs
+        .iter()
+        .map(|dir| lock_directory(dir))
+        .collect::<io::Result<Vec<_>>>()?;
+    if let Some(dir) = selected() {
+        return Ok(dir);
+    }
+    let first = dirs
+        .first()
+        .ok_or_else(|| io::Error::other("missing bwrap mount point directory"))?;
+    File::create_new(first.join("ready"))?;
+    Ok(first.clone())
 }
 
 static DIR: std::sync::LazyLock<io::Result<PathBuf>> = std::sync::LazyLock::new(|| {
@@ -120,10 +119,11 @@ fn simultaneous_initializers_share_one_directory() {
 fn a_foreign_entry_cannot_displace_an_active_registry() {
     let root = tempfile::tempdir().unwrap();
     let uid = nix::unistd::geteuid().as_raw();
-    let first = registry_path(root.path(), uid).unwrap();
+    let first = candidates(root.path(), uid).unwrap().1;
     File::create(&first).unwrap();
-    let second = registry_path(root.path(), uid).unwrap();
-    fs::DirBuilder::new().mode(0o700).create(&second).unwrap();
+    let parent = File::open(root.path()).unwrap();
+    parent.lock().unwrap();
+    let second = initialize(root.path(), uid).unwrap();
     fs::remove_file(first).unwrap();
     for suffix in ["00", "2", "999"] {
         fs::DirBuilder::new()
@@ -131,7 +131,7 @@ fn a_foreign_entry_cannot_displace_an_active_registry() {
             .create(root.path().join(format!("fnox-bwrap-{uid}-{suffix}")))
             .unwrap();
     }
-    assert_eq!(registry_path(root.path(), uid).unwrap(), second);
+    assert_eq!(initialize(root.path(), uid).unwrap(), second);
 }
 
 // Include dangling symlinks, since bwrap can create a missing target.
@@ -144,11 +144,14 @@ pub(super) fn reserved(path: &Path) -> bool {
 // while running the command.
 pub(super) fn lock_registry() -> io::Result<File> {
     ensure_registry()?;
-    let dir = registry();
+    lock_directory(&registry())
+}
+
+fn lock_directory(dir: &Path) -> io::Result<File> {
     let directory = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(&dir)?;
+        .open(dir)?;
     let meta = directory.metadata()?;
     if meta.uid() != nix::unistd::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
         return Err(io::Error::other("insecure bwrap mount point directory"));
