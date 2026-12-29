@@ -7,7 +7,7 @@ use crate::settings::Settings;
 use crate::source_registry;
 use crate::suggest::{find_similar, format_suggestions};
 use indexmap::IndexMap;
-use miette::SourceSpan;
+use jdx_err::Span;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -351,7 +351,7 @@ fn create_provider_not_configured_error(
             profile: profile.join(","),
             suggestion,
             src,
-            span: SourceSpan::new(span.start.into(), span.end - span.start),
+            span: Span::from(span),
         };
     }
 

@@ -2,7 +2,7 @@ use crate::commands::Cli;
 use crate::config::Config;
 use crate::hook_env::PREV_SESSION;
 use crate::shell;
-use anyhow::Result;
+use jdx_err::Result;
 
 /// Turn off shell integration in the current shell
 ///
@@ -23,7 +23,7 @@ impl DeactivateCommand {
     pub async fn run(&self, _cli: &Cli, _config: Config) -> Result<()> {
         // Check if fnox is activated in the current shell
         if std::env::var("FNOX_SHELL").is_err() {
-            anyhow::bail!(
+            jdx_err::bail!(
                 "fnox is not activated in this shell session.\n\
                  Run the activation command for your shell to enable fnox."
             );

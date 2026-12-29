@@ -1,7 +1,5 @@
-#![allow(unused_assignments)] // Fields are used by thiserror/miette macros but clippy doesn't see it
-
-use miette::{Diagnostic, NamedSource, SourceSpan};
-use std::sync::Arc;
+use jdx_err::{Diagnostic, Label, Source, Span};
+use std::borrow::Cow;
 use thiserror::Error;
 
 /// A single validation issue (used with #[related] for multiple error reporting)
@@ -23,25 +21,15 @@ impl ValidationIssue {
     }
 }
 
-#[derive(Error, Debug, Diagnostic)]
+#[derive(Error, Debug)]
 pub enum FnoxError {
     // ========================================================================
     // Configuration Errors
     // ========================================================================
     #[error("Configuration file not found: {}", path.display())]
-    #[diagnostic(
-        code(fnox::config::not_found),
-        help("Run 'fnox init' to create a new configuration file"),
-        url("https://fnox.jdx.dev/guide/quick-start")
-    )]
     ConfigFileNotFound { path: std::path::PathBuf },
 
     #[error("Failed to read configuration file: {}", path.display())]
-    #[diagnostic(
-        code(fnox::config::read_failed),
-        help("Ensure the config file exists and you have read permissions"),
-        url("https://fnox.jdx.dev/reference/configuration")
-    )]
     ConfigReadFailed {
         path: std::path::PathBuf,
         #[source]
@@ -49,11 +37,6 @@ pub enum FnoxError {
     },
 
     #[error("Failed to write configuration file: {}", path.display())]
-    #[diagnostic(
-        code(fnox::config::write_failed),
-        help("Check that you have write permissions for the config directory"),
-        url("https://fnox.jdx.dev/reference/configuration")
-    )]
     ConfigWriteFailed {
         path: std::path::PathBuf,
         #[source]
@@ -61,11 +44,6 @@ pub enum FnoxError {
     },
 
     #[error("Invalid TOML in configuration file")]
-    #[diagnostic(
-        code(fnox::config::invalid_toml),
-        help("Check the TOML syntax in your fnox.toml file"),
-        url("https://fnox.jdx.dev/reference/configuration")
-    )]
     ConfigParseError {
         #[source]
         source: toml_edit::de::Error,
@@ -73,51 +51,30 @@ pub enum FnoxError {
 
     /// TOML parse error with source code context for precise error location display.
     #[error("{message}")]
-    #[diagnostic(
-        code(fnox::config::invalid_toml),
-        help("Check the TOML syntax in your configuration file"),
-        url("https://fnox.jdx.dev/reference/configuration")
-    )]
     ConfigParseErrorWithSource {
         message: String,
-        #[source_code]
-        src: Arc<NamedSource<Arc<String>>>,
-        #[label("parse error here")]
-        span: SourceSpan,
+        src: Source,
+        span: Span,
     },
 
     #[error("Failed to serialize configuration to TOML")]
-    #[diagnostic(
-        code(fnox::config::serialize_failed),
-        url("https://fnox.jdx.dev/reference/configuration")
-    )]
     ConfigSerializeError {
         #[source]
         source: toml_edit::ser::Error,
     },
 
     /// Configuration validation failed with one or more issues.
-    /// Uses #[related] to display all validation issues together.
+    /// Reports all validation issues together via `Diagnostic::related`.
     #[error("Configuration validation failed ({})", pluralizer::pluralize("issue", std::cmp::min(issues.len(), isize::MAX as usize) as isize, true))]
-    #[diagnostic(
-        code(fnox::config::validation_failed),
-        help("Fix the issues above in your fnox.toml file"),
-        url("https://fnox.jdx.dev/reference/configuration")
-    )]
-    ConfigValidationFailed {
-        #[related]
-        issues: Vec<ValidationIssue>,
-    },
+    ConfigValidationFailed { issues: Vec<ValidationIssue> },
 
     /// Backward compatibility for ConfigNotFound with custom message/help
     #[error("{message}")]
-    #[diagnostic(help("{help}"))]
     ConfigNotFound { message: String, help: String },
 
     /// A remote provider took a new value, but the config pointing to it could
     /// not be updated
     #[error("Stored '{key}' in provider '{provider}', but failed to update the config: {source}")]
-    #[diagnostic(code(fnox::config::remote_write_not_recorded))]
     RemoteWriteNotRecorded {
         key: String,
         provider: String,
@@ -128,7 +85,6 @@ pub enum FnoxError {
     /// A write failed, and a `source` file it had already replaced could not be
     /// put back
     #[error("{source}; {} could not be restored and may hold the new value: {restore}", path.display())]
-    #[diagnostic(code(fnox::config::source_not_restored))]
     SourceNotRestored {
         path: std::path::PathBuf,
         #[source]
@@ -138,23 +94,16 @@ pub enum FnoxError {
 
     /// An error the daemon reported, already formatted where it happened
     #[error("{0}")]
-    #[diagnostic(code(fnox::daemon::error))]
     Daemon(String),
 
     /// Generic config error for cases not covered by specific variants
     #[error("Configuration error: {0}")]
-    #[diagnostic(code(fnox::config::error))]
     Config(String),
 
     // ========================================================================
     // Plugin Errors
     // ========================================================================
     #[error("plugin '{plugin}': {details}")]
-    #[diagnostic(
-        code(fnox::plugin::error),
-        help("{help}"),
-        url("https://fnox.jdx.dev/providers/lua")
-    )]
     Plugin {
         plugin: String,
         details: String,
@@ -165,59 +114,24 @@ pub enum FnoxError {
     // Profile Errors
     // ========================================================================
     #[error("Profile '{profile}' not found")]
-    #[diagnostic(
-        code(fnox::profile::not_found),
-        help("Available profiles: {}", available_profiles.join(", ")),
-        url("https://fnox.jdx.dev/guide/profiles")
-    )]
     ProfileNotFound {
         profile: String,
         available_profiles: Vec<String>,
     },
 
     #[error("Profile inheritance cycle detected: {cycle}")]
-    #[diagnostic(
-        code(fnox::profile::inheritance_cycle),
-        help("Remove one of the inherits entries in the cycle"),
-        url("https://fnox.jdx.dev/guide/profiles")
-    )]
     ProfileInheritanceCycle { cycle: String },
 
     // ========================================================================
     // Secret Errors
     // ========================================================================
     #[error("Secret '{key}' is read-only, so fnox will not write it")]
-    #[diagnostic(
-        code(fnox::secret::read_only),
-        help(
-            "A config entry sets `read_only = true` because the value is managed outside fnox. Change it there, or remove that setting to let fnox write it"
-        ),
-        url("https://fnox.jdx.dev/reference/configuration#read-only")
-    )]
     SecretReadOnly { key: String },
 
     #[error("Secret '{key}' not found in profile '{profile}'{}",
         config_path.as_ref()
             .map(|p| format!("\n  Config file: {}", p.display()))
             .unwrap_or_else(|| "\n  (not defined in any config file)".to_string())
-    )]
-    #[diagnostic(
-        code(fnox::secret::not_found),
-        help(
-            "{suggestion}{init_help}Available actions:\n  • View defined secrets: fnox list -P {profile} --sources\n  • Add this secret: fnox set {key} <value> -P {profile}{file_suggest}",
-            suggestion = suggestion.as_ref()
-                .map(|s| format!("{}\n\n", s))
-                .unwrap_or_default(),
-            init_help = if config_path.is_none() {
-                "No configuration file found. Create one with:\n  • fnox init\n\n"
-            } else {
-                ""
-            },
-            file_suggest = config_path.as_ref()
-                .map(|p| format!("\n  • Edit config file: {}", p.display()))
-                .unwrap_or_default()
-        ),
-        url("https://fnox.jdx.dev/guide/what-is-fnox")
     )]
     SecretNotFound {
         key: String,
@@ -227,14 +141,12 @@ pub enum FnoxError {
     },
 
     #[error("Failed to decode secret: {details}")]
-    #[diagnostic(code(fnox::secret::decode_failed))]
     SecretDecodeFailed { details: String },
 
     #[error(
         "fnox env cannot provide: {}",
         env_keys_rejected_summary(unknown, not_injectable)
     )]
-    #[diagnostic(code(fnox::env::keys_rejected), help("{help}"))]
     EnvKeysRejected {
         unknown: Vec<String>,
         not_injectable: Vec<String>,
@@ -249,25 +161,6 @@ pub enum FnoxError {
             .map(|p| format!("\n  Config file: {}", p.display()))
             .unwrap_or_else(|| "\n  (provider not defined in any config file)".to_string())
     )]
-    #[diagnostic(
-        code(fnox::provider::not_configured),
-        help(
-            "{suggestion}To configure this provider:\n  \
-            1. Add provider configuration to your fnox.toml:\n     \
-            [profiles.{profile}.providers.{provider}]\n     \
-            type = \"age\"  # or other provider type\n  \
-            2. Or configure it globally:\n     \
-            [providers.{provider}]\n     \
-            type = \"age\"{file}",
-            suggestion = suggestion.as_ref()
-                .map(|s| format!("{}\n\n", s))
-                .unwrap_or_default(),
-            file = config_path.as_ref()
-                .map(|p| format!("\n  Edit: {}", p.display()))
-                .unwrap_or_default()
-        ),
-        url("https://fnox.jdx.dev/providers/overview")
-    )]
     ProviderNotConfigured {
         provider: String,
         profile: String,
@@ -278,76 +171,36 @@ pub enum FnoxError {
     /// A provider, lease backend or push target type that this build of fnox
     /// was compiled without. See [`FnoxError::not_in_build`].
     #[error("{kind} type '{name}' is not included in this build of fnox")]
-    #[diagnostic(
-        code(fnox::not_in_build),
-        url("https://fnox.jdx.dev/guide/installation")
-    )]
     NotInBuild {
         kind: &'static str,
         name: String,
-        #[help]
         help: String,
     },
 
     /// Provider not configured error with source code context showing where the provider is referenced.
     #[error("Provider '{provider}' not configured in profile '{profile}'")]
-    #[diagnostic(
-        code(fnox::provider::not_configured),
-        help(
-            "{suggestion}Add the provider to your config:\n  \
-            [providers.{provider}]\n  \
-            type = \"age\"  # or other provider type",
-            suggestion = suggestion.as_ref()
-                .map(|s| format!("{}\n\n", s))
-                .unwrap_or_default()
-        ),
-        url("https://fnox.jdx.dev/providers")
-    )]
     ProviderNotConfiguredWithSource {
         provider: String,
         profile: String,
         suggestion: Option<String>,
-        #[source_code]
-        src: Arc<NamedSource<Arc<String>>>,
-        #[label("provider '{provider}' referenced here")]
-        span: SourceSpan,
+        src: Source,
+        span: Span,
     },
 
     /// Default provider not found error with source code context showing where it was configured.
     #[error("Default provider '{provider}' not found in profile '{profile}'")]
-    #[diagnostic(
-        code(fnox::config::default_provider_not_found),
-        help(
-            "The configured default_provider references a provider that doesn't exist.\n\
-            Add the provider to your config:\n  \
-            [providers.{provider}]\n  \
-            type = \"age\"  # or other provider type"
-        ),
-        url("https://fnox.jdx.dev/providers")
-    )]
     DefaultProviderNotFoundWithSource {
         provider: String,
         profile: String,
-        #[source_code]
-        src: Arc<NamedSource<Arc<String>>>,
-        #[label("default_provider '{provider}' set here, but no such provider exists")]
-        span: SourceSpan,
+        src: Source,
+        span: Span,
     },
 
     /// Generic provider error for cases not covered by specific variants
     #[error("Provider error: {0}")]
-    #[diagnostic(code(fnox::provider::error))]
     Provider(String),
 
     #[error("{provider}: CLI tool '{cli}' not found")]
-    #[diagnostic(
-        code(fnox::provider::cli_not_found),
-        help(
-            "Install the {cli} CLI tool:\n  \
-            {install_hint}"
-        ),
-        url("{url}")
-    )]
     ProviderCliNotFound {
         provider: String,
         cli: String,
@@ -356,7 +209,6 @@ pub enum FnoxError {
     },
 
     #[error("{provider}: command failed: {details}")]
-    #[diagnostic(code(fnox::provider::cli_failed), help("{hint}"), url("{url}"))]
     ProviderCliFailed {
         provider: String,
         details: String,
@@ -365,7 +217,6 @@ pub enum FnoxError {
     },
 
     #[error("{provider}: authentication failed: {details}")]
-    #[diagnostic(code(fnox::provider::auth_failed), help("{hint}"), url("{url}"))]
     ProviderAuthFailed {
         provider: String,
         details: String,
@@ -374,14 +225,6 @@ pub enum FnoxError {
     },
 
     #[error("{provider}: secret '{secret}' not found")]
-    #[diagnostic(
-        code(fnox::provider::secret_not_found),
-        help(
-            "The secret '{secret}' does not exist in {provider}.\n\
-            {hint}"
-        ),
-        url("{url}")
-    )]
     ProviderSecretNotFound {
         provider: String,
         secret: String,
@@ -390,7 +233,6 @@ pub enum FnoxError {
     },
 
     #[error("{provider}: invalid response: {details}")]
-    #[diagnostic(code(fnox::provider::invalid_response), help("{hint}"), url("{url}"))]
     ProviderInvalidResponse {
         provider: String,
         details: String,
@@ -399,7 +241,6 @@ pub enum FnoxError {
     },
 
     #[error("{provider}: API error: {details}")]
-    #[diagnostic(code(fnox::provider::api_error), help("{hint}"), url("{url}"))]
     ProviderApiError {
         provider: String,
         details: String,
@@ -408,35 +249,13 @@ pub enum FnoxError {
     },
 
     #[error("{what} did not answer within {timeout}")]
-    #[diagnostic(
-        code(fnox::provider::timed_out),
-        help(
-            "fnox stopped waiting after --timeout / FNOX_TIMEOUT. The provider may be waiting \
-            for an approval or sign-in; complete it and try again, or raise the timeout."
-        )
-    )]
     TimedOut { what: String, timeout: String },
 
     #[error("Circular dependency detected in provider configuration for '{provider}'")]
-    #[diagnostic(
-        code(fnox::provider::config_cycle),
-        help(
-            "Resolution path: {cycle}\n\
-            Break the cycle by using a literal value or environment variable for one provider."
-        ),
-        url("https://fnox.jdx.dev/guide/what-is-fnox")
-    )]
     ProviderConfigCycle { provider: String, cycle: String },
 
     #[error(
         "Failed to resolve secret '{secret}' for provider '{provider}' configuration: {details}"
-    )]
-    #[diagnostic(
-        code(fnox::provider::config_resolution_failed),
-        help(
-            "Ensure the secret '{secret}' is defined in your config or as an environment variable"
-        ),
-        url("https://fnox.jdx.dev/guide/what-is-fnox")
     )]
     ProviderConfigResolutionFailed {
         provider: String,
@@ -448,29 +267,12 @@ pub enum FnoxError {
     // Encryption Errors
     // ========================================================================
     #[error("Age encryption is not configured")]
-    #[diagnostic(
-        code(fnox::encryption::age::not_configured),
-        help(
-            "Add age encryption to your config:\n  [encryption]\n  type = \"age\"\n  key_file = \"age.txt\""
-        ),
-        url("https://fnox.jdx.dev/providers/age")
-    )]
     AgeNotConfigured,
 
     #[error("Age identity file not found: {}", path.display())]
-    #[diagnostic(
-        code(fnox::encryption::age::identity_not_found),
-        help("Create an age identity with: age-keygen -o {}", crate::env::FNOX_CONFIG_DIR.join("age.txt").display()),
-        url("https://github.com/FiloSottile/age")
-    )]
     AgeIdentityNotFound { path: std::path::PathBuf },
 
     #[error("Failed to read age identity file: {}", path.display())]
-    #[diagnostic(
-        code(fnox::encryption::age::identity_read_failed),
-        help("Ensure the identity file exists and is readable"),
-        url("https://fnox.jdx.dev/providers/age")
-    )]
     AgeIdentityReadFailed {
         path: std::path::PathBuf,
         #[source]
@@ -478,36 +280,18 @@ pub enum FnoxError {
     },
 
     #[error("Failed to parse age identity: {details}")]
-    #[diagnostic(
-        code(fnox::encryption::age::identity_parse_failed),
-        help("Ensure the identity file contains a valid age secret key"),
-        url("https://fnox.jdx.dev/providers/age")
-    )]
     AgeIdentityParseFailed { details: String },
 
     #[error("Age encryption failed: {details}")]
-    #[diagnostic(
-        code(fnox::encryption::age::encrypt_failed),
-        help("Ensure your age public key is configured correctly"),
-        url("https://fnox.jdx.dev/providers/age")
-    )]
     AgeEncryptionFailed { details: String },
 
     #[error("Age decryption failed: {details}")]
-    #[diagnostic(
-        code(fnox::encryption::age::decrypt_failed),
-        help(
-            "Ensure you have the correct age identity file or FNOX_AGE_KEY environment variable set"
-        ),
-        url("https://fnox.jdx.dev/providers/age")
-    )]
     AgeDecryptionFailed { details: String },
 
     // ========================================================================
     // Editor Errors
     // ========================================================================
     #[error("Failed to launch editor: {editor}")]
-    #[diagnostic(code(fnox::editor::launch_failed))]
     EditorLaunchFailed {
         editor: String,
         #[source]
@@ -515,38 +299,21 @@ pub enum FnoxError {
     },
 
     #[error("Editor exited with non-zero status: {status}")]
-    #[diagnostic(code(fnox::editor::exit_failed))]
     EditorExitFailed { editor: String, status: i32 },
 
     // ========================================================================
     // Lease Errors
     // ========================================================================
     #[error("Lease '{lease}' produced credentials but key '{key}' was absent")]
-    #[diagnostic(
-        code(fnox::lease::contract_violation),
-        help(
-            "The lease backend '{lease}' declared it would produce env var '{key}' \
-             (via produces_env_var()), but the credential map returned at runtime \
-             did not contain it. For Vault backends, verify that the remote secret \
-             path contains the key specified in your env_map configuration. For \
-             other backends, this may indicate a bug in the backend implementation."
-        )
-    )]
     LeaseContractViolation { lease: String, key: String },
 
     // ========================================================================
     // Command Execution Errors
     // ========================================================================
     #[error("No command specified")]
-    #[diagnostic(
-        code(fnox::command::not_specified),
-        help("Provide a command to run with your secrets. Example: fnox exec -- npm start"),
-        url("https://fnox.jdx.dev/cli/exec")
-    )]
     CommandNotSpecified,
 
     #[error("Command execution failed: {command}")]
-    #[diagnostic(code(fnox::command::execution_failed))]
     CommandExecutionFailed {
         command: String,
         #[source]
@@ -554,32 +321,15 @@ pub enum FnoxError {
     },
 
     #[error("--replace cannot be used with file-based secrets: {secrets}")]
-    #[diagnostic(
-        code(fnox::command::replace_with_file_secrets),
-        help(
-            "Run without --replace so fnox can remove temporary secret files after the command exits"
-        )
-    )]
     ExecReplaceFileSecrets { secrets: String },
 
     #[error("--replace cannot be used with credential leases")]
-    #[diagnostic(
-        code(fnox::command::replace_with_leases),
-        help("Run without --replace so fnox can manage the lease lifecycle")
-    )]
     ExecReplaceLeases,
 
     #[error("output redaction cannot be combined with --replace")]
-    #[diagnostic(
-        code(fnox::command::replace_with_redact),
-        help(
-            "fnox cannot filter output after --replace hands the process to the command; pass --no-redact to run it unfiltered"
-        )
-    )]
     ExecReplaceRedact,
 
     #[error("Failed to configure signal handling for --replace")]
-    #[diagnostic(code(fnox::command::replace_signal_setup))]
     ExecReplaceSignalSetup {
         #[source]
         source: std::io::Error,
@@ -589,41 +339,15 @@ pub enum FnoxError {
     // Import Errors
     // ========================================================================
     #[error("Cannot import over read-only secrets: {keys}")]
-    #[diagnostic(
-        code(fnox::import::read_only),
-        help(
-            "Nothing was imported. Leave these keys out of the input, or exclude them with --filter"
-        ),
-        url("https://fnox.jdx.dev/reference/configuration#read-only")
-    )]
     ImportReadOnlySecrets { keys: String },
 
     #[error("When importing from stdin, --force or --dry-run is required")]
-    #[diagnostic(
-        code(fnox::import::stdin_requires_force),
-        help(
-            "Stdin is consumed during import and cannot be used for the confirmation prompt.\n\n\
-            Use: fnox import --force < input.env\n\
-            Or:  fnox import --dry-run < input.env  (to preview without changes)\n\
-            Or:  cat input.env | fnox import --force"
-        ),
-        url("https://fnox.jdx.dev/cli/import")
-    )]
     ImportStdinRequiresForce,
 
     #[error("Invalid regex filter pattern: {pattern}: {details}")]
-    #[diagnostic(
-        code(fnox::filter::invalid_regex),
-        help("Ensure the filter is a valid regular expression")
-    )]
     InvalidRegexFilter { pattern: String, details: String },
 
     #[error("Failed to read import source: {}", path.display())]
-    #[diagnostic(
-        code(fnox::import::read_failed),
-        help("Ensure the file exists and you have read permissions"),
-        url("https://fnox.jdx.dev/cli/import")
-    )]
     ImportReadFailed {
         path: std::path::PathBuf,
         #[source]
@@ -631,11 +355,6 @@ pub enum FnoxError {
     },
 
     #[error("Failed to encrypt secret '{key}' with provider '{provider}': {details}")]
-    #[diagnostic(
-        code(fnox::import::encryption_failed),
-        help("Check the provider configuration and ensure the encryption key is available"),
-        url("https://fnox.jdx.dev/cli/import")
-    )]
     ImportEncryptionFailed {
         key: String,
         provider: String,
@@ -644,58 +363,29 @@ pub enum FnoxError {
 
     /// Import parse error with source code context for precise error location display.
     #[error("Failed to parse {format} input: {details}")]
-    #[diagnostic(
-        code(fnox::import::parse_failed),
-        help("Check the {format} syntax in the input file"),
-        url("https://fnox.jdx.dev/cli/import")
-    )]
     ImportParseErrorWithSource {
         format: String,
         details: String,
-        #[source_code]
-        src: Arc<NamedSource<Arc<String>>>,
-        #[label("parse error here")]
-        span: SourceSpan,
+        src: Source,
+        span: Span,
     },
 
     #[error("Provider '{provider}' cannot be used for import")]
-    #[diagnostic(
-        code(fnox::import::provider_unsupported),
-        help("{help}"),
-        url("https://fnox.jdx.dev/cli/import")
-    )]
     ImportProviderUnsupported { provider: String, help: String },
 
     // ========================================================================
     // Scan Errors
     // ========================================================================
     #[error("Potential secrets found during scan")]
-    #[diagnostic(
-        code(fnox::scan::secrets_found),
-        help("Review the findings above and remove or move secrets into a provider"),
-        url("https://fnox.jdx.dev/cli/scan")
-    )]
     ScanSecretsFound,
 
     // ========================================================================
     // Sync Errors
     // ========================================================================
     #[error("Provider '{provider}' cannot be used as a sync target")]
-    #[diagnostic(
-        code(fnox::sync::target_unsupported),
-        help(
-            "The target provider must support encryption (e.g., 'age', 'aws-kms'). Remote storage providers cannot be used as sync targets."
-        ),
-        url("https://fnox.jdx.dev/cli/sync")
-    )]
     SyncTargetProviderUnsupported { provider: String },
 
     #[error("Failed to encrypt secret '{key}' with provider '{provider}': {details}")]
-    #[diagnostic(
-        code(fnox::sync::encryption_failed),
-        help("Check the provider configuration and ensure the encryption key is available"),
-        url("https://fnox.jdx.dev/cli/sync")
-    )]
     SyncEncryptionFailed {
         key: String,
         provider: String,
@@ -706,13 +396,6 @@ pub enum FnoxError {
     // Re-encrypt Errors
     // ========================================================================
     #[error("Failed to re-encrypt secret '{key}' with provider '{provider}': {details}")]
-    #[diagnostic(
-        code(fnox::reencrypt::encryption_failed),
-        help(
-            "Check the provider configuration and ensure the encryption key/recipients are available"
-        ),
-        url("https://fnox.jdx.dev/cli/reencrypt")
-    )]
     ReencryptEncryptionFailed {
         key: String,
         provider: String,
@@ -720,18 +403,9 @@ pub enum FnoxError {
     },
 
     #[error("Failed to decrypt secret '{key}' — cannot re-encrypt: {details}")]
-    #[diagnostic(
-        code(fnox::reencrypt::decrypt_failed),
-        help("Ensure you have the correct private key for the current recipients"),
-        url("https://fnox.jdx.dev/cli/reencrypt")
-    )]
     ReencryptDecryptFailed { key: String, details: String },
 
     #[error("Failed to create directory: {}", path.display())]
-    #[diagnostic(
-        code(fnox::io::create_dir_failed),
-        help("Ensure you have write permissions for the parent directory")
-    )]
     CreateDirFailed {
         path: std::path::PathBuf,
         #[source]
@@ -742,11 +416,6 @@ pub enum FnoxError {
     // Input/Output Errors
     // ========================================================================
     #[error("Failed to write export to file: {}", path.display())]
-    #[diagnostic(
-        code(fnox::export::write_failed),
-        help("Ensure you have write permissions for the output path"),
-        url("https://fnox.jdx.dev/cli/export")
-    )]
     ExportWriteFailed {
         path: std::path::PathBuf,
         #[source]
@@ -754,17 +423,12 @@ pub enum FnoxError {
     },
 
     #[error("Failed to read from stdin")]
-    #[diagnostic(code(fnox::io::stdin_read_failed))]
     StdinReadFailed {
         #[source]
         source: std::io::Error,
     },
 
     #[error("Failed to read secret file: {}", path.display())]
-    #[diagnostic(
-        code(fnox::io::secret_file_read_failed),
-        help("Ensure the file exists, contains valid UTF-8, and you have read permissions")
-    )]
     SecretFileReadFailed {
         path: std::path::PathBuf,
         #[source]
@@ -775,32 +439,464 @@ pub enum FnoxError {
     // Generic I/O Errors (fallback)
     // ========================================================================
     #[error("I/O error: {0}")]
-    #[diagnostic(code(fnox::io::error))]
     Io(#[from] std::io::Error),
 
     // ========================================================================
     // JSON/YAML Errors
     // ========================================================================
     #[error("JSON error")]
-    #[diagnostic(code(fnox::json::error))]
     Json {
         #[source]
         source: serde_json::Error,
     },
 
     #[error("YAML error")]
-    #[diagnostic(code(fnox::yaml::error))]
     Yaml {
         #[source]
         source: serde_yaml::Error,
     },
 
     #[error("TOML serialization error")]
-    #[diagnostic(code(fnox::toml::error))]
     Toml {
         #[source]
         source: toml_edit::ser::Error,
     },
+}
+
+impl Diagnostic for FnoxError {
+    fn code(&self) -> Option<Cow<'_, str>> {
+        let code = match self {
+            Self::ConfigFileNotFound { .. } => "fnox::config::not_found",
+            Self::ConfigReadFailed { .. } => "fnox::config::read_failed",
+            Self::ConfigWriteFailed { .. } => "fnox::config::write_failed",
+            Self::ConfigParseError { .. } | Self::ConfigParseErrorWithSource { .. } => {
+                "fnox::config::invalid_toml"
+            }
+            Self::ConfigSerializeError { .. } => "fnox::config::serialize_failed",
+            Self::ConfigValidationFailed { .. } => "fnox::config::validation_failed",
+            Self::ConfigNotFound { .. } => return None,
+            Self::RemoteWriteNotRecorded { .. } => "fnox::config::remote_write_not_recorded",
+            Self::SourceNotRestored { .. } => "fnox::config::source_not_restored",
+            Self::Daemon(_) => "fnox::daemon::error",
+            Self::Config(_) => "fnox::config::error",
+            Self::Plugin { .. } => "fnox::plugin::error",
+            Self::ProfileNotFound { .. } => "fnox::profile::not_found",
+            Self::ProfileInheritanceCycle { .. } => "fnox::profile::inheritance_cycle",
+            Self::SecretReadOnly { .. } => "fnox::secret::read_only",
+            Self::SecretNotFound { .. } => "fnox::secret::not_found",
+            Self::SecretDecodeFailed { .. } => "fnox::secret::decode_failed",
+            Self::EnvKeysRejected { .. } => "fnox::env::keys_rejected",
+            Self::ProviderNotConfigured { .. } | Self::ProviderNotConfiguredWithSource { .. } => {
+                "fnox::provider::not_configured"
+            }
+            Self::NotInBuild { .. } => "fnox::not_in_build",
+            Self::DefaultProviderNotFoundWithSource { .. } => {
+                "fnox::config::default_provider_not_found"
+            }
+            Self::Provider(_) => "fnox::provider::error",
+            Self::ProviderCliNotFound { .. } => "fnox::provider::cli_not_found",
+            Self::ProviderCliFailed { .. } => "fnox::provider::cli_failed",
+            Self::ProviderAuthFailed { .. } => "fnox::provider::auth_failed",
+            Self::ProviderSecretNotFound { .. } => "fnox::provider::secret_not_found",
+            Self::ProviderInvalidResponse { .. } => "fnox::provider::invalid_response",
+            Self::ProviderApiError { .. } => "fnox::provider::api_error",
+            Self::TimedOut { .. } => "fnox::provider::timed_out",
+            Self::ProviderConfigCycle { .. } => "fnox::provider::config_cycle",
+            Self::ProviderConfigResolutionFailed { .. } => {
+                "fnox::provider::config_resolution_failed"
+            }
+            Self::AgeNotConfigured => "fnox::encryption::age::not_configured",
+            Self::AgeIdentityNotFound { .. } => "fnox::encryption::age::identity_not_found",
+            Self::AgeIdentityReadFailed { .. } => "fnox::encryption::age::identity_read_failed",
+            Self::AgeIdentityParseFailed { .. } => "fnox::encryption::age::identity_parse_failed",
+            Self::AgeEncryptionFailed { .. } => "fnox::encryption::age::encrypt_failed",
+            Self::AgeDecryptionFailed { .. } => "fnox::encryption::age::decrypt_failed",
+            Self::EditorLaunchFailed { .. } => "fnox::editor::launch_failed",
+            Self::EditorExitFailed { .. } => "fnox::editor::exit_failed",
+            Self::LeaseContractViolation { .. } => "fnox::lease::contract_violation",
+            Self::CommandNotSpecified => "fnox::command::not_specified",
+            Self::CommandExecutionFailed { .. } => "fnox::command::execution_failed",
+            Self::ExecReplaceFileSecrets { .. } => "fnox::command::replace_with_file_secrets",
+            Self::ExecReplaceLeases => "fnox::command::replace_with_leases",
+            Self::ExecReplaceRedact => "fnox::command::replace_with_redact",
+            Self::ExecReplaceSignalSetup { .. } => "fnox::command::replace_signal_setup",
+            Self::ImportReadOnlySecrets { .. } => "fnox::import::read_only",
+            Self::ImportStdinRequiresForce => "fnox::import::stdin_requires_force",
+            Self::InvalidRegexFilter { .. } => "fnox::filter::invalid_regex",
+            Self::ImportReadFailed { .. } => "fnox::import::read_failed",
+            Self::ImportEncryptionFailed { .. } => "fnox::import::encryption_failed",
+            Self::ImportParseErrorWithSource { .. } => "fnox::import::parse_failed",
+            Self::ImportProviderUnsupported { .. } => "fnox::import::provider_unsupported",
+            Self::ScanSecretsFound => "fnox::scan::secrets_found",
+            Self::SyncTargetProviderUnsupported { .. } => "fnox::sync::target_unsupported",
+            Self::SyncEncryptionFailed { .. } => "fnox::sync::encryption_failed",
+            Self::ReencryptEncryptionFailed { .. } => "fnox::reencrypt::encryption_failed",
+            Self::ReencryptDecryptFailed { .. } => "fnox::reencrypt::decrypt_failed",
+            Self::CreateDirFailed { .. } => "fnox::io::create_dir_failed",
+            Self::ExportWriteFailed { .. } => "fnox::export::write_failed",
+            Self::StdinReadFailed { .. } => "fnox::io::stdin_read_failed",
+            Self::SecretFileReadFailed { .. } => "fnox::io::secret_file_read_failed",
+            Self::Io(_) => "fnox::io::error",
+            Self::Json { .. } => "fnox::json::error",
+            Self::Yaml { .. } => "fnox::yaml::error",
+            Self::Toml { .. } => "fnox::toml::error",
+        };
+        Some(Cow::Borrowed(code))
+    }
+
+    fn help(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::ConfigFileNotFound { .. } => Some(Cow::Borrowed(
+                "Run 'fnox init' to create a new configuration file",
+            )),
+            Self::ConfigReadFailed { .. } => Some(Cow::Borrowed(
+                "Ensure the config file exists and you have read permissions",
+            )),
+            Self::ConfigWriteFailed { .. } => Some(Cow::Borrowed(
+                "Check that you have write permissions for the config directory",
+            )),
+            Self::ConfigParseError { .. } => Some(Cow::Borrowed(
+                "Check the TOML syntax in your fnox.toml file",
+            )),
+            Self::ConfigParseErrorWithSource { .. } => Some(Cow::Borrowed(
+                "Check the TOML syntax in your configuration file",
+            )),
+            Self::ConfigValidationFailed { .. } => {
+                Some(Cow::Borrowed("Fix the issues above in your fnox.toml file"))
+            }
+            Self::ConfigNotFound { help, .. }
+            | Self::Plugin { help, .. }
+            | Self::EnvKeysRejected { help, .. }
+            | Self::NotInBuild { help, .. }
+            | Self::ImportProviderUnsupported { help, .. } => {
+                (!help.is_empty()).then_some(Cow::Borrowed(help.as_str()))
+            }
+            Self::ProfileNotFound {
+                available_profiles, ..
+            } => Some(Cow::Owned(format!(
+                "Available profiles: {}",
+                available_profiles.join(", ")
+            ))),
+            Self::ProfileInheritanceCycle { .. } => Some(Cow::Borrowed(
+                "Remove one of the inherits entries in the cycle",
+            )),
+            Self::SecretReadOnly { .. } => Some(Cow::Borrowed(
+                "A config entry sets `read_only = true` because the value is managed outside fnox. Change it there, or remove that setting to let fnox write it",
+            )),
+            Self::SecretNotFound {
+                key,
+                profile,
+                config_path,
+                suggestion,
+            } => {
+                let suggestion = suggestion
+                    .as_ref()
+                    .map(|s| format!("{s}\n\n"))
+                    .unwrap_or_default();
+                let init_help = if config_path.is_none() {
+                    "No configuration file found. Create one with:\n  • fnox init\n\n"
+                } else {
+                    ""
+                };
+                let file_suggest = config_path
+                    .as_ref()
+                    .map(|p| format!("\n  • Edit config file: {}", p.display()))
+                    .unwrap_or_default();
+                Some(Cow::Owned(format!(
+                    "{suggestion}{init_help}Available actions:\n  • View defined secrets: fnox list -P {profile} --sources\n  • Add this secret: fnox set {key} <value> -P {profile}{file_suggest}"
+                )))
+            }
+            Self::ProviderNotConfigured {
+                provider,
+                profile,
+                config_path,
+                suggestion,
+            } => {
+                let suggestion = suggestion
+                    .as_ref()
+                    .map(|s| format!("{s}\n\n"))
+                    .unwrap_or_default();
+                let file = config_path
+                    .as_ref()
+                    .map(|p| format!("\n  Edit: {}", p.display()))
+                    .unwrap_or_default();
+                Some(Cow::Owned(format!(
+                    "{suggestion}To configure this provider:\n  \
+                    1. Add provider configuration to your fnox.toml:\n     \
+                    [profiles.{profile}.providers.{provider}]\n     \
+                    type = \"age\"  # or other provider type\n  \
+                    2. Or configure it globally:\n     \
+                    [providers.{provider}]\n     \
+                    type = \"age\"{file}"
+                )))
+            }
+            Self::ProviderNotConfiguredWithSource {
+                provider,
+                suggestion,
+                ..
+            } => {
+                let suggestion = suggestion
+                    .as_ref()
+                    .map(|s| format!("{s}\n\n"))
+                    .unwrap_or_default();
+                Some(Cow::Owned(format!(
+                    "{suggestion}Add the provider to your config:\n  \
+                    [providers.{provider}]\n  \
+                    type = \"age\"  # or other provider type"
+                )))
+            }
+            Self::DefaultProviderNotFoundWithSource { provider, .. } => Some(Cow::Owned(format!(
+                "The configured default_provider references a provider that doesn't exist.\n\
+                Add the provider to your config:\n  \
+                [providers.{provider}]\n  \
+                type = \"age\"  # or other provider type"
+            ))),
+            Self::ProviderCliNotFound {
+                cli, install_hint, ..
+            } => Some(Cow::Owned(format!(
+                "Install the {cli} CLI tool:\n  {install_hint}"
+            ))),
+            Self::ProviderCliFailed { hint, .. }
+            | Self::ProviderAuthFailed { hint, .. }
+            | Self::ProviderInvalidResponse { hint, .. }
+            | Self::ProviderApiError { hint, .. } => {
+                (!hint.is_empty()).then_some(Cow::Borrowed(hint.as_str()))
+            }
+            Self::ProviderSecretNotFound {
+                provider,
+                secret,
+                hint,
+                ..
+            } => Some(Cow::Owned(format!(
+                "The secret '{secret}' does not exist in {provider}.\n{hint}"
+            ))),
+            Self::TimedOut { .. } => Some(Cow::Borrowed(
+                "fnox stopped waiting after --timeout / FNOX_TIMEOUT. The provider may be waiting \
+                for an approval or sign-in; complete it and try again, or raise the timeout.",
+            )),
+            Self::ProviderConfigCycle { cycle, .. } => Some(Cow::Owned(format!(
+                "Resolution path: {cycle}\n\
+                Break the cycle by using a literal value or environment variable for one provider."
+            ))),
+            Self::ProviderConfigResolutionFailed { secret, .. } => Some(Cow::Owned(format!(
+                "Ensure the secret '{secret}' is defined in your config or as an environment variable"
+            ))),
+            Self::AgeNotConfigured => Some(Cow::Borrowed(
+                "Add age encryption to your config:\n  [encryption]\n  type = \"age\"\n  key_file = \"age.txt\"",
+            )),
+            Self::AgeIdentityNotFound { .. } => Some(Cow::Owned(format!(
+                "Create an age identity with: age-keygen -o {}",
+                crate::env::FNOX_CONFIG_DIR.join("age.txt").display()
+            ))),
+            Self::AgeIdentityReadFailed { .. } => Some(Cow::Borrowed(
+                "Ensure the identity file exists and is readable",
+            )),
+            Self::AgeIdentityParseFailed { .. } => Some(Cow::Borrowed(
+                "Ensure the identity file contains a valid age secret key",
+            )),
+            Self::AgeEncryptionFailed { .. } => Some(Cow::Borrowed(
+                "Ensure your age public key is configured correctly",
+            )),
+            Self::AgeDecryptionFailed { .. } => Some(Cow::Borrowed(
+                "Ensure you have the correct age identity file or FNOX_AGE_KEY environment variable set",
+            )),
+            Self::LeaseContractViolation { lease, key } => Some(Cow::Owned(format!(
+                "The lease backend '{lease}' declared it would produce env var '{key}' \
+                 (via produces_env_var()), but the credential map returned at runtime \
+                 did not contain it. For Vault backends, verify that the remote secret \
+                 path contains the key specified in your env_map configuration. For \
+                 other backends, this may indicate a bug in the backend implementation."
+            ))),
+            Self::CommandNotSpecified => Some(Cow::Borrowed(
+                "Provide a command to run with your secrets. Example: fnox exec -- npm start",
+            )),
+            Self::ExecReplaceFileSecrets { .. } => Some(Cow::Borrowed(
+                "Run without --replace so fnox can remove temporary secret files after the command exits",
+            )),
+            Self::ExecReplaceLeases => Some(Cow::Borrowed(
+                "Run without --replace so fnox can manage the lease lifecycle",
+            )),
+            Self::ExecReplaceRedact => Some(Cow::Borrowed(
+                "fnox cannot filter output after --replace hands the process to the command; pass --no-redact to run it unfiltered",
+            )),
+            Self::ImportReadOnlySecrets { .. } => Some(Cow::Borrowed(
+                "Nothing was imported. Leave these keys out of the input, or exclude them with --filter",
+            )),
+            Self::ImportStdinRequiresForce => Some(Cow::Borrowed(
+                "Stdin is consumed during import and cannot be used for the confirmation prompt.\n\n\
+                Use: fnox import --force < input.env\n\
+                Or:  fnox import --dry-run < input.env  (to preview without changes)\n\
+                Or:  cat input.env | fnox import --force",
+            )),
+            Self::InvalidRegexFilter { .. } => Some(Cow::Borrowed(
+                "Ensure the filter is a valid regular expression",
+            )),
+            Self::ImportReadFailed { .. } => Some(Cow::Borrowed(
+                "Ensure the file exists and you have read permissions",
+            )),
+            Self::ImportEncryptionFailed { .. } | Self::SyncEncryptionFailed { .. } => {
+                Some(Cow::Borrowed(
+                    "Check the provider configuration and ensure the encryption key is available",
+                ))
+            }
+            Self::ImportParseErrorWithSource { format, .. } => Some(Cow::Owned(format!(
+                "Check the {format} syntax in the input file"
+            ))),
+            Self::ScanSecretsFound => Some(Cow::Borrowed(
+                "Review the findings above and remove or move secrets into a provider",
+            )),
+            Self::SyncTargetProviderUnsupported { .. } => Some(Cow::Borrowed(
+                "The target provider must support encryption (e.g., 'age', 'aws-kms'). Remote storage providers cannot be used as sync targets.",
+            )),
+            Self::ReencryptEncryptionFailed { .. } => Some(Cow::Borrowed(
+                "Check the provider configuration and ensure the encryption key/recipients are available",
+            )),
+            Self::ReencryptDecryptFailed { .. } => Some(Cow::Borrowed(
+                "Ensure you have the correct private key for the current recipients",
+            )),
+            Self::CreateDirFailed { .. } => Some(Cow::Borrowed(
+                "Ensure you have write permissions for the parent directory",
+            )),
+            Self::ExportWriteFailed { .. } => Some(Cow::Borrowed(
+                "Ensure you have write permissions for the output path",
+            )),
+            Self::SecretFileReadFailed { .. } => Some(Cow::Borrowed(
+                "Ensure the file exists, contains valid UTF-8, and you have read permissions",
+            )),
+            Self::ConfigSerializeError { .. }
+            | Self::RemoteWriteNotRecorded { .. }
+            | Self::SourceNotRestored { .. }
+            | Self::Daemon(_)
+            | Self::Config(_)
+            | Self::SecretDecodeFailed { .. }
+            | Self::Provider(_)
+            | Self::EditorLaunchFailed { .. }
+            | Self::EditorExitFailed { .. }
+            | Self::CommandExecutionFailed { .. }
+            | Self::ExecReplaceSignalSetup { .. }
+            | Self::StdinReadFailed { .. }
+            | Self::Io(_)
+            | Self::Json { .. }
+            | Self::Yaml { .. }
+            | Self::Toml { .. } => None,
+        }
+    }
+
+    fn url(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::ConfigFileNotFound { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/guide/quick-start"))
+            }
+            Self::ConfigReadFailed { .. }
+            | Self::ConfigWriteFailed { .. }
+            | Self::ConfigParseError { .. }
+            | Self::ConfigParseErrorWithSource { .. }
+            | Self::ConfigSerializeError { .. }
+            | Self::ConfigValidationFailed { .. } => Some(Cow::Borrowed(
+                "https://fnox.jdx.dev/reference/configuration",
+            )),
+            Self::Plugin { .. } => Some(Cow::Borrowed("https://fnox.jdx.dev/providers/lua")),
+            Self::ProfileNotFound { .. } | Self::ProfileInheritanceCycle { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/guide/profiles"))
+            }
+            Self::SecretReadOnly { .. } | Self::ImportReadOnlySecrets { .. } => Some(
+                Cow::Borrowed("https://fnox.jdx.dev/reference/configuration#read-only"),
+            ),
+            Self::SecretNotFound { .. }
+            | Self::ProviderConfigCycle { .. }
+            | Self::ProviderConfigResolutionFailed { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/guide/what-is-fnox"))
+            }
+            Self::ProviderNotConfigured { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/providers/overview"))
+            }
+            Self::NotInBuild { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/guide/installation"))
+            }
+            Self::ProviderNotConfiguredWithSource { .. }
+            | Self::DefaultProviderNotFoundWithSource { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/providers"))
+            }
+            Self::ProviderCliNotFound { url, .. }
+            | Self::ProviderCliFailed { url, .. }
+            | Self::ProviderAuthFailed { url, .. }
+            | Self::ProviderSecretNotFound { url, .. }
+            | Self::ProviderInvalidResponse { url, .. }
+            | Self::ProviderApiError { url, .. } => {
+                (!url.is_empty()).then_some(Cow::Borrowed(url.as_str()))
+            }
+            Self::AgeNotConfigured
+            | Self::AgeIdentityReadFailed { .. }
+            | Self::AgeIdentityParseFailed { .. }
+            | Self::AgeEncryptionFailed { .. }
+            | Self::AgeDecryptionFailed { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/providers/age"))
+            }
+            Self::AgeIdentityNotFound { .. } => {
+                Some(Cow::Borrowed("https://github.com/FiloSottile/age"))
+            }
+            Self::CommandNotSpecified => Some(Cow::Borrowed("https://fnox.jdx.dev/cli/exec")),
+            Self::ImportStdinRequiresForce
+            | Self::ImportReadFailed { .. }
+            | Self::ImportEncryptionFailed { .. }
+            | Self::ImportParseErrorWithSource { .. }
+            | Self::ImportProviderUnsupported { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/cli/import"))
+            }
+            Self::ScanSecretsFound => Some(Cow::Borrowed("https://fnox.jdx.dev/cli/scan")),
+            Self::SyncTargetProviderUnsupported { .. } | Self::SyncEncryptionFailed { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/cli/sync"))
+            }
+            Self::ReencryptEncryptionFailed { .. } | Self::ReencryptDecryptFailed { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/cli/reencrypt"))
+            }
+            Self::ExportWriteFailed { .. } => {
+                Some(Cow::Borrowed("https://fnox.jdx.dev/cli/export"))
+            }
+            _ => None,
+        }
+    }
+
+    fn source_code(&self) -> Option<&Source> {
+        match self {
+            Self::ConfigParseErrorWithSource { src, .. }
+            | Self::ProviderNotConfiguredWithSource { src, .. }
+            | Self::DefaultProviderNotFoundWithSource { src, .. }
+            | Self::ImportParseErrorWithSource { src, .. } => Some(src),
+            _ => None,
+        }
+    }
+
+    fn labels(&self) -> Vec<Label> {
+        match self {
+            Self::ConfigParseErrorWithSource { span, .. }
+            | Self::ImportParseErrorWithSource { span, .. } => {
+                vec![Label::primary(*span, "parse error here")]
+            }
+            Self::ProviderNotConfiguredWithSource { provider, span, .. } => {
+                vec![Label::primary(
+                    *span,
+                    format!("provider '{provider}' referenced here"),
+                )]
+            }
+            Self::DefaultProviderNotFoundWithSource { provider, span, .. } => {
+                vec![Label::primary(
+                    *span,
+                    format!("default_provider '{provider}' set here, but no such provider exists"),
+                )]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn related(&self) -> Vec<&dyn Diagnostic> {
+        match self {
+            Self::ConfigValidationFailed { issues } => {
+                issues.iter().map(|i| i as &dyn Diagnostic).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 // Implement conversions for common error types
@@ -828,10 +924,8 @@ impl From<toml_edit::ser::Error> for FnoxError {
     }
 }
 
-// Keep this for backward compatibility with existing miette::miette!() calls
-// We'll phase these out in Phase 2
-impl From<miette::ErrReport> for FnoxError {
-    fn from(err: miette::ErrReport) -> Self {
+impl From<jdx_err::Report> for FnoxError {
+    fn from(err: jdx_err::Report) -> Self {
         FnoxError::Config(format!("{}", err))
     }
 }

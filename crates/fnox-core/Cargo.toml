@@ -63,6 +63,7 @@ hex = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 indexmap = { workspace = true }
+jdx-err = { workspace = true, features = ["derive"] }
 jsonwebtoken = { workspace = true }
 k8s-openapi = { workspace = true, optional = true }
 keepass = { workspace = true }
@@ -72,7 +73,6 @@ kube = { workspace = true, optional = true }
 libc = { workspace = true }
 libloading = { workspace = true }
 mlua = { workspace = true }
-miette = { workspace = true }
 pluralizer = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }

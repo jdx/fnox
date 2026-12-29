@@ -11,7 +11,7 @@
 // 3. CLI flags (highest precedence)
 
 use arc_swap::ArcSwap;
-use miette::Result;
+use jdx_err::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::{LazyLock, Mutex};
@@ -282,12 +282,12 @@ impl Settings {
         let layers = layers.then(env);
 
         let resolved = resolve(SettingsData::SETTINGS_REGISTRY, layers)
-            .map_err(|e| miette::miette!("failed to resolve settings: {e}"))?;
+            .map_err(|e| jdx_err::err!("failed to resolve settings: {e}"))?;
         for warning in usage_rs::config::explain::warnings(&resolved) {
             tracing::warn!("{warning}");
         }
         let mut settings = SettingsData::read(&resolved)
-            .map_err(|e| miette::miette!("failed to read settings: {e}"))?;
+            .map_err(|e| jdx_err::err!("failed to read settings: {e}"))?;
 
         // Environment-supplied values keep the conveniences the hand-written env reader
         // had, applied by provenance so a CLI-supplied value is left exactly as typed.

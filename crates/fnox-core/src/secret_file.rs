@@ -4,11 +4,10 @@
 
 use crate::error::{FnoxError, Result};
 use indexmap::IndexMap;
-use miette::{NamedSource, SourceSpan};
+use jdx_err::{Source, Span};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use strum::{Display, EnumString, VariantNames};
 
 /// Plaintext secret file formats
@@ -281,8 +280,8 @@ fn parse_json<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> 
         FnoxError::ImportParseErrorWithSource {
             format: "JSON".to_string(),
             details: e.to_string(),
-            src: Arc::new(NamedSource::new(source_name, Arc::new(input.to_string()))),
-            span: SourceSpan::new(offset.into(), 1usize),
+            src: Source::new(source_name, input),
+            span: Span::new(offset, 1),
         }
     })
 }
@@ -295,8 +294,8 @@ fn parse_yaml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> 
             FnoxError::ImportParseErrorWithSource {
                 format: "YAML".to_string(),
                 details: e.to_string(),
-                src: Arc::new(NamedSource::new(source_name, Arc::new(input.to_string()))),
-                span: SourceSpan::new(offset.into(), 1usize),
+                src: Source::new(source_name, input),
+                span: Span::new(offset, 1),
             }
         } else {
             FnoxError::Config(format!("Failed to parse YAML: {}", e))
@@ -311,8 +310,8 @@ fn parse_toml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> 
             FnoxError::ImportParseErrorWithSource {
                 format: "TOML".to_string(),
                 details: e.to_string(),
-                src: Arc::new(NamedSource::new(source_name, Arc::new(input.to_string()))),
-                span: SourceSpan::new(span.start.into(), span.end - span.start),
+                src: Source::new(source_name, input),
+                span: Span::from(span),
             }
         } else {
             FnoxError::Config(format!("Failed to parse TOML: {}", e))
@@ -320,7 +319,7 @@ fn parse_toml<T: DeserializeOwned>(input: &str, source_name: &str) -> Result<T> 
     })
 }
 
-/// Convert a serde_json error position to a byte offset for miette source spans.
+/// Convert a serde_json error position to a byte offset for jdx-err source spans.
 ///
 /// serde_json reports a 1-indexed line and a column counted in bytes, so the
 /// offset is snapped back to a UTF-8 character boundary. Errors without a
@@ -581,7 +580,7 @@ mod tests {
 
     fn error_offset(format: SecretFileFormat, input: &str) -> usize {
         match format.parse(input, "test") {
-            Err(FnoxError::ImportParseErrorWithSource { span, .. }) => span.offset(),
+            Err(FnoxError::ImportParseErrorWithSource { span, .. }) => span.offset,
             other => panic!("expected a parse error with a source span, got {other:?}"),
         }
     }

@@ -1,7 +1,7 @@
 //! Span-tracking wrapper for config values.
 //!
 //! This module provides `SpannedValue<T>`, a wrapper that captures the byte span
-//! of a value during TOML deserialization, enabling precise error reporting with miette.
+//! of a value during TOML deserialization, enabling precise error reporting with jdx-err.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::ops::Range;

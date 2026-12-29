@@ -67,7 +67,7 @@ mise run lint-fix       # Auto-fix lint issues
 
 ## Code Style
 
-- **Error handling:** `anyhow::Result` in commands, `thiserror`/`FnoxError` for domain errors
+- **Error handling:** `jdx_err::Result` in commands, `thiserror`/`FnoxError` (with `jdx_err::Diagnostic`) for domain errors
 - **Logging:** `tracing` (not `println!`)
 - **Naming:** modules `snake_case`, structs `PascalCase`, functions `snake_case`, constants `SCREAMING_SNAKE_CASE`, CLI args `kebab-case`
 - **Async:** all commands and provider methods are async, `tokio::main` entry point

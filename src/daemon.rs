@@ -4993,7 +4993,7 @@ NOCACHE = { provider = "plain", value = "nc", daemon_cache = false }
             env.iter().map(|(k, v)| (k.to_string(), v.to_string())),
         );
         let settings = crate::settings::Settings::from_layers(None, &layer)?;
-        Ok::<_, miette::Report>(
+        Ok::<_, jdx_err::Report>(
             ResolveContext::from_cli_and_settings(&parity_cli(), Some(&settings)).socket_key(),
         )
     }
