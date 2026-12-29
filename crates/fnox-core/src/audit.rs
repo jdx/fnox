@@ -193,7 +193,7 @@ impl AuditWriter {
     /// request: if the log recovers, it says that the request was refused.
     pub async fn send_confirmed(&self, entry: AuditEntry) -> bool {
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-        let (done, written) = tokio::sync::oneshot::channel();
+        let (done, mut written) = tokio::sync::oneshot::channel();
         {
             let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
             let message = WriterMessage::Confirmed(Box::new(entry), done);
@@ -201,7 +201,15 @@ impl AuditWriter {
                 return false;
             }
         }
-        matches!(tokio::time::timeout(TIMEOUT, written).await, Ok(Ok(true)))
+        match tokio::time::timeout(TIMEOUT, &mut written).await {
+            Ok(outcome) => outcome.unwrap_or(false),
+            Err(_) => {
+                // The answer may have come just now. Once this is closed the
+                // writer can't send one, and corrects the entry instead.
+                written.close();
+                written.try_recv().unwrap_or(false)
+            }
+        }
     }
 
     /// Stops accepting entries, then waits like [`flush`](AuditWriter::flush).

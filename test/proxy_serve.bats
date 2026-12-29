@@ -159,6 +159,13 @@ request() {
 	assert_failure
 	assert_output --partial "\`--allow-user\` needs \`--socket\`"
 
+	# Opening this to write would wait for a reader
+	mkfifo "$SOCKET.lock"
+	run timeout 10 "$FNOX_BIN" proxy serve --socket "$SOCKET"
+	assert_failure 1
+	assert_output --partial "failed to listen"
+	rm "$SOCKET.lock"
+
 	start_serve
 	run "$FNOX_BIN" proxy serve --socket "$SOCKET"
 	assert_failure

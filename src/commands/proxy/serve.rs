@@ -225,8 +225,12 @@ fn lock_beside(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>>
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        // Opening a FIFO, which another user may have put there, would block
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(PathBuf::from(name))?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("its lock file is not a regular file"));
+    }
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
