@@ -31,4 +31,4 @@ restrict,command="/usr/local/bin/fnox proxy accept buildbox" ssh-ed25519 AAAA...
 
 ## See also
 
-- [Credential proxy](/guide/proxy)
+- [Shared credential proxy](/guide/shared-proxy)

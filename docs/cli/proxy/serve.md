@@ -40,4 +40,4 @@ fnox proxy serve
 
 ## See also
 
-- [Credential proxy](/guide/proxy)
+- [Shared credential proxy](/guide/shared-proxy)

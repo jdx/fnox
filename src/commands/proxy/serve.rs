@@ -24,7 +24,7 @@ use std::path::PathBuf;
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox proxy serve", header = "Serve the machines the rules name"),
-    after_long_help = "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy"
+    after_long_help = "See also:\n- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy"
 )]
 pub(super) struct ProxyServeCommand {
     /// Another user on this machine who may run `fnox proxy accept`
@@ -55,7 +55,7 @@ pub(super) struct ProxyServeCommand {
         "restrict,command=\"/usr/local/bin/fnox proxy accept buildbox\" ssh-ed25519 AAAA...",
         header = "In authorized_keys, for a machine that rules call `buildbox`"
     ),
-    after_long_help = "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy"
+    after_long_help = "See also:\n- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy"
 )]
 pub(super) struct ProxyAcceptCommand {
     /// Unix socket of `fnox proxy serve`

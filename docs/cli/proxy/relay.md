@@ -52,4 +52,4 @@ fnox proxy relay --domain github.com --domain api.github.com proxyhost
 
 ## See also
 
-- [Credential proxy](/guide/proxy)
+- [Shared credential proxy](/guide/shared-proxy)
