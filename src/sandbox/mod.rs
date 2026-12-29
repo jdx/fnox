@@ -46,7 +46,13 @@ pub use crate::config::SandboxBackend;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod landlock;
+#[cfg(target_os = "linux")]
+mod mount_point;
 mod named_files;
+#[cfg(target_os = "linux")]
+use mount_point::MountPoint;
+#[cfg(not(target_os = "linux"))]
+pub struct MountPoint;
 
 /// Port of the bridge inside the sandbox. The sandbox has its own network
 /// namespace, so nothing else can be using it.
@@ -1031,11 +1037,12 @@ fn follow_links(path: &Path) -> PathBuf {
 }
 
 /// What to mount over so that `path` cannot be created: the first ancestor
-/// (or `path` itself) that does not exist yet.
+/// (or `path` itself) below a directory. A missing parent may already
+/// be a placeholder file from another sandbox.
 fn mask_target(path: &Path) -> PathBuf {
     let mut target = path;
     while let Some(parent) = target.parent() {
-        if parent.exists() {
+        if parent.is_dir() {
             break;
         }
         target = parent;
@@ -1043,30 +1050,82 @@ fn mask_target(path: &Path) -> PathBuf {
     target.to_path_buf()
 }
 
-/// Empty files that `bwrap` left behind as mount points for `policy`'s
-/// missing paths. Call before the command starts.
-pub fn pending_mount_points(policy: &SandboxPolicy) -> Vec<PathBuf> {
+// Resolve a symlinked parent such as .git before deciding whether bwrap
+// needs a mount. Missing files on a read-only bind already cannot be created.
+fn writable_mount_target(path: &Path, policy: &SandboxPolicy) -> Option<PathBuf> {
+    let target = mask_target(path);
+    let resolved = canonicalize_lossy(target.parent()?).join(target.file_name()?);
     policy
-        .hide
+        .writable
         .iter()
-        .map(|hidden| &hidden.path)
-        .chain(&policy.read_only)
-        .filter(|path| !path.exists())
-        .map(|path| mask_target(path))
-        .collect()
+        .any(|root| resolved.starts_with(root))
+        .then_some(resolved)
 }
 
-/// Removes the mount points from [`pending_mount_points`] once the sandbox is
-/// gone, so a missing `fnox.local.toml` does not appear as an empty file.
-pub fn remove_mount_points(paths: &[PathBuf]) {
-    for path in paths {
-        if let Ok(metadata) = std::fs::symlink_metadata(path)
-            && metadata.is_file()
-            && metadata.len() == 0
-        {
-            let _ = std::fs::remove_file(path);
+#[cfg(target_os = "linux")]
+fn binds_registry_parent(policy: &SandboxPolicy) -> bool {
+    let tmp = canonicalize_lossy(Path::new("/tmp"));
+    let prefix = format!("fnox-bwrap-{}-", nix::unistd::geteuid());
+    policy.writable.iter().chain(&policy.read_only).any(|path| {
+        let path = follow_links(path);
+        tmp.starts_with(&path)
+            || path.strip_prefix(&tmp).is_ok_and(|rest| {
+                rest.iter()
+                    .next()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
+            })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
+    // A bind mount follows a symlink, leaving the directory entry
+    // replaceable even if the target itself is read-only.
+    for name in [".git", ".git/hooks", ".git/config"] {
+        if policy.cwd.join(name).is_symlink() {
+            return Err(FnoxError::Config(format!(
+                "bwrap cannot protect {name} because it is a symlink"
+            )));
         }
     }
+    // Rebinding the host temporary directory through a symlink exposes
+    // private state. Skipping the bind could leave Git hooks writable.
+    let tmp = canonicalize_lossy(Path::new("/tmp"));
+    for path in &policy.read_only {
+        let target = follow_links(path);
+        if target != *path && tmp.starts_with(&target) {
+            return Err(FnoxError::Config(format!(
+                "bwrap cannot protect {} through a symlink to {}",
+                path.display(),
+                target.display()
+            )));
+        }
+    }
+    let paths = policy
+        .hide
+        .iter()
+        .filter(|hidden| !hidden_by_tmpfs(&hidden.path, policy))
+        .map(|hidden| &hidden.path)
+        .chain(&policy.read_only)
+        .filter_map(|path| writable_mount_target(path, policy))
+        .filter(|path| !std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() != 0))
+        .collect::<std::collections::BTreeSet<_>>();
+    // A fresh /tmp already hides the registry. Only initialize it if a
+    // placeholder might be shared, or a bind can expose its host path.
+    if paths.is_empty() && !binds_registry_parent(policy) {
+        return Ok(Vec::new());
+    }
+    drop(mount_point::lock_registry()?);
+    let mut points = Vec::new();
+    for path in paths
+        .into_iter()
+        .filter(|path| !mount_point::reserved(path))
+    {
+        if let Some(point) = MountPoint::acquire(path)? {
+            points.push(point);
+        }
+    }
+    Ok(points)
 }
 
 /// Expands `~` and resolves a relative path against `cwd`, then resolves
@@ -1189,9 +1248,20 @@ pub fn bwrap_args(
         push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
     }
     for path in &policy.read_only {
+        // Don't rebind a host ancestor of the registry through an alias
+        // such as .git/hooks -> /tmp after installing the fresh /tmp.
+        #[cfg(target_os = "linux")]
+        if mount_point::reserved(path)
+            || mount_point::registry().is_some_and(|dir| {
+                let target = follow_links(path);
+                target != *path && dir.starts_with(target)
+            })
+        {
+            continue;
+        }
         if path.exists() {
             push(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]);
-        } else {
+        } else if writable_mount_target(path, policy).is_some() {
             push(&[
                 s("--ro-bind"),
                 s("/dev/null"),
@@ -1211,7 +1281,19 @@ pub fn bwrap_args(
             port_socket(Path::new(SANDBOX_DIR), port).as_os_str(),
         ]);
     }
+    // Mask after binds that could expose the registry, before hide rules.
+    #[cfg(target_os = "linux")]
+    if let Some(registry) = mount_point::registry()
+        && policy.exposes(registry)
+        && !hidden_by_tmpfs(registry, policy)
+    {
+        push(&[s("--tmpfs"), registry.as_os_str()]);
+    }
     for hidden in &policy.hide {
+        #[cfg(target_os = "linux")]
+        if mount_point::reserved(&hidden.path) {
+            continue;
+        }
         // Nothing to hide where nothing is mounted.
         if hidden_by_tmpfs(&hidden.path, policy)
             || !(policy.exposes(&hidden.path) || provided_by_backend(&hidden.path))
@@ -1419,9 +1501,8 @@ pub struct Launch {
     pub proxy_url: String,
     /// The proxy's CA bundle as the child sees it.
     pub ca_path: PathBuf,
-    /// Empty files the sandbox may leave behind; pass to
-    /// [`remove_mount_points`] after the command exits.
-    pub mount_points: Vec<PathBuf>,
+    /// Keep these alive until the sandbox has stopped.
+    pub mount_points: Vec<MountPoint>,
     /// Variables the sandbox sets for the child.
     pub env: Vec<(String, OsString)>,
 }
@@ -1522,6 +1603,7 @@ impl Sandbox {
                         FnoxError::Config(format!("failed to locate the fnox executable: {error}"))
                     })?;
                     let socket = proxy.socket.as_ref().expect("bwrap needs a socket");
+                    let mount_points = prepare_mount_points(&self.policy)?;
                     let args = bwrap_args(
                         &self.policy,
                         &exe,
@@ -1536,7 +1618,7 @@ impl Sandbox {
                         args,
                         proxy_url: proxy.session_url(bridge),
                         ca_path: Path::new(SANDBOX_DIR).join("ca.pem"),
-                        mount_points: pending_mount_points(&self.policy),
+                        mount_points,
                         env: Vec::new(),
                     })
                 }
@@ -1978,9 +2060,9 @@ mod tests {
         let config_dir = policy.cwd.join(".config").to_string_lossy().to_string();
         assert!(position(&args, &["--ro-bind", "/dev/null", &local]).is_some());
         assert!(position(&args, &["--ro-bind", "/dev/null", &config_dir]).is_some());
-        let pending = pending_mount_points(&policy);
-        assert_eq!(pending.len(), 2);
-        assert!(pending.contains(&policy.cwd.join(".config")));
+        std::fs::write(&config_dir, "").unwrap();
+        let second = argv(&policy);
+        assert!(position(&second, &["--ro-bind", "/dev/null", &config_dir]).is_some());
     }
 
     #[cfg(unix)]
@@ -2104,16 +2186,169 @@ mod tests {
         assert!(position(&argv(&policy), &["--ro-bind", "/dev/null", &local]).is_some());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn only_empty_mount_points_are_removed() {
+    fn a_locked_project_file_is_not_a_mount_point() {
         let root = tempfile::tempdir().unwrap();
-        let empty = root.path().join("empty");
-        let kept = root.path().join("kept");
-        std::fs::write(&empty, "").unwrap();
-        std::fs::write(&kept, "data").unwrap();
-        remove_mount_points(&[empty.clone(), kept.clone(), root.path().join("gone")]);
-        assert!(!empty.exists());
-        assert!(kept.exists());
+        let path = root.path().join("existing");
+        let file = std::fs::File::create(&path).unwrap();
+        file.lock_shared().unwrap();
+        assert!(MountPoint::acquire(path.clone()).unwrap().is_none());
+        assert!(path.is_file());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_empty_policy_with_private_tmp_needs_no_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        policy.hide.clear();
+        assert!(!binds_registry_parent(&policy));
+        assert!(prepare_mount_points(&policy).unwrap().is_empty());
+        assert!(!argv(&policy).iter().any(|arg| arg.contains("/fnox-bwrap-")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn writable_parent_masks_registry_even_without_placeholders() {
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        policy.hide.clear();
+        policy.writable.push(PathBuf::from("/tmp"));
+        assert!(prepare_mount_points(&policy).unwrap().is_empty());
+        let registry = mount_point::ensure_registry().unwrap().to_owned();
+        assert!(registry.is_dir());
+        assert!(position(&argv(&policy), &["--tmpfs", registry.to_str().unwrap()]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_only_aliases_cannot_rebind_the_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let registry = mount_point::ensure_registry().unwrap().to_owned();
+        let alias = policy.cwd.join("alias");
+        std::os::unix::fs::symlink(&registry, &alias).unwrap();
+        let dangling = policy.cwd.join("dangling");
+        std::os::unix::fs::symlink(registry.join("missing"), &dangling).unwrap();
+        policy.read_only = vec![registry.clone(), alias, dangling];
+        policy.hide.push(HiddenPath {
+            path: registry.join("hidden"),
+            is_dir: false,
+        });
+        let _points = prepare_mount_points(&policy).unwrap();
+        let args = argv(&policy);
+        for path in &policy.read_only {
+            let path = path.to_str().unwrap();
+            assert!(position(&args, &["--ro-bind", path, path]).is_none());
+            assert!(position(&args, &["--ro-bind", "/dev/null", path]).is_none());
+        }
+        assert!(!args.contains(&registry.join("hidden").display().to_string()));
+        assert!(position(&args, &["--tmpfs", registry.to_str().unwrap()]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reject_git_hooks_alias_to_host_tmp_even_when_writable() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join("project/.git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::os::unix::fs::symlink("/tmp", git.join("hooks")).unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        assert!(prepare_mount_points(&policy).is_err());
+        policy.writable.push("/tmp".into());
+        assert!(prepare_mount_points(&policy).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn external_git_symlink_is_rejected_before_creating_placeholders() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir(root.path().join("gitdir")).unwrap();
+        std::os::unix::fs::symlink("../gitdir", cwd.join(".git")).unwrap();
+        let policy = project(root.path(), &[], &ProxyConfig::default());
+        assert!(prepare_mount_points(&policy).is_err());
+        assert!(!cwd.join(".git/config").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reject_replaceable_git_entries_before_creating_placeholders() {
+        for name in [".git", ".git/hooks", ".git/config"] {
+            let root = tempfile::tempdir().unwrap();
+            let cwd = root.path().join("project");
+            let link = cwd.join(name);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let target = cwd.join("shared");
+            if name == ".git/config" {
+                std::fs::write(&target, "").unwrap();
+            } else {
+                std::fs::create_dir(&target).unwrap();
+            }
+            std::os::unix::fs::symlink(target, link).unwrap();
+            let policy = project(root.path(), &["fnox.local.toml"], &ProxyConfig::default());
+            assert!(prepare_mount_points(&policy).is_err(), "{name}");
+            assert!(!cwd.join("fnox.local.toml").exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreadable_empty_files_are_masked_but_never_owned() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let config = ProxyConfig {
+            sandbox_deny_read: vec!["private".into()],
+            ..Default::default()
+        };
+        let policy = project(root.path(), &[], &config);
+        let private = policy.cwd.join("private");
+        std::fs::write(&private, "").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let points = prepare_mount_points(&policy).unwrap();
+        assert!(
+            position(
+                &argv(&policy),
+                &["--ro-bind", "/dev/null", private.to_str().unwrap()]
+            )
+            .is_some()
+        );
+        drop(points);
+        assert!(private.is_file());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn concurrent_sandboxes_share_only_their_own_mount_points() {
+        let root = tempfile::tempdir().unwrap();
+        let files = [
+            "fnox.local.toml",
+            ".config/fnox.toml",
+            "existing",
+            "changed",
+            "replaced",
+        ];
+        let policy = project(root.path(), &files, &ProxyConfig::default());
+        let cwd = &policy.cwd;
+        std::fs::write(cwd.join("existing"), "").unwrap();
+        let first = prepare_mount_points(&policy).unwrap();
+        let second =
+            prepare_mount_points(&project(root.path(), &files, &ProxyConfig::default())).unwrap();
+        drop(first);
+        assert!(cwd.join(".config").is_file());
+        assert!(cwd.join("fnox.local.toml").is_file());
+        std::fs::write(cwd.join("changed"), "data").unwrap();
+        std::fs::remove_file(cwd.join("replaced")).unwrap();
+        std::fs::write(cwd.join("replaced"), "").unwrap();
+        drop(second);
+        assert!(!cwd.join(".config").exists());
+        assert!(!cwd.join("fnox.local.toml").exists());
+        for name in ["existing", "changed", "replaced"] {
+            assert!(cwd.join(name).is_file());
+        }
     }
 
     fn argv(policy: &SandboxPolicy) -> Vec<String> {

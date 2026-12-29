@@ -220,7 +220,7 @@ mod remote {
             say(format_args!("Error: {error}"));
             status = 1;
         }
-        crate::sandbox::remove_mount_points(&mount_points);
+        drop(mount_points);
         tokio::select! {
             () = output.finish() => {}
             () = link.lost() => {}
