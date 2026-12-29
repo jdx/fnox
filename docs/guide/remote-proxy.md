@@ -140,5 +140,6 @@ fnox opens its own SSH connection even if you use `ControlMaster`, because a sha
 ## See also
 
 - [Credential proxy](/guide/proxy): rules, leases, and the sandbox.
+- [Shared credential proxy](/guide/shared-proxy): keep one proxy running for every session on another machine.
 - [Forwarding over SSH](/guide/forwarding): let a machine you trust read chosen secrets.
 - [`fnox proxy ssh` reference](/cli/proxy/ssh)

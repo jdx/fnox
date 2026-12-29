@@ -3787,7 +3787,7 @@
             "name": "accept",
             "aliases": [],
             "hidden_aliases": [],
-            "after_help_long": "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy",
+            "after_help_long": "See also:\n- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy",
             "examples": [
               {
                 "code": "restrict,command=\"/usr/local/bin/fnox proxy accept buildbox\" ssh-ed25519 AAAA...",
@@ -3911,7 +3911,7 @@
             "name": "relay",
             "aliases": [],
             "hidden_aliases": [],
-            "after_help_long": "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy",
+            "after_help_long": "See also:\n- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy",
             "examples": [
               {
                 "code": "fnox proxy relay --domain github.com --domain api.github.com proxyhost",
@@ -4139,7 +4139,7 @@
             "name": "serve",
             "aliases": [],
             "hidden_aliases": [],
-            "after_help_long": "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy",
+            "after_help_long": "See also:\n- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy",
             "examples": [
               {
                 "code": "fnox proxy serve",

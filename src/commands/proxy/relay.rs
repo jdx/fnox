@@ -28,7 +28,7 @@ use std::path::PathBuf;
         "fnox proxy relay --domain github.com --domain api.github.com proxyhost",
         header = "Relay requests from git and gh"
     ),
-    after_long_help = "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy"
+    after_long_help = "See also:\n- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy"
 )]
 pub(super) struct ProxyRelayCommand {
     /// Option for `ssh`, as in `-o Port=2222`; can be repeated

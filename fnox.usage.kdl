@@ -1127,7 +1127,7 @@ For the `command` of an SSH key in `authorized_keys`, never to run by hand. It p
 """#
         after_long_help #"""
 See also:
-- Credential proxy: https://fnox.jdx.dev/guide/proxy
+- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy
 """#
         flag --socket help="Unix socket of `fnox proxy serve`" {
             arg <PATH>
@@ -1150,7 +1150,7 @@ Experimental: a relay and server of different fnox versions may not work togethe
 """#
         after_long_help #"""
 See also:
-- Credential proxy: https://fnox.jdx.dev/guide/proxy
+- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy
 """#
         flag "-o --ssh-option" help="Option for `ssh`, as in `-o Port=2222`; can be repeated" var=#true {
             long_help #"""
@@ -1264,7 +1264,7 @@ Experimental: a relay and server of different fnox versions may not work togethe
 """#
         after_long_help #"""
 See also:
-- Credential proxy: https://fnox.jdx.dev/guide/proxy
+- Shared credential proxy: https://fnox.jdx.dev/guide/shared-proxy
 """#
         flag --allow-user help="Another user on this machine who may run `fnox proxy accept`" {
             long_help #"""
