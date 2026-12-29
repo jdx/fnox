@@ -28,8 +28,10 @@ relay_options() {
 		-o "UserKnownHostsFile=$TEST_TEMP_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null)
 }
 
+# Starts a relay with the options after $1, and waits until it has logged $1
 start_relay() {
 	relay_options
+	RELAY_OPTIONS+=("${@:2}")
 	# No fnox config here, as on a machine that only runs the relay
 	mkdir -p elsewhere
 	(cd elsewhere && exec "$FNOX_BIN" proxy relay "${RELAY_OPTIONS[@]}" 127.0.0.1) >relay.log 2>&1 3>&- &
@@ -72,6 +74,9 @@ relayed_git() {
 	run relayed_git ls-remote https://localhost/allowed
 	assert_failure
 	assert_output --partial "502"
+	# Refused without another word, unless the relay may follow redirects
+	run limit 20 curl -sS --unix-socket "$RELAY" http://files.example/log
+	assert_output "fnox: this relay is not for 'files.example'"
 	if command -v gh >/dev/null; then
 		mkdir gh
 		echo "http_unix_socket: $RELAY" >gh/config.yml
@@ -180,4 +185,11 @@ relayed_git() {
 	run limit 10 "$FNOX_BIN" proxy relay --socket "$SOCKET_DIR/other" --domain '*.example.com' 127.0.0.1
 	assert_failure 1
 	assert_output --partial "'*.example.com' is not a valid domain"
+}
+
+@test "proxy relay --allow-redirects takes only addresses it was redirected to" {
+	start_sshd buildbox
+	start_relay "no link" --allow-redirects
+	run limit 20 curl -sS --unix-socket "$RELAY" http://files.example/log
+	assert_output "fnox: this relay is not for 'files.example', and no recent answer redirected to this address"
 }

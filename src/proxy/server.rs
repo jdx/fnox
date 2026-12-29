@@ -642,7 +642,7 @@ where
 }
 
 /// Whether a response to `method` with `status` carries a body to frame.
-fn method_has_response_body(method: &str, status: reqwest::StatusCode) -> bool {
+pub(super) fn method_has_response_body(method: &str, status: reqwest::StatusCode) -> bool {
     !method.eq_ignore_ascii_case("HEAD")
         && !status.is_informational()
         && status != reqwest::StatusCode::NO_CONTENT

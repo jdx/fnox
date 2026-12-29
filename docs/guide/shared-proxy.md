@@ -266,7 +266,7 @@ Description=fnox credential proxy relay
 [Service]
 RuntimeDirectory=fnox
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/local/bin/fnox proxy relay --domain github.com --domain api.github.com --socket %t/fnox/relay.sock proxyhost
+ExecStart=/usr/local/bin/fnox proxy relay --domain github.com --domain api.github.com --allow-redirects --socket %t/fnox/relay.sock proxyhost
 Restart=always
 RestartSec=5
 
@@ -283,6 +283,8 @@ journalctl --user -u fnox-proxy-relay
 The log should say ``connected to `fnox proxy serve` ``. If not, it says why, and the relay keeps trying.
 
 The socket is `/run/user/1000/fnox/relay.sock`, if your user ID is 1000 (`id -u` prints it). The certificate for Git is beside it, in `relay.sock.pem`. On a Mac, run the same command from a launchd agent like the one above, and put the socket in a directory of yours.
+
+`--allow-redirects` lets `gh` download Actions logs, artifacts and release files. See [downloads](#downloads) for what it does.
 
 To tell sessions apart in the log, add `--label` with an environment variable that differs between them, such as `--label CLAUDE_CODE_SESSION_ID`. This works on Linux only. Don't name a variable that holds a secret.
 
@@ -316,7 +318,7 @@ version: "1"
 http_unix_socket: /run/user/1000/fnox/relay.sock
 ```
 
-This applies to every host that `gh` uses, and the relay refuses those it has no `--domain` for. If you also use GitHub Enterprise Server, keep these two files in a directory of their own, and set `GH_CONFIG_DIR` to it when you work with `github.com`.
+This applies to every host that `gh` uses. The relay refuses those it has no `--domain` for, except for [downloads](#downloads). If you also use GitHub Enterprise Server, keep these two files in a directory of their own, and set `GH_CONFIG_DIR` to it when you work with `github.com`.
 
 And give it the placeholder, in `~/.config/gh/hosts.yml`, with your GitHub login:
 
@@ -343,6 +345,16 @@ gh api user --jq .login
 
 Then run `fnox audit --command proxy` in the directory with the rules on `proxyhost`. It lists the requests with `machine=buildbox`, and `injected=GITHUB_TOKEN` for those that needed the token.
 
+Downloads need `--allow-redirects`:
+
+```sh
+gh run view --repo example/app --log-failed 1234567890
+gh run download --repo example/app 1234567890
+gh release download --repo example/app v1.0.0
+```
+
+These don't show in that log. The relay's own log on `buildbox` has them, as `sending GET … directly, without a credential`.
+
 ### 6. Remove the old credentials
 
 `buildbox` is only safe to lose once nothing on it can sign in to GitHub another way. Remove SSH keys that GitHub accepts, logins saved by Git, and tokens in environment variables and files, then revoke them on GitHub.
@@ -351,18 +363,35 @@ Then run `fnox audit --command proxy` in the directory with the rules on `proxyh
 
 Other programs that take a token from `gh` get the placeholder, and GitHub answers them with a 401. For [mise](https://mise.jdx.dev), run `mise settings github.gh_cli_tokens=false`; it then uses GitHub without a login, at a lower rate limit.
 
+## Downloads
+
+GitHub doesn't send Actions logs, artifacts and release files from `api.github.com`. It answers with a redirect to an address on another host, such as `productionresultssa2.blob.core.windows.net`. The host varies. The address is signed and expires soon, so it needs no token.
+
+`gh` sends that second request to the relay too, which refuses it by default. With `--allow-redirects`, the relay makes the request itself, from `buildbox`:
+
+- **Only the exact address.** It must be one that an answer from `proxyhost` redirected to in the last 5 minutes. Anyone can create a host under `blob.core.windows.net`, so the relay doesn't accept hosts by name, and there is no list of hosts to keep.
+- **No credential.** The relay has none, and passes on only the headers `Accept`, `Accept-Encoding`, `If-Range`, `Range` and `User-Agent`. The placeholder stays on `buildbox`.
+- **Only downloads.** It accepts `GET` and `HEAD`, over HTTPS on port 443.
+- **Only public addresses.** It doesn't connect to a private or local IP address, even if the host's name leads to one.
+
+`buildbox` needs a direct connection to the internet for this: the relay ignores `HTTPS_PROXY`. It works for programs that send plain HTTP to the socket, such as `gh`, but not for those that use it as a SOCKS5 proxy, such as Git.
+
+A program that can reach only the relay's socket, such as one in a sandbox, can then also reach these addresses. Leave the option out if it must not.
+
 ## When something fails
 
-| What you see on buildbox                                                             | What it means                                                                                                                               |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fnox: the credential proxy is down (no link for 2m). github.com was not contacted.` | The relay has no connection to `proxyhost`. Its log says why. It reconnects by itself, and nothing on `buildbox` needs a restart.           |
-| Git or `gh` can't connect to the socket                                              | The relay isn't running.                                                                                                                    |
-| `does not match an allowed route`                                                    | No rule on `proxyhost` allows the request.                                                                                                  |
-| `request path contains an ambiguous encoding`                                        | The path has an encoded character, such as `%2F`, that the rules don't allow. See [encoded slashes](/guide/proxy#encoded-slashes-in-paths). |
-| `is not a placeholder`                                                               | The request carried another credential, such as one from `GH_TOKEN`.                                                                        |
-| `this relay is not for '…'`                                                          | The relay has no `--domain` for it. `gh` sends requests for every host to the relay, including a GitHub Enterprise one.                     |
-| `Bad credentials` or `Invalid username or token`                                     | The request reached GitHub, which refused the token on `proxyhost`.                                                                         |
-| A certificate error from Git                                                         | `sslCAInfo` doesn't point to the relay's current certificate.                                                                               |
+| What you see on buildbox                                                             | What it means                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fnox: the credential proxy is down (no link for 2m). github.com was not contacted.` | The relay has no connection to `proxyhost`. Its log says why. It reconnects by itself, and nothing on `buildbox` needs a restart.                                                                |
+| Git or `gh` can't connect to the socket                                              | The relay isn't running.                                                                                                                                                                         |
+| `does not match an allowed route`                                                    | No rule on `proxyhost` allows the request.                                                                                                                                                       |
+| `request path contains an ambiguous encoding`                                        | The path has an encoded character, such as `%2F`, that the rules don't allow. See [encoded slashes](/guide/proxy#encoded-slashes-in-paths).                                                      |
+| `is not a placeholder`                                                               | The request carried another credential, such as one from `GH_TOKEN`.                                                                                                                             |
+| `this relay is not for '…'`                                                          | The relay has no `--domain` for it. `gh` sends requests for every host to the relay, including a GitHub Enterprise one. If it was a download, the relay needs [`--allow-redirects`](#downloads). |
+| `no recent answer redirected to this address`                                        | The relay allows downloads, but GitHub didn't send the program to exactly this address in the last 5 minutes.                                                                                    |
+| `the direct connection failed`                                                       | `buildbox` can't reach the download's host itself.                                                                                                                                               |
+| `Bad credentials` or `Invalid username or token`                                     | The request reached GitHub, which refused the token on `proxyhost`.                                                                                                                              |
+| A certificate error from Git                                                         | `sslCAInfo` doesn't point to the relay's current certificate.                                                                                                                                    |
 
 A request that arrives just after the connection is lost waits up to 5 seconds for it to return. A request that was in progress fails, and fnox doesn't repeat it, because GitHub may already have acted on it.
 
@@ -389,12 +418,13 @@ Do all of these on `proxyhost`, in this order. Deleting the key alone is not eno
 
 - **Labels can be faked.** The log on `proxyhost` shows them as `claimed`. The machine's name and address are not claims: they come from the SSH server.
 - **The SSH key is a file.** Someone who copies it can connect as `buildbox` until you [remove the machine](#remove-a-machine). A key in a TPM or Secure Enclave can't be copied, and works too if `ssh` can use it without asking.
-- **`proxyhost` sees everything** that goes through it, including your code, and all of it uses that machine's network connection.
+- **`proxyhost` sees everything** that goes through it, including your code, and all of it uses that machine's network connection. [Downloads](#downloads) that the relay makes itself are the exception.
 
 ### What isn't covered
 
 - **Git LFS**, and other programs that don't read these Git and `gh` settings, such as `curl`.
-- **Release files.** `gh release upload` uses `uploads.github.com`, which needs its own rule and `--domain`. Downloads are redirected to other hosts, which the relay refuses.
+- **Uploading release files.** `gh release upload` uses `uploads.github.com`, which needs its own rule and `--domain`.
+- **Source archives.** `gh release download --archive` changes the address that GitHub redirects it to, so the relay refuses it. Use Git instead.
 - **Commit signing**, which needs the key itself.
 - **Windows.**
 

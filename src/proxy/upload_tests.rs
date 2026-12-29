@@ -20,6 +20,7 @@ pub(super) fn connect_to(
     Arc::get_mut(&mut plan.policy).unwrap().client = reqwest::Client::builder()
         .http1_only()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .resolve("localhost", address)
         .add_root_certificate(root.unwrap())
         .build()
