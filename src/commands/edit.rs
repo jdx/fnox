@@ -710,6 +710,54 @@ impl EditCommand {
             .is_some_and(|p| fs::canonicalize(p).is_ok_and(|p| p == path))
     }
 
+    /// Resolve `key` as part of `batch`, which holds it without its `json_path` or
+    /// `line`. The resolver puts what it reads in the environment, where a provider
+    /// would take the whole value for its credentials, so that is undone for `key`.
+    async fn resolve_full_value(
+        config: &Config,
+        profile: &[String],
+        batch: &IndexMap<String, SecretConfig>,
+        key: &str,
+    ) -> Result<Option<String>> {
+        let env_value = env::var_os(key);
+        let resolved = secret_resolver::resolve_secrets_batch(config, profile, batch).await;
+        match env_value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+        Ok(resolved?.swap_remove(key).flatten())
+    }
+
+    /// Fail if `shown`, the value the editor showed for `key`, came from a
+    /// `fnox sync` cache that no longer matches the secret it caches. Saving a
+    /// change to it would bring back old values of whatever the user left alone.
+    async fn check_sync_cache(
+        before: &Config,
+        profile: &[String],
+        key: &str,
+        secret: &SecretConfig,
+        shown: Option<&str>,
+    ) -> Result<()> {
+        if secret.sync.is_none() || shown.is_none() {
+            return Ok(());
+        }
+        let mut source = secret.clone();
+        source.if_missing = Some(crate::config::IfMissing::Error);
+        source.default = None;
+        source.json_path = None;
+        source.line = None;
+        source.sync = None;
+        // Opening the editor already set the variables providers read credentials from
+        let batch = IndexMap::from([(key.to_string(), source)]);
+        let current = Self::resolve_full_value(before, profile, &batch, key).await?;
+        if current.as_deref() == shown {
+            return Ok(());
+        }
+        Err(FnoxError::Config(format!(
+            "Cannot save secret '{key}': its `fnox sync` cache, which the editor showed, is out of date. Run `fnox sync` first, or use `fnox edit {key}` to edit the current value"
+        )))
+    }
+
     /// Set the plaintext of every secret that stores a value in the edited
     /// file and is not overridden. One that stores none, say only a `default`,
     /// has nothing to show: writing its resolved value into the entry would
@@ -772,10 +820,7 @@ impl EditCommand {
                     std::slice::from_ref(&entry.key),
                 )?;
                 let value =
-                    secret_resolver::resolve_secrets_batch(config, &profile_stack, &closure)
-                        .await?
-                        .swap_remove(&entry.key)
-                        .flatten();
+                    Self::resolve_full_value(config, &profile_stack, &closure, &entry.key).await?;
                 // A provider may take its credentials from the selection. One that fails is
                 // left unset, as the user may be here to repair it.
                 let selection = value.clone().and_then(|value| {
@@ -783,6 +828,9 @@ impl EditCommand {
                         .inspect_err(|e| tracing::debug!("Secret '{}': {e}", entry.key))
                         .ok()
                 });
+                if let Some(selection) = &selection {
+                    crate::env::set_var(&entry.key, selection);
+                }
                 selections.insert(entry.key.clone(), selection);
                 full_values.push((entry.key.clone(), value));
             }
@@ -1251,6 +1299,14 @@ impl EditCommand {
                 // Value or provider changed - re-encrypt
                 // If explicit provider is set, use it; otherwise use default provider for this secret's profile
                 tracing::debug!("Secret '{}' changed, re-encrypting", key_str);
+                Self::check_sync_cache(
+                    configs.before,
+                    &profile_stack,
+                    &key_str,
+                    &secret_entry.original_config,
+                    secret_entry.plaintext_value.as_deref(),
+                )
+                .await?;
                 let provider_to_use = if let Some(ref prov) = explicit_provider {
                     Some(prov.clone())
                 } else {
@@ -1293,6 +1349,11 @@ impl EditCommand {
                 } else {
                     plaintext.to_string()
                 };
+
+                // The cache would keep hiding the new value, as in `fnox set`
+                if let Some(table) = value.as_table_like_mut() {
+                    table.remove("sync");
+                }
 
                 if from_source {
                     // The ciphertext goes to the secret's source file, not the config

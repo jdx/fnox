@@ -237,6 +237,29 @@ SH
 ["OTHER","other-value"]'
 }
 
+@test "fnox edit writes with the selected credentials when every secret has a selection" {
+	write_config 'writable = true' \
+		'[providers.plain]' 'type = "plain"' \
+		'[secrets]' \
+		'DB = { provider = "bw", value = "Database", json_path = "user" }' \
+		"BW_SESSION = { provider = \"plain\", value = '{\"session\":\"from-json\"}', json_path = \"session\" }"
+	unset FNOX_BW_SESSION BW_SESSION
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "{\"user\":\"admin\"}"}}]' >"$VAULT"
+	sed -i.bak 's/^echo "\$\*" .*/echo "$BW_SESSION" >>"$BW_LOG"/' "$TEST_TEMP_DIR/bin/bw"
+	cat >"$TEST_TEMP_DIR/bin/editor" <<'SH'
+#!/usr/bin/env bash
+sed 's/admin/alice/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_TEMP_DIR/bin/editor"
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -r '.[].login.password' "$VAULT"
+	assert_output '{"user":"alice"}'
+	run sort -u "$BW_LOG"
+	assert_output "from-json"
+}
+
 @test "bitwarden set refuses to choose between items with the same name" {
 	write_config 'writable = true'
 	echo '[{"id": "a", "type": 1, "name": "DB", "login": {}}, {"id": "b", "type": 1, "name": "DB", "login": {}}]' >"$VAULT"
@@ -324,8 +347,9 @@ f-prod prod"
 
 @test "bitwarden set fails when the vault cannot be locked" {
 	write_config 'writable = true'
-	touch "$HOME/.local" "$TEST_TEMP_DIR/file"
-	FNOX_STATE_DIR="$TEST_TEMP_DIR/file/state" run "$FNOX_BIN" set DB new-value --provider bw
+	touch "$HOME/.local"
+	# Another fnox that uses the same vault may have a different FNOX_STATE_DIR
+	FNOX_STATE_DIR="$TEST_TEMP_DIR/state" run "$FNOX_BIN" set DB new-value --provider bw
 	assert_failure
 	assert_output --partial "Cannot lock the Bitwarden vault"
 	assert_equal "$(cat "$BW_LOG")" ""
@@ -334,7 +358,7 @@ f-prod prod"
 @test "bitwarden set runs no bw command without the command lock" {
 	write_config 'writable = true'
 	export FNOX_STATE_DIR="$TEST_TEMP_DIR/state"
-	mkdir -p "$HOME/.local/state/fnox/bitwarden.lock" "$FNOX_STATE_DIR/bitwarden.lock"
+	mkdir -p "$HOME/.local/state/fnox/bitwarden.lock"
 	run "$FNOX_BIN" set DB new-value --provider bw
 	assert_failure
 	assert_output --partial "Cannot lock the Bitwarden vault"

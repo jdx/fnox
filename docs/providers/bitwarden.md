@@ -133,6 +133,7 @@ A write goes to the field that the [reference](#reference-formats) reads, and le
 - A custom field that doesn't exist is added as a hidden field.
 - `totp` can't be written. `username`, `password` and `uri` need a login item; a secure note can hold `notes` and custom fields.
 - Each write runs `bw sync` first, so it needs a connection to the server.
+- Writes need a lock file in fnox's default state directory (`~/.local/state/fnox`, or `AppData\Local\fnox` in your home directory on Windows), even if `FNOX_STATE_DIR` is set, so that directory must be writable.
 - Reads drop whitespace at the start and end of a value, except in custom fields read with `bw`. `rbw` reads drop it there too.
 
 Without `writable`, `fnox set` does not touch the vault. It saves what you pass as the reference in `fnox.toml`, in plain text, so pass an item name and not a secret.

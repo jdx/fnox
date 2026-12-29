@@ -1375,3 +1375,44 @@ SH
 	run fnox get CREDS
 	assert_output "admin"
 }
+
+# Usage: write_synced <live password> <cached password>
+write_synced() {
+	cat >fnox.toml <<TOML
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+CREDS = { provider = "plain", value = '{"user":"admin","pw":"$1"}', json_path = "user", sync = { provider = "plain", value = '{"user":"admin","pw":"$2"}' } }
+TOML
+	cat >"$TEST_DIR/user-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/admin/alice/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/user-editor.sh"
+}
+
+@test "edit does not save a change made to an outdated sync cache" {
+	write_synced new old
+	cp fnox.toml before.toml
+
+	EDITOR="$TEST_DIR/user-editor.sh" VISUAL="" run fnox edit
+	assert_failure
+	assert_output --partial "out of date"
+	run diff before.toml fnox.toml
+	assert_success
+}
+
+@test "edit drops the sync cache of a secret it changes" {
+	write_synced same same
+
+	EDITOR="$TEST_DIR/user-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox get CREDS
+	assert_output "alice"
+	run grep -F '"pw":"same"' fnox.toml
+	assert_success
+	refute_output --partial "sync"
+}

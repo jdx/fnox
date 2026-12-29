@@ -301,7 +301,7 @@ impl BitwardenProvider {
             BitwardenBackend::Rbw => "rbw",
         };
         let lock = match self.backend {
-            BitwardenBackend::Bw => match lock_bw(COMMAND_LOCK).await {
+            BitwardenBackend::Bw => match lock_bw(COMMAND_LOCK, input.is_some()).await {
                 Ok(lock) => Some(lock),
                 // Only writes have input
                 Err(e) if input.is_some() => return Err(write_lock_failed(&e)),
@@ -648,13 +648,13 @@ impl crate::providers::Provider for BitwardenProvider {
         check_writable_reference(key, item_name, field_name)?;
 
         // Without the lock, another fnox could create the item twice or lose this change
-        let _writing = lock_bw(WRITE_LOCK)
+        let _writing = lock_bw(WRITE_LOCK, true)
             .await
             .map_err(|e| write_lock_failed(&e))?;
         // Each command below takes this lock itself, but reads go on without it if it can't be
         // taken. A write must not get as far as `bw sync` then.
         drop(
-            lock_bw(COMMAND_LOCK)
+            lock_bw(COMMAND_LOCK, true)
                 .await
                 .map_err(|e| write_lock_failed(&e))?,
         );
@@ -776,7 +776,7 @@ impl crate::providers::Provider for BitwardenProvider {
 
 fn write_lock_failed(error: &std::io::Error) -> FnoxError {
     FnoxError::Config(format!(
-        "Cannot lock the Bitwarden vault for writing: {error}. Check that {} is writable, or set FNOX_STATE_DIR",
+        "Cannot lock the Bitwarden vault for writing: {error}. Check that {} is writable",
         env::DEFAULT_STATE_DIR.display()
     ))
 }
@@ -899,11 +899,14 @@ fn keep_open_in_child(cmd: &mut Command, file: &File) {
 /// directory: `FNOX_STATE_DIR` can differ between two fnox processes that use the same `bw`
 /// login, so it is used only when the default can't be, as with a read-only home.
 ///
-/// If the lock can't be taken, a `bw` command runs without it, but a write fails.
-async fn lock_bw(name: &'static str) -> std::io::Result<File> {
+/// If the lock can't be taken, a `bw` command runs without it, but a write fails. A write also
+/// doesn't settle for `FNOX_STATE_DIR` (`for_write`), where another fnox may not look.
+async fn lock_bw(name: &'static str, for_write: bool) -> std::io::Result<File> {
     let lock = tokio::task::spawn_blocking(move || {
-        lock_bw_in(&env::DEFAULT_STATE_DIR, name)
-            .or_else(|_| lock_bw_in(&env::FNOX_STATE_DIR, name))
+        lock_bw_in(&env::DEFAULT_STATE_DIR, name).or_else(|e| match for_write {
+            true => Err(e),
+            false => lock_bw_in(&env::FNOX_STATE_DIR, name),
+        })
     });
     lock.await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
 }
