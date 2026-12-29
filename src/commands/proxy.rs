@@ -682,7 +682,7 @@ impl ProxyRunCommand {
             Some(sandbox) => sandbox.stop_remaining(),
             None => Ok(()),
         };
-        crate::sandbox::remove_mount_points(&mount_points);
+        drop(mount_points);
         running.shutdown().await;
         // `process::exit` below skips destructors, so this removes the
         // sandbox's socket directory.

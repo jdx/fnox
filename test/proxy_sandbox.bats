@@ -289,6 +289,46 @@ TOML
 	assert_file_not_exists .git/hooks/pre-commit
 }
 
+@test "overlapping bwrap sandboxes keep shared mount points until the last exit" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	# Keep HOME separate so user configuration cannot create .config here.
+	mkdir project
+	mv fnox.toml project/
+	cd project
+	unset FNOX_CONFIG_FILE
+	_require_sandbox
+	"$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch first-ready
+		for i in $(seq 1 200); do
+			[ -f second-ready ] && exit 0
+			sleep 0.1
+		done
+		exit 1
+	' &
+	local first=$!
+	for _ in $(seq 1 100); do
+		[[ -f first-ready ]] && break
+		sleep 0.1
+	done
+	assert_file_exists first-ready
+	"$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch second-ready
+		for i in $(seq 1 200); do
+			[ -f finish ] && exit 0
+			sleep 0.1
+		done
+		exit 1
+	' &
+	local second=$!
+	wait "$first"
+	assert_file_exists fnox.local.toml
+	assert_file_exists .config
+	touch finish
+	wait "$second"
+	assert_file_not_exists fnox.local.toml
+	assert_file_not_exists .config
+}
+
 @test "interrupting proxy run --sandbox removes the placeholder files" {
 	if [[ "$(uname)" != "Linux" ]]; then
 		skip "bwrap placeholders are Linux-only"

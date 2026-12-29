@@ -46,7 +46,13 @@ pub use crate::config::SandboxBackend;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod landlock;
+#[cfg(target_os = "linux")]
+mod mount_point;
 mod named_files;
+#[cfg(target_os = "linux")]
+use mount_point::MountPoint;
+#[cfg(not(target_os = "linux"))]
+pub struct MountPoint;
 
 /// Port of the bridge inside the sandbox. The sandbox has its own network
 /// namespace, so nothing else can be using it.
@@ -1031,11 +1037,12 @@ fn follow_links(path: &Path) -> PathBuf {
 }
 
 /// What to mount over so that `path` cannot be created: the first ancestor
-/// (or `path` itself) that does not exist yet.
+/// (or `path` itself) below a directory. A missing parent may already
+/// be a placeholder file from another sandbox.
 fn mask_target(path: &Path) -> PathBuf {
     let mut target = path;
     while let Some(parent) = target.parent() {
-        if parent.exists() {
+        if parent.is_dir() {
             break;
         }
         target = parent;
@@ -1043,30 +1050,24 @@ fn mask_target(path: &Path) -> PathBuf {
     target.to_path_buf()
 }
 
-/// Empty files that `bwrap` left behind as mount points for `policy`'s
-/// missing paths. Call before the command starts.
-pub fn pending_mount_points(policy: &SandboxPolicy) -> Vec<PathBuf> {
-    policy
+#[cfg(target_os = "linux")]
+fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
+    let paths = policy
         .hide
         .iter()
+        .filter(|hidden| !hidden_by_tmpfs(&hidden.path, policy))
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
-        .filter(|path| !path.exists())
+        .filter(|path| policy.writable.iter().any(|root| path.starts_with(root)))
         .map(|path| mask_target(path))
-        .collect()
-}
-
-/// Removes the mount points from [`pending_mount_points`] once the sandbox is
-/// gone, so a missing `fnox.local.toml` does not appear as an empty file.
-pub fn remove_mount_points(paths: &[PathBuf]) {
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut points = Vec::new();
     for path in paths {
-        if let Ok(metadata) = std::fs::symlink_metadata(path)
-            && metadata.is_file()
-            && metadata.len() == 0
-        {
-            let _ = std::fs::remove_file(path);
+        if let Some(point) = MountPoint::acquire(path)? {
+            points.push(point);
         }
     }
+    Ok(points)
 }
 
 /// Expands `~` and resolves a relative path against `cwd`, then resolves
@@ -1419,9 +1420,8 @@ pub struct Launch {
     pub proxy_url: String,
     /// The proxy's CA bundle as the child sees it.
     pub ca_path: PathBuf,
-    /// Empty files the sandbox may leave behind; pass to
-    /// [`remove_mount_points`] after the command exits.
-    pub mount_points: Vec<PathBuf>,
+    /// Keep these alive until the sandbox has stopped.
+    pub mount_points: Vec<MountPoint>,
     /// Variables the sandbox sets for the child.
     pub env: Vec<(String, OsString)>,
 }
@@ -1522,6 +1522,7 @@ impl Sandbox {
                         FnoxError::Config(format!("failed to locate the fnox executable: {error}"))
                     })?;
                     let socket = proxy.socket.as_ref().expect("bwrap needs a socket");
+                    let mount_points = prepare_mount_points(&self.policy)?;
                     let args = bwrap_args(
                         &self.policy,
                         &exe,
@@ -1536,7 +1537,7 @@ impl Sandbox {
                         args,
                         proxy_url: proxy.session_url(bridge),
                         ca_path: Path::new(SANDBOX_DIR).join("ca.pem"),
-                        mount_points: pending_mount_points(&self.policy),
+                        mount_points,
                         env: Vec::new(),
                     })
                 }
@@ -1978,9 +1979,9 @@ mod tests {
         let config_dir = policy.cwd.join(".config").to_string_lossy().to_string();
         assert!(position(&args, &["--ro-bind", "/dev/null", &local]).is_some());
         assert!(position(&args, &["--ro-bind", "/dev/null", &config_dir]).is_some());
-        let pending = pending_mount_points(&policy);
-        assert_eq!(pending.len(), 2);
-        assert!(pending.contains(&policy.cwd.join(".config")));
+        std::fs::write(&config_dir, "").unwrap();
+        let second = argv(&policy);
+        assert!(position(&second, &["--ro-bind", "/dev/null", &config_dir]).is_some());
     }
 
     #[cfg(unix)]
@@ -2104,16 +2105,35 @@ mod tests {
         assert!(position(&argv(&policy), &["--ro-bind", "/dev/null", &local]).is_some());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn only_empty_mount_points_are_removed() {
+    fn concurrent_sandboxes_share_only_their_own_mount_points() {
         let root = tempfile::tempdir().unwrap();
-        let empty = root.path().join("empty");
-        let kept = root.path().join("kept");
-        std::fs::write(&empty, "").unwrap();
-        std::fs::write(&kept, "data").unwrap();
-        remove_mount_points(&[empty.clone(), kept.clone(), root.path().join("gone")]);
-        assert!(!empty.exists());
-        assert!(kept.exists());
+        let files = [
+            "fnox.local.toml",
+            ".config/fnox.toml",
+            "existing",
+            "changed",
+            "replaced",
+        ];
+        let policy = project(root.path(), &files, &ProxyConfig::default());
+        let cwd = &policy.cwd;
+        std::fs::write(cwd.join("existing"), "").unwrap();
+        let first = prepare_mount_points(&policy).unwrap();
+        let second =
+            prepare_mount_points(&project(root.path(), &files, &ProxyConfig::default())).unwrap();
+        drop(first);
+        assert!(cwd.join(".config").is_file());
+        assert!(cwd.join("fnox.local.toml").is_file());
+        std::fs::write(cwd.join("changed"), "data").unwrap();
+        std::fs::remove_file(cwd.join("replaced")).unwrap();
+        std::fs::write(cwd.join("replaced"), "").unwrap();
+        drop(second);
+        assert!(!cwd.join(".config").exists());
+        assert!(!cwd.join("fnox.local.toml").exists());
+        for name in ["existing", "changed", "replaced"] {
+            assert!(cwd.join(name).is_file());
+        }
     }
 
     fn argv(policy: &SandboxPolicy) -> Vec<String> {
