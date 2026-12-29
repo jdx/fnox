@@ -2107,6 +2107,32 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn unreadable_empty_files_are_masked_but_never_owned() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let config = ProxyConfig {
+            sandbox_deny_read: vec!["private".into()],
+            ..Default::default()
+        };
+        let policy = project(root.path(), &[], &config);
+        let private = policy.cwd.join("private");
+        std::fs::write(&private, "").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0)).unwrap();
+        let points = prepare_mount_points(&policy).unwrap();
+        assert!(
+            position(
+                &argv(&policy),
+                &["--ro-bind", "/dev/null", private.to_str().unwrap()]
+            )
+            .is_some()
+        );
+        drop(points);
+        assert!(private.is_file());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn concurrent_sandboxes_share_only_their_own_mount_points() {
         let root = tempfile::tempdir().unwrap();
         let files = [

@@ -55,10 +55,17 @@ impl MountPoint {
         let _parent = lock_parent(&path)?;
         let file = match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() && meta.len() == 0 => {
-                let file = File::options()
+                let file = match File::options()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(&path)?;
+                    .open(&path)
+                {
+                    Ok(file) => file,
+                    // An unreadable file still gets masked by bwrap. We have
+                    // no evidence that fnox owns it, so leave it alone.
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+                    Err(e) => return Err(e),
+                };
                 if !is_marker(&record_lock(&file, libc::F_OFD_GETLK, libc::F_WRLCK)?) {
                     return Ok(None);
                 }
@@ -85,6 +92,7 @@ impl MountPoint {
             let original = self.file.metadata()?;
             let current = fs::symlink_metadata(&self.path)?;
             if current.len() == 0
+                && current.mode() & 0o400 != 0
                 && current.dev() == original.dev()
                 && current.ino() == original.ino()
             {
