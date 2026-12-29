@@ -148,6 +148,10 @@ struct EditConfigs<'a> {
     credentials: &'a Credentials,
 }
 
+/// The new value of each remote entry an edit writes, and the secret it is for, by
+/// provider settings and the entry's name there
+type Destinations = HashMap<(String, String), (String, String)>;
+
 /// The values of secrets that providers may read from the environment. Opening the
 /// editor resolves one profile after another, so the last one's stay set.
 #[derive(Default)]
@@ -265,20 +269,33 @@ impl EditCommand {
         let (modified_config, saved) = Self::config_for_saving(&cli.config, &modified_toml)?;
         let (before, _) = Self::config_for_saving(&cli.config, &toml_content)?;
 
+        let configs = EditConfigs {
+            opened: &config,
+            saved: &saved,
+            edited: &modified_config,
+            before: &before,
+            root_profile: &root_profile,
+            credentials: &credentials,
+        };
+        // Find what can't be saved before anything is written to a remote store,
+        // which would stay changed
+        self.reencrypt_secrets(
+            configs,
+            &doc,
+            &mut modified_doc.clone(),
+            &all_secrets,
+            &mut Vec::new(),
+            Some(&mut Destinations::new()),
+        )
+        .await?;
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
-            EditConfigs {
-                opened: &config,
-                saved: &saved,
-                edited: &modified_config,
-                before: &before,
-                root_profile: &root_profile,
-                credentials: &credentials,
-            },
+            configs,
             &doc,
             &mut modified_doc,
             &all_secrets,
             &mut pending_sources,
+            None,
         )
         .await?;
 
@@ -1044,6 +1061,8 @@ impl EditCommand {
 
     /// Re-encrypt secrets in the modified document
     /// This preserves all user edits (comments, formatting, non-secret config)
+    ///
+    /// With `checks`, only check that the changes can be saved, and store nothing.
     async fn reencrypt_secrets(
         &self,
         configs: EditConfigs<'_>,
@@ -1051,6 +1070,7 @@ impl EditCommand {
         modified_doc: &mut DocumentMut,
         all_secrets: &[SecretEntry],
         pending_sources: &mut Vec<(String, SecretConfig)>,
+        mut checks: Option<&mut Destinations>,
     ) -> Result<()> {
         // Create a map of secrets by (profile, key) to avoid collisions
         let secrets_map: HashMap<_, _> = all_secrets
@@ -1070,6 +1090,7 @@ impl EditCommand {
                 configs.root_profile,
                 &secrets_map,
                 pending_sources,
+                checks.as_deref_mut(),
             )
             .await?;
         }
@@ -1101,6 +1122,7 @@ impl EditCommand {
                         &profile_name,
                         &secrets_map,
                         pending_sources,
+                        checks.as_deref_mut(),
                     )
                     .await?;
                 }
@@ -1110,7 +1132,39 @@ impl EditCommand {
         Ok(())
     }
 
+    /// Fail if `key` would replace a value that another changed secret sets to
+    /// something else, as when two secrets select different parts of one entry
+    async fn check_destination(
+        destinations: &mut Destinations,
+        config: &Config,
+        profile: &[String],
+        (provider_name, provider_config): (&str, &ProviderConfig),
+        remote_key: &str,
+        (key, plaintext): (&str, &str),
+    ) -> Result<()> {
+        let destination = (format!("{provider_config:?}"), remote_key.to_string());
+        let Some((other, value)) = destinations.get(&destination) else {
+            destinations.insert(destination, (key.to_string(), plaintext.to_string()));
+            return Ok(());
+        };
+        if value == plaintext {
+            return Ok(());
+        }
+        let provider =
+            get_provider_resolved(config, profile, provider_name, provider_config).await?;
+        if !provider
+            .capabilities()
+            .contains(&ProviderCapability::RemoteStorage)
+        {
+            return Ok(());
+        }
+        Err(FnoxError::Config(format!(
+            "Cannot save secrets '{other}' and '{key}': both are stored as '{remote_key}' in provider '{provider_name}', but the edit gives them different values. Change only one of them, or both to the same value"
+        )))
+    }
+
     /// Re-encrypt secrets in a specific secrets table
+    #[allow(clippy::too_many_arguments)]
     async fn reencrypt_secrets_table(
         &self,
         configs: EditConfigs<'_>,
@@ -1119,10 +1173,12 @@ impl EditCommand {
         secret_profile: &str,
         secrets_map: &HashMap<(String, String), &SecretEntry>,
         pending_sources: &mut Vec<(String, SecretConfig)>,
+        mut checks: Option<&mut Destinations>,
     ) -> Result<()> {
         let config = configs.edited;
         let profile_stack = vec![secret_profile.to_string()];
-        configs.credentials.apply(configs.opened, &profile_stack);
+        // The edit may change which profiles this one inherits
+        configs.credentials.apply(configs.saved, &profile_stack);
         // Collect keys first to avoid borrow issues when mutating
         let keys: Vec<_> = secrets_table.iter().map(|(k, _)| k.to_string()).collect();
 
@@ -1377,14 +1433,18 @@ impl EditCommand {
                 // Value or provider changed - re-encrypt
                 // If explicit provider is set, use it; otherwise use default provider for this secret's profile
                 tracing::debug!("Secret '{}' changed, re-encrypting", key_str);
-                Self::check_sync_cache(
-                    configs,
-                    &profile_stack,
-                    &key_str,
-                    &secret_entry.original_config,
-                    secret_entry.plaintext_value.as_deref(),
-                )
-                .await?;
+                if checks.is_some() && secret_entry.original_config.sync.is_some() {
+                    configs.credentials.apply(configs.opened, &profile_stack);
+                    Self::check_sync_cache(
+                        configs,
+                        &profile_stack,
+                        &key_str,
+                        &secret_entry.original_config,
+                        secret_entry.plaintext_value.as_deref(),
+                    )
+                    .await?;
+                    configs.credentials.apply(configs.saved, &profile_stack);
+                }
                 let provider_to_use = if let Some(ref prov) = explicit_provider {
                     Some(prov.clone())
                 } else {
@@ -1393,13 +1453,6 @@ impl EditCommand {
                 let encrypted_value = if let Some(provider_name) = provider_to_use {
                     let providers = config.get_providers(&profile_stack)?;
                     if let Some(provider_config) = providers.get(&provider_name) {
-                        let provider = get_provider_resolved(
-                            config,
-                            &profile_stack,
-                            &provider_name,
-                            provider_config,
-                        )
-                        .await?;
                         // The stored value of a remote secret names the entry that holds it.
                         // Another provider has its own entries, so there the name starts over.
                         let keeps_entry = Self::names_entry_in(
@@ -1415,6 +1468,25 @@ impl EditCommand {
                             .value()
                             .filter(|_| keeps_entry)
                             .unwrap_or(&key_str);
+                        if let Some(destinations) = checks.as_deref_mut() {
+                            Self::check_destination(
+                                destinations,
+                                config,
+                                &profile_stack,
+                                (&provider_name, provider_config),
+                                remote_key,
+                                (&key_str, plaintext),
+                            )
+                            .await?;
+                            continue;
+                        }
+                        let provider = get_provider_resolved(
+                            config,
+                            &profile_stack,
+                            &provider_name,
+                            provider_config,
+                        )
+                        .await?;
                         provider
                             .put_secret_with_options(remote_key, plaintext, options)
                             .await?
@@ -1458,10 +1530,12 @@ impl EditCommand {
                     default_prov
                 } else {
                     // No provider - keep as plaintext
-                    tracing::warn!(
-                        "No provider specified for new secret '{}', storing as plaintext",
-                        key_str
-                    );
+                    if checks.is_none() {
+                        tracing::warn!(
+                            "No provider specified for new secret '{}', storing as plaintext",
+                            key_str
+                        );
+                    }
                     continue;
                 };
 
@@ -1474,6 +1548,18 @@ impl EditCommand {
                     )));
                 };
 
+                if let Some(destinations) = checks.as_deref_mut() {
+                    Self::check_destination(
+                        destinations,
+                        config,
+                        &profile_stack,
+                        (&provider_name, provider_config),
+                        &key_str,
+                        (&key_str, plaintext),
+                    )
+                    .await?;
+                    continue;
+                }
                 let provider =
                     get_provider_resolved(config, &profile_stack, &provider_name, provider_config)
                         .await?;

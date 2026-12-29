@@ -287,6 +287,44 @@ write_editor() {
 	assert_output "alice new"
 }
 
+@test "fnox edit writes nothing when one of the changes cannot be saved" {
+	write_config 'writable = true' '[providers.plain]' 'type = "plain"' '[secrets]' \
+		'ONE = { provider = "bw", value = "One", sync = { provider = "plain", value = "admin 1" } }' \
+		'TWO = { provider = "bw", value = "Two", sync = { provider = "plain", value = "admin old" } }'
+	echo '[{"id": "1", "type": 1, "name": "One", "login": {"password": "admin 1"}},
+		{"id": "2", "type": 1, "name": "Two", "login": {"password": "admin new"}}]' >"$VAULT"
+	cp "$VAULT" before.json
+	write_editor 's/value = "admin/value = "alice/'
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_failure
+	assert_output --partial "Cannot save secret 'TWO'"
+	run diff before.json "$VAULT"
+	assert_success
+}
+
+@test "fnox edit refuses two different values for one item" {
+	write_config 'writable = true' '[secrets]' \
+		'DB_USER = { provider = "bw", value = "Database", json_path = "user" }' \
+		'DB_PASS = { provider = "bw", value = "Database", json_path = "pw" }'
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "{\"user\":\"admin\",\"pw\":\"old\"}"}}]' >"$VAULT"
+	cp "$VAULT" before.json
+	write_editor '/^DB_USER/s/admin/alice/; /^DB_PASS/s/old/new/'
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_failure
+	assert_output --partial "Cannot save secrets 'DB_USER' and 'DB_PASS'"
+	run diff before.json "$VAULT"
+	assert_success
+
+	# The same change in both is fine
+	write_editor 's/admin/alice/; s/old/new/'
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -r '.[].login.password' "$VAULT"
+	assert_output '{"user":"alice","pw":"new"}'
+}
+
 @test "fnox edit uses the credentials of the profile it saves" {
 	write_config 'writable = true' '[providers.plain]' 'type = "plain"' \
 		'[secrets]' \
@@ -305,6 +343,24 @@ write_editor() {
 	assert_output "alice"
 	run sort -u "$BW_LOG"
 	assert_output "default-session"
+}
+
+@test "fnox edit writes with the credentials that the edited profile inherits" {
+	write_config 'writable = true' '[providers.plain]' 'type = "plain"' \
+		'[profiles.old.secrets]' 'BW_SESSION = { provider = "plain", value = "old-session" }' \
+		'[profiles.new.secrets]' 'BW_SESSION = { provider = "plain", value = "new-session" }' \
+		'[profiles.dev]' 'inherits = ["old"]' \
+		'[profiles.dev.secrets]' 'OTHER = { provider = "plain", value = "x" }'
+	unset FNOX_BW_SESSION BW_SESSION
+	sed -i.bak 's/^echo "\$\*" .*/echo "$BW_SESSION" >>"$BW_LOG"/' "$TEST_TEMP_DIR/bin/bw"
+	write_editor 's/\["old"\]/["new"]/; s/^OTHER.*/DB = { provider = "bw", value = "secret" }/'
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -c '.[] | [.name, .login.password]' "$VAULT"
+	assert_output '["DB","secret"]'
+	run sort -u "$BW_LOG"
+	assert_output "new-session"
 }
 
 @test "bitwarden set refuses to choose between items with the same name" {
