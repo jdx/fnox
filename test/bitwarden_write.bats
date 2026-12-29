@@ -162,6 +162,23 @@ SH
 	refute_output --partial "old-value"
 }
 
+@test "fnox edit keeps the reference when another file overrides the provider" {
+	write_config 'writable = true' '[secrets]' 'DB = { provider = "bw", value = "Database" }'
+	printf '[providers.bw]\ntype = "plain"\n' >fnox.local.toml
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "old-value"}}]' >"$VAULT"
+	# The override makes the stored reference the shown value
+	cat >"$TEST_TEMP_DIR/bin/editor" <<'SH'
+#!/usr/bin/env bash
+sed 's/value = "Database"/value = "new-value"/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_TEMP_DIR/bin/editor"
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -c '.[] | [.name, .login.password]' "$VAULT"
+	assert_output '["Database","new-value"]'
+}
+
 @test "bitwarden set refuses to choose between items with the same name" {
 	write_config 'writable = true'
 	echo '[{"id": "a", "type": 1, "name": "DB", "login": {}}, {"id": "b", "type": 1, "name": "DB", "login": {}}]' >"$VAULT"

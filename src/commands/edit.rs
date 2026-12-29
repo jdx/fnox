@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::Write as _;
-use std::mem::{Discriminant, discriminant};
+use std::mem::discriminant;
 use std::path::Path;
 use std::process::Command;
 
@@ -125,9 +125,6 @@ struct SecretEntry {
     is_read_only: bool,
     /// The provider name used for this secret
     provider_name: Option<String>,
-    /// The type of that provider, if the stored value names an entry it holds
-    /// rather than being ciphertext or plain text
-    reference_type: Option<Discriminant<ProviderConfig>>,
     /// Whether another file overrides this entry, which is then shown with its
     /// stored value as written
     is_overridden: bool,
@@ -140,6 +137,8 @@ struct EditConfigs<'a> {
     opened: &'a Config,
     /// The edited file and its imports, with the providers needed to re-encrypt
     edited: &'a Config,
+    /// The same as `edited`, from the file as it was before the edit
+    before: &'a Config,
     /// As loading would give it once saved, for read-only checks
     saved: &'a Config,
     /// The profile the edited file's root secrets belong to
@@ -226,22 +225,8 @@ impl EditCommand {
         // Parse a fresh config from the modified content to recognize new providers
         // Strip the temp header first as it's not valid TOML
         let modified_toml = Self::strip_temp_header(&modified_content);
-        let mut edited_config: Config = toml_edit::de::from_str(&modified_toml)
-            .map_err(|e| FnoxError::Config(format!("Invalid configuration after edit: {}", e)))?;
-        let edited_path = std::path::absolute(&cli.config).unwrap_or_else(|_| cli.config.clone());
-        edited_config.record_provider_layers(&edited_path, &modified_toml)?;
-        // Resolve the edited file's imports so providers defined there are available
-        // for encryption, without keeping settings the user removed in the editor
-        let config_dir = std::path::absolute(&cli.config)
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_default();
-        let mut modified_config = edited_config.with_imports(&config_dir)?;
-        // Providers that other files declare or add fields to are still needed to
-        // re-encrypt secrets, so take them from the config as it will be saved
-        // The config as saved also shows what the edit makes read-only, such as
-        // through new imports or inherited profiles
-        let saved = modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
+        let (modified_config, saved) = Self::config_for_saving(&cli.config, &modified_toml)?;
+        let (before, _) = Self::config_for_saving(&cli.config, &toml_content)?;
 
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
@@ -249,6 +234,7 @@ impl EditCommand {
                 opened: &config,
                 saved: &saved,
                 edited: &modified_config,
+                before: &before,
                 root_profile: &root_profile,
             },
             &doc,
@@ -610,7 +596,6 @@ impl EditCommand {
                     plaintext_value: None,
                     is_read_only: false,
                     provider_name: secret_config.provider().map(String::from),
-                    reference_type: None,
                     is_overridden: true,
                 });
                 continue;
@@ -623,31 +608,24 @@ impl EditCommand {
                 config.get_default_provider(&profile_stack)?
             };
 
-            let (is_read_only, resolved_provider_name, reference_type) =
-                if let Some(ref prov_name) = provider_name {
-                    let providers = config.get_providers(&profile_stack)?;
-                    if let Some(provider_config) = providers.get(prov_name) {
-                        let provider = get_provider_resolved(
-                            config,
-                            &profile_stack,
-                            prov_name,
-                            provider_config,
-                        )
-                        .await?;
-                        let capabilities = provider.capabilities();
-                        let is_read_only = capabilities.contains(&ProviderCapability::RemoteRead)
-                            && !capabilities.contains(&ProviderCapability::Encryption)
-                            && !capabilities.contains(&ProviderCapability::RemoteStorage);
-                        let reference_type = (!capabilities
-                            .contains(&ProviderCapability::Encryption))
-                        .then(|| discriminant(provider_config));
-                        (is_read_only, Some(prov_name.clone()), reference_type)
-                    } else {
-                        (false, provider_name, None)
-                    }
+            let (is_read_only, resolved_provider_name) = if let Some(ref prov_name) = provider_name
+            {
+                let providers = config.get_providers(&profile_stack)?;
+                if let Some(provider_config) = providers.get(prov_name) {
+                    let provider =
+                        get_provider_resolved(config, &profile_stack, prov_name, provider_config)
+                            .await?;
+                    let capabilities = provider.capabilities();
+                    let is_read_only = capabilities.contains(&ProviderCapability::RemoteRead)
+                        && !capabilities.contains(&ProviderCapability::Encryption)
+                        && !capabilities.contains(&ProviderCapability::RemoteStorage);
+                    (is_read_only, Some(prov_name.clone()))
                 } else {
-                    (false, None, None)
-                };
+                    (false, provider_name)
+                }
+            } else {
+                (false, None)
+            };
 
             all_secrets.push(SecretEntry {
                 profile: profile.to_string(),
@@ -656,11 +634,60 @@ impl EditCommand {
                 plaintext_value: None,
                 is_read_only,
                 provider_name: resolved_provider_name,
-                reference_type,
                 is_overridden: false,
             });
         }
         Ok(())
+    }
+
+    /// The config that re-encrypts the secrets of `content`, the text of the
+    /// file at `path`, and the config as loading would give it once saved
+    fn config_for_saving(path: &Path, content: &str) -> Result<(Config, Config)> {
+        let mut file_config: Config = toml_edit::de::from_str(content)
+            .map_err(|e| FnoxError::Config(format!("Invalid configuration after edit: {}", e)))?;
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        file_config.record_provider_layers(&absolute, content)?;
+        // Resolve the edited file's imports so providers defined there are available
+        // for encryption, without keeping settings the user removed in the editor
+        let config_dir = std::path::absolute(path)
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        let mut config = file_config.with_imports(&config_dir)?;
+        // Providers that other files declare or add fields to are still needed to
+        // re-encrypt secrets, so take them from the config as it will be saved
+        // The config as saved also shows what the edit makes read-only, such as
+        // through new imports or inherited profiles
+        let saved = config.adopt_saved_providers(path, content)?;
+        Ok((config, saved))
+    }
+
+    /// Whether the value stored for `secret` before the edit names an entry in
+    /// `provider`, as the edited file has it now. It doesn't if it was ciphertext
+    /// or plain text, or if the secret or the provider was pointed elsewhere.
+    async fn names_entry_in(
+        before: &Config,
+        profile: &[String],
+        secret: &SecretConfig,
+        provider_name: &str,
+        provider: &ProviderConfig,
+    ) -> Result<bool> {
+        let old_name = match secret.provider() {
+            Some(name) => Some(name.to_string()),
+            None => before.get_default_provider(profile)?,
+        };
+        if old_name.as_deref() != Some(provider_name) {
+            return Ok(false);
+        }
+        let providers = before.get_providers(profile)?;
+        let Some(old) = providers.get(provider_name) else {
+            return Ok(false);
+        };
+        if discriminant(old) != discriminant(provider) {
+            return Ok(false);
+        }
+        let old = get_provider_resolved(before, profile, provider_name, old).await?;
+        Ok(!old.capabilities().contains(&ProviderCapability::Encryption))
     }
 
     /// Whether another file's entry stands in the loaded config for the one
@@ -1201,19 +1228,19 @@ impl EditCommand {
                         )
                         .await?;
                         // The stored value of a remote secret names the entry that holds it.
-                        // Another provider has its own entries, so there the name starts over,
-                        // also when this edit gave the provider another type.
+                        // Another provider has its own entries, so there the name starts over.
+                        let keeps_entry = Self::names_entry_in(
+                            configs.before,
+                            &profile_stack,
+                            &secret_entry.original_config,
+                            &provider_name,
+                            provider_config,
+                        )
+                        .await?;
                         let remote_key = secret_entry
                             .original_config
                             .value()
-                            .filter(|_| {
-                                secret_entry.provider_name.as_ref() == Some(&provider_name)
-                                    && secret_entry.reference_type
-                                        == Some(discriminant(provider_config))
-                                    && !provider
-                                        .capabilities()
-                                        .contains(&ProviderCapability::Encryption)
-                            })
+                            .filter(|_| keeps_entry)
                             .unwrap_or(&key_str);
                         provider
                             .put_secret_with_options(remote_key, plaintext, options)
