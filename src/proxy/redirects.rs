@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 /// How long after the redirect a program can start the download
 const VALID: Duration = Duration::from_secs(5 * 60);
 
+/// How long the other host gets to start its answer, which it may have to put
+/// together first
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
 /// How many redirects to remember
 const MOST: usize = 256;
 
@@ -65,9 +69,13 @@ impl Redirects {
         }
     }
 
-    /// The address of a request, if an answer redirected to it.
-    pub(super) fn find(&self, host: &str, target: &str) -> Option<Url> {
-        let url = Url::parse(&format!("https://{host}{target}")).ok()?;
+    /// The address of a request, if an answer redirected to it. `authority` is
+    /// its `Host` header, with the port if there is one.
+    pub(super) fn find(&self, authority: &str, target: &str) -> Option<Url> {
+        if !target.starts_with('/') {
+            return None;
+        }
+        let url = Url::parse(&format!("https://{authority}{target}")).ok()?;
         let seen = self.seen.lock().expect("nothing panics with it");
         seen.iter()
             .any(|(at, noted)| *noted == url && at.elapsed() <= VALID)
@@ -88,19 +96,30 @@ impl Redirects {
         };
         let mut request = self.client.request(method, url);
         let lines = String::from_utf8_lossy(&head.bytes);
-        for (name, value) in lines
+        let headers: Vec<_> = lines
             .lines()
             .skip(1)
             .filter_map(|line| line.split_once(':'))
-        {
-            if PASSED_ON
-                .iter()
-                .any(|passed| name.eq_ignore_ascii_case(passed.as_str()))
+            .collect();
+        // Those that `Connection` names are only for the relay
+        let not_passed_on: Vec<_> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+            .flat_map(|(_, names)| names.split(',').map(str::trim))
+            .collect();
+        for (name, value) in &headers {
+            let is = |other: &str| name.eq_ignore_ascii_case(other);
+            if PASSED_ON.iter().any(|passed| is(passed.as_str()))
+                && !not_passed_on.iter().any(|other| is(other))
             {
-                request = request.header(name, value.trim());
+                request = request.header(*name, value.trim());
             }
         }
-        request.send().await.map_err(|error| {
+        let Ok(sent) = tokio::time::timeout(ANSWER_TIMEOUT, request.send()).await else {
+            let reason = "the direct connection failed: no answer came in time";
+            return Err((502, reason.to_string()));
+        };
+        sent.map_err(|error| {
             // The innermost error has the reason, and doesn't show the address,
             // whose query is a secret
             let error = error.without_url();

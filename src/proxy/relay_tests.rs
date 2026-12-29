@@ -309,12 +309,18 @@ async fn file_server() -> Redirects {
                     .await
                     .unwrap();
             }
+            if head.starts_with("GET /stuck") {
+                // From here on time passes at once
+                tokio::time::pause();
+                std::future::pending::<()>().await;
+            }
+            let is_head = head.starts_with("HEAD");
+            let size = if is_head { 12345 } else { head.len() };
             let answer = format!(
-                "HTTP/1.1 200 OK\r\nContent-Encoding: x-test\r\nContent-Length: {}\r\n\r\n",
-                head.len()
+                "HTTP/1.1 200 OK\r\nContent-Encoding: x-test\r\nContent-Length: {size}\r\n\r\n"
             );
             stream.write_all(answer.as_bytes()).await.unwrap();
-            if !head.starts_with("HEAD") {
+            if !is_head {
                 stream.write_all(head.as_bytes()).await.unwrap();
             }
             stream.flush().await.unwrap();
@@ -366,8 +372,15 @@ async fn fetches_what_an_answer_redirected_to_without_credentials() {
     }
     let reply = relay.send(&download.replacen("GET", "HEAD", 1)).await;
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-    assert!(reply.ends_with("\r\n\r\n"), "{reply}");
-    assert!(reply.contains("content-length: "), "{reply}");
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert!(head.contains("content-length: 12345\r\n"), "{reply}");
+    assert_eq!(body, "");
+    // A header that is only for the relay
+    let only_here = "Connection: close, range\r\nRange:";
+    let reply = relay.send(&download.replacen("Range:", only_here, 1)).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(!reply.contains("range: "), "{reply}");
+    assert!(reply.contains("user-agent: test"), "{reply}");
 
     // Nothing else there, nor the same on another host
     for (from, to) in [
@@ -375,6 +388,16 @@ async fn fetches_what_an_answer_redirected_to_without_credentials() {
         ("a%2fb", "changed"),
         ("?sig=a%2fb", ""),
         ("Host: files.example", "Host: files.example:8443"),
+        ("Host: files.example", "Host: files.example:80"),
+        // The same address, but it would be logged as the host
+        (
+            "/log?sig=a%2fb HTTP/1.1\r\nHost: files.example",
+            " HTTP/1.1\r\nHost: files.example/log?sig=a%2fb",
+        ),
+        (
+            "/log?sig=a%2fb HTTP/1.1\r\nHost: files.example",
+            "/log?sig=a%2fb HTTP/1.1\r\nHost: @files.example",
+        ),
     ] {
         let reply = relay.send(&download.replacen(from, to, 1)).await;
         assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
@@ -389,6 +412,21 @@ async fn fetches_what_an_answer_redirected_to_without_credentials() {
     assert_eq!(relay.socks("files.example").await.unwrap_err(), 2);
     // Only the request with the redirect went to `serve`
     assert_eq!(setup.log().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_download_that_never_answers_fails() {
+    let redirects = file_server().await;
+    redirects.note(b"HTTP/1.1 302 Found\r\nLocation: https://files.example/stuck");
+    let setup = Setup::start().await;
+    let relay = Relay::start_with(&setup, &Network::new(), Some(redirects));
+    let request = "GET /stuck HTTP/1.1\r\nHost: files.example\r\n\r\n";
+    let mut stream = relay.begin(request).await;
+    // Without a limit of its own, which would pass at once too
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+    assert!(reply.contains("no answer came in time"), "{reply}");
 }
 
 #[tokio::test]

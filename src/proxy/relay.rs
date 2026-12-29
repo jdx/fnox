@@ -260,10 +260,10 @@ impl ProxyRelay {
             .map(str::to_string)
             .or_else(|| head.host.clone())
             .unwrap_or_default();
-        let redirected = self
-            .redirects
-            .as_ref()
-            .and_then(|redirects| Some((redirects, redirects.find(&named, &head.target)?)));
+        let redirected = self.redirects.as_ref().and_then(|redirects| {
+            let url = redirects.find(head.authority.as_deref()?, &head.target)?;
+            Some((redirects, url))
+        });
         let opened = if head.method == "CONNECT" {
             let reason = "this socket takes plain HTTP requests or SOCKS5, not CONNECT";
             Err((403, reason.to_string()))
@@ -404,7 +404,9 @@ pub(super) struct Head {
     pub(super) bytes: Vec<u8>,
     pub(super) method: String,
     target: String,
-    /// The domain in the `Host` header
+    /// The `Host` header
+    authority: Option<String>,
+    /// The domain in it
     host: Option<String>,
 }
 
@@ -448,19 +450,22 @@ where
         }
     }
     let (method, target) = first.expect("the first line was read");
-    let host = match &hosts[..] {
-        [host] => Some(
-            host.strip_suffix(":443")
-                .or_else(|| host.strip_suffix(":80"))
-                .unwrap_or(host)
-                .to_string(),
-        ),
+    // Anything else in it could be part of an address, and get logged
+    let authority = match &hosts[..] {
+        [host] if !host.contains(['/', '\\', '?', '#', '@']) => Some(host.clone()),
         _ => None,
     };
+    let host = authority.as_ref().map(|host| {
+        host.strip_suffix(":443")
+            .or_else(|| host.strip_suffix(":80"))
+            .unwrap_or(host)
+            .to_string()
+    });
     Ok(Some(Head {
         bytes,
         method,
         target,
+        authority,
         host,
     }))
 }
