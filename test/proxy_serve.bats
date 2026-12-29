@@ -96,6 +96,11 @@ CONFIG
 	skip "could not start a local sshd: $(tail -n 3 sshd.log)"
 }
 
+# Runs a command for at most $1 seconds. macOS has no `timeout`.
+limit() {
+	perl -e 'alarm shift; exec @ARGV or exit 127' "$@"
+}
+
 # Sends requests over one login, which may take a request as arguments
 request() {
 	python3 "$BATS_TEST_DIRNAME/test_helper/serve_client.py" 127.0.0.1 "$@" -- "${SSH[@]}"
@@ -131,10 +136,10 @@ request() {
 @test "proxy accept gives the key no other access" {
 	start_sshd buildbox
 	start_serve
-	run timeout 10 "${SSH[@]}" "touch $TEST_TEMP_DIR/ran" </dev/null
+	run limit 10 "${SSH[@]}" "touch $TEST_TEMP_DIR/ran" </dev/null
 	assert_file_not_exists "$TEST_TEMP_DIR/ran"
-	run timeout 10 "${SSH[@]:0:${#SSH[@]}-1}" -N -o ExitOnForwardFailure=yes -R 0:127.0.0.1:1 127.0.0.1 </dev/null
-	# Not 124, which would mean that it stayed connected
+	run limit 10 "${SSH[@]:0:${#SSH[@]}-1}" -N -o ExitOnForwardFailure=yes -R 0:127.0.0.1:1 127.0.0.1 </dev/null
+	# Another status would mean that it stayed connected until the limit
 	assert_equal "$status" 255
 	assert_output --partial "remote port forwarding failed"
 }
@@ -161,7 +166,7 @@ request() {
 
 	# Opening this to write would wait for a reader
 	mkfifo "$SOCKET.lock"
-	run timeout 10 "$FNOX_BIN" proxy serve --socket "$SOCKET"
+	run limit 10 "$FNOX_BIN" proxy serve --socket "$SOCKET"
 	assert_failure 1
 	assert_output --partial "failed to listen"
 	rm "$SOCKET.lock"
