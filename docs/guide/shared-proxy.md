@@ -33,7 +33,14 @@ Use the same fnox version on both machines. A different one may not connect.
 
 ### 1. Write the rules
 
-Put a `fnox.toml` in a directory of its own, such as `~/fnox-proxy`:
+The token is encrypted with [age](/providers/age) here, because `serve` can then read it before anyone signs in. Create a key if you don't have one at this path, and note the public key it prints:
+
+```sh
+mkdir -p ~/.config/fnox
+age-keygen -o ~/.config/fnox/age.txt
+```
+
+Put a `fnox.toml` in a directory of its own, such as `~/fnox-proxy`, with that public key as the recipient:
 
 ```toml
 root = true
@@ -41,12 +48,12 @@ root = true
 [audit]
 enabled = true
 
-[providers.keychain]
-type = "keychain"
-service = "fnox-proxy"
+[providers.age]
+type = "age"
+recipients = ["age1..."]
 
 [secrets]
-GITHUB_TOKEN = { provider = "keychain", value = "github-token", env = false }
+GITHUB_TOKEN = { provider = "age", env = false }
 
 # Clone and fetch any repository the token can read
 [[proxy.rules]]
@@ -86,11 +93,20 @@ paths = ["/graphql", "/repos/example/app/**"]
 
 - **`machines`** names the machines a rule is for. You choose the names. A machine can't claim another's: its SSH key decides which one it is.
 - **`placeholder`** is a constant that you put in the settings on `buildbox`. It is not secret.
-- **The secret** must be readable without asking you, because `serve` reads it when it starts. Restart `serve` after you change a secret or a rule.
 
 ::: danger The rules can't limit GraphQL to a repository
 `gh pr create` and many other `gh` commands use `/graphql`. A request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
 :::
+
+Then store the token. In the same directory, run this and paste the token when it asks:
+
+```sh
+fnox set GITHUB_TOKEN
+```
+
+This adds the encrypted token to `fnox.toml`. `serve` reads it once, when it starts, so restart `serve` after you change a secret or a rule.
+
+Another [provider](/providers/overview) works too if it can return the token without asking you, whenever `serve` starts. `keychain` can on a Mac while you are signed in. On Linux it needs a Secret Service, which usually stays locked until you sign in, so `serve` can't start with it after a reboot.
 
 ### 2. Create an account for the connections
 
