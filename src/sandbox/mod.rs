@@ -1237,10 +1237,15 @@ pub fn bwrap_args(
         push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
     }
     for path in &policy.read_only {
-        // A symlink may name the registry from outside /tmp. Never bind
-        // its contents at another destination.
+        // Don't rebind a host ancestor of the registry through an alias
+        // such as .git/hooks -> /tmp after installing the fresh /tmp.
         #[cfg(target_os = "linux")]
-        if mount_point::reserved(path) {
+        if mount_point::reserved(path)
+            || mount_point::registry().is_some_and(|dir| {
+                let target = follow_links(path);
+                target != *path && dir.starts_with(target)
+            })
+        {
             continue;
         }
         if path.exists() {
@@ -2215,7 +2220,10 @@ mod tests {
         std::os::unix::fs::symlink(&registry, &alias).unwrap();
         let dangling = policy.cwd.join("dangling");
         std::os::unix::fs::symlink(registry.join("missing"), &dangling).unwrap();
-        policy.read_only = vec![registry.clone(), alias, dangling];
+        let hooks = policy.cwd.join(".git/hooks");
+        std::fs::create_dir(policy.cwd.join(".git")).unwrap();
+        std::os::unix::fs::symlink(registry.parent().unwrap(), &hooks).unwrap();
+        policy.read_only = vec![registry.clone(), alias, dangling, hooks];
         policy.hide.push(HiddenPath {
             path: registry.join("hidden"),
             is_dir: false,
