@@ -44,10 +44,13 @@ const MAX_CLAIMED_LENGTH: usize = 512;
 const MAX_GREETING_BYTES: u64 = 4096;
 const GREETING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A connection that goes this long without an answer to a ping is dropped.
-/// The ping is sent after [`PING_INTERVAL`] of silence.
-const PING_TIMEOUT: Duration = Duration::from_secs(3);
-const PING_INTERVAL: Duration = Duration::from_secs(2);
+/// A connection that goes this long without an answer to a ping is dropped. The
+/// ping can be stuck behind a large response on a slow network, so this must not
+/// be short. It only clears up here: noticing a dead link soon is up to the
+/// other machine.
+const PING_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a connection is silent before a ping
+const PING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How much of each upload may be on its way, and of all in one connection. A
 /// stalled one must not hold up the rest.
