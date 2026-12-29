@@ -556,9 +556,8 @@ mod tests {
             );
 
             let short_flags = command
-                .flags
-                .iter()
-                .filter_map(|flag| flag.flag.shorts.first().copied())
+                .flags()
+                .filter_map(|flag| flag.flag().shorts().first().copied())
                 .collect::<Vec<_>>();
             let mut sorted_short_flags = short_flags.clone();
             sorted_short_flags.sort_by_key(|short| short_key(*short));
@@ -570,10 +569,9 @@ mod tests {
             );
 
             let long_only_flags = command
-                .flags
-                .iter()
-                .filter(|flag| flag.flag.shorts.is_empty())
-                .filter_map(|flag| flag.flag.longs.first().copied())
+                .flags()
+                .filter(|flag| flag.flag().shorts().is_empty())
+                .filter_map(|flag| flag.flag().longs().first())
                 .collect::<Vec<_>>();
             let mut sorted_long_only_flags = long_only_flags.clone();
             sorted_long_only_flags.sort_unstable();
@@ -602,9 +600,8 @@ mod tests {
             .find(|command| command.cmd.name == "exec")
             .unwrap();
         let has_replace = exec
-            .flags
-            .iter()
-            .any(|flag| flag.flag.longs.contains(&"replace"));
+            .flags()
+            .any(|flag| flag.flag().longs().contains("replace"));
 
         assert_eq!(has_replace, cfg!(unix));
     }

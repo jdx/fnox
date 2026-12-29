@@ -7665,21 +7665,21 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usage-argv"
-version = "7.8.0"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "058acb40b82c5e3089bcea7c86a2eb5a77f09a4aa26368be98bdfba519c846bd"
+checksum = "733d81d8b4e7788462e664acaa6c48b75c5e60078bcb7ca491291996d41d7200"
 
 [[package]]
 name = "usage-config"
-version = "7.8.0"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b34d4ac4b4e0fa72b1fefe2a95245a67261e249e899f8c2f8871d73de36e5fce"
+checksum = "f40a1c7d3ef02e1facdf325e93933bd1fd5ac18531f80cf9a463b7d00d73e6e2"
 
 [[package]]
 name = "usage-derive"
-version = "7.8.0"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0263e5072a9395b6a446f2e46bc057524c454f04adff1a26681da2b6e283356f"
+checksum = "0999b5f5e45fd85cd3ba0b7552b12c82755f944e7430eadb1ae5fb27ada3ac7b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7688,9 +7688,9 @@ dependencies = [
 
 [[package]]
 name = "usage-rs"
-version = "7.8.0"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c57cb8bad8c029baac9726fbd6a7704ae8dfd44a95769246189dc176203fcfe6"
+checksum = "b8e57e0911a7cb55e202f21ad1ce4e43a6c417fa4e037dd7d77f97aa622e1014"
 dependencies = [
  "usage-argv",
  "usage-config",
@@ -7700,9 +7700,9 @@ dependencies = [
 
 [[package]]
 name = "usage-test"
-version = "7.8.0"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d7737c8dceadac145f180846876823b4739144421ca0e7da698b4c0599bf396"
+checksum = "716c25fb56fc0c9d3e23453690a33c831bc52edd86cd8cc2c4bda3400599f516"
 dependencies = [
  "usage-argv",
 ]
