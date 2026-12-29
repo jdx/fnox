@@ -141,11 +141,7 @@ impl AuditWriter {
                             WriterMessage::Entry(entry) => batch.push(*entry),
                             WriterMessage::Confirmed(entry, done) => {
                                 write(&mut batch, &mut failed);
-                                let written = append(&path, &[*entry]);
-                                if let Err(error) = &written {
-                                    tracing::warn!("failed to write audit log: {error}");
-                                }
-                                let _ = done.send(written.is_ok());
+                                confirm(&path, *entry, done);
                             }
                             WriterMessage::Flush(done) => {
                                 write(&mut batch, &mut failed);
@@ -193,7 +189,8 @@ impl AuditWriter {
 
     /// Appends one entry and waits until it is written. Returns `false` if it
     /// may not have been, because the write failed, the log's storage has
-    /// stalled or the writer was closed.
+    /// stalled or the writer was closed. The caller must then refuse the
+    /// request: if the log recovers, it says that the request was refused.
     pub async fn send_confirmed(&self, entry: AuditEntry) -> bool {
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
         let (done, written) = tokio::sync::oneshot::channel();
@@ -241,6 +238,27 @@ impl AuditWriter {
         wait.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or(false)
     }
+}
+
+/// Appends an entry for [`AuditWriter::send_confirmed`]. If its caller has
+/// stopped waiting, and so refused the request, the log says that instead of
+/// showing a request that was never sent as served.
+fn confirm(path: &Path, mut entry: AuditEntry, done: tokio::sync::oneshot::Sender<bool>) {
+    let write = |entry: &AuditEntry| {
+        let written = append(path, std::slice::from_ref(entry));
+        if let Err(error) = &written {
+            tracing::warn!("failed to write audit log: {error}");
+        }
+        written.is_ok()
+    };
+    if !done.is_closed() && done.send(write(&entry)).is_ok() {
+        return;
+    }
+    if let Some(request) = &mut entry.request {
+        request.injected.clear();
+        request.refused = Some("the audit log was too slow".to_string());
+    }
+    write(&entry);
 }
 
 /// The default log location: `audit.log` in the fnox state directory.
@@ -466,6 +484,46 @@ mod tests {
         assert_eq!(read.len(), 2);
         assert_eq!(read[0].request.as_ref().unwrap().injected, ["TOKEN"]);
         assert!(read[1].request.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_refused_because_the_log_stalled_is_logged_as_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.log");
+        // Opening a FIFO to write blocks until something reads it
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let writer = AuditWriter::spawn(path.clone());
+        for name in ["/writing", "/queued"] {
+            let request = AuditRequest {
+                method: "GET".into(),
+                domain: "api.example.com".into(),
+                path: name.into(),
+                injected: vec!["TOKEN".into()],
+                refused: None,
+                client: None,
+            };
+            let sent = writer.send_confirmed(request_entry(&[], request));
+            let wait = std::time::Duration::from_millis(300);
+            assert!(tokio::time::timeout(wait, sent).await.is_err());
+        }
+        // Held open for writing too, so that the reader sees no end between entries
+        let mut options = std::fs::OpenOptions::new();
+        let log = options.read(true).write(true).open(&path).unwrap();
+        let read = tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            std::io::BufReader::new(log)
+                .lines()
+                .take(3)
+                .map(|line| serde_json::from_str::<AuditEntry>(&line.unwrap()).unwrap())
+                .map(|entry| entry.request.unwrap())
+                .map(|request| (request.path, request.refused.is_some()))
+                .collect::<Vec<_>>()
+        });
+        let expected = [("/writing", false), ("/writing", true), ("/queued", true)];
+        let expected = expected.map(|(path, refused)| (path.to_string(), refused));
+        assert_eq!(read.await.unwrap(), expected);
     }
 
     #[test]

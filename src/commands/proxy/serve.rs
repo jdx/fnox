@@ -36,8 +36,9 @@ pub(super) struct ProxyServeCommand {
 
     /// Unix socket to listen on
     ///
-    /// Defaults to `proxy/serve.sock` in fnox's state directory. The user
-    /// given with `--allow-user` must be able to reach it.
+    /// Defaults to `proxy/serve.sock` in fnox's state directory. Required with
+    /// `--allow-user`, in a directory that user can reach: they can't reach the
+    /// default. Give `fnox proxy accept` the same path.
     #[usage(long, value_name = "PATH")]
     socket: Option<PathBuf>,
 }
@@ -103,6 +104,12 @@ impl ProxyServeCommand {
                     .to_string(),
             ));
         }
+        if self.allow_user.is_some() && self.socket.is_none() {
+            return Err(FnoxError::Config(
+                "`--allow-user` needs `--socket`, with a path that user can reach; give `fnox proxy accept` the same one"
+                    .to_string(),
+            ));
+        }
         // SAFETY: geteuid takes no arguments and always succeeds.
         let mut users = vec![unsafe { libc::geteuid() }];
         if let Some(name) = &self.allow_user {
@@ -115,13 +122,19 @@ impl ProxyServeCommand {
         let stop = stop_signal()
             .map_err(|error| FnoxError::Config(format!("failed to handle signals: {error}")))?;
         // Before the secrets, so that a second one started by mistake stops here
-        let (listener, _socket) = self.listen().await?;
+        let (listener, socket) = self.listen().await?;
         crate::proxy::deny_inspection();
         let Prepared {
             plans,
             guards: _guards,
             ..
         } = prepare(cli, &config, proxy_config, configs.values()).await?;
+        // Removed while this still listens: once it doesn't, a new server may
+        // have put its own socket there
+        let stop = async move {
+            stop.await;
+            drop(socket);
+        };
         let names: Vec<_> = configs.keys().map(String::as_str).collect();
         eprintln!("fnox proxy: serving {}", names.join(", "));
         let plans = configs.keys().cloned().zip(plans).collect();

@@ -154,6 +154,9 @@ request() {
 	run env FNOX_AUDIT=off "$FNOX_BIN" proxy serve --socket "$SOCKET"
 	assert_failure
 	assert_output --partial "needs the audit log"
+	run "$FNOX_BIN" proxy serve --allow-user "$(id -un)"
+	assert_failure
+	assert_output --partial "\`--allow-user\` needs \`--socket\`"
 
 	start_serve
 	run "$FNOX_BIN" proxy serve --socket "$SOCKET"
@@ -170,4 +173,27 @@ request() {
 	wait "$SERVE_PID"
 	SERVE_PID=""
 	assert_not_exists "$SOCKET"
+}
+
+@test "proxy serve can be restarted while the old one is finishing" {
+	start_serve
+	# A client that says nothing keeps the old server waiting for a moment
+	sleep 20 | "$FNOX_BIN" proxy accept --socket "$SOCKET" buildbox >/dev/null 3>&- &
+	for _ in $(seq 1 50); do
+		grep -q " connected" serve.log && break
+		sleep 0.1
+	done
+	local old="$SERVE_PID"
+	kill -TERM "$old"
+	for _ in $(seq 1 15); do
+		[[ -e $SOCKET ]] || break
+		sleep 0.1
+	done
+	assert_not_exists "$SOCKET"
+	kill -0 "$old"
+	rm serve.log
+	start_serve
+	wait "$old"
+	assert_socket_exists "$SOCKET"
+	pkill -P $$ sleep || true
 }

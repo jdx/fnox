@@ -4,6 +4,7 @@ use super::plan::*;
 use super::serve::*;
 use super::upload_tests::connect_to;
 use super::*;
+use base64::Engine as _;
 use fnox_core::audit::AuditRequest;
 use http_body_util::BodyExt;
 use hyper::client::conn::http2::SendRequest;
@@ -259,14 +260,23 @@ async fn a_credential_that_is_not_the_placeholder_is_refused() {
         assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
         assert!(reply.contains("is not a placeholder"), "{reply}");
     }
+    // A password next to a placeholder username, unless it is a known constant
+    for (password, refused) in [("stray-token", true), ("x-oauth-basic", false), ("", false)] {
+        let login =
+            base64::engine::general_purpose::STANDARD.encode(format!("placeholder-one:{password}"));
+        let headers = format!("authorization: Basic {login}\r\n");
+        let reply = one.send("localhost", "GET /both", &headers).await;
+        assert_eq!(reply.contains("is not a placeholder"), refused, "{reply}");
+        assert_eq!(reply.starts_with("HTTP/1.1 200"), !refused, "{reply}");
+    }
     // A host that needs no rule gets no login either
     let stray = "authorization: Bearer stray-token\r\n";
     let reply = one.send("127.0.0.1", "GET /", stray).await;
     assert!(reply.contains("is not a placeholder"), "{reply}");
 
     let log = setup.log().await;
-    assert_eq!(log.len(), 4);
-    assert!(log.iter().all(|entry| entry.refused.is_some()));
+    let refused = log.iter().filter(|entry| entry.refused.is_some());
+    assert_eq!((refused.count(), log.len()), (5, 7));
     assert!(!format!("{log:?}").contains("stray"));
 }
 

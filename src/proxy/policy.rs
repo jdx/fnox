@@ -528,7 +528,9 @@ impl ProxyPolicy {
             .1
             .iter()
             .zip(after.1)
-            .find(|((name, old), (_, new))| old == new && holds(name));
+            .find(|((name, old), (_, new))| {
+                holds(name) && (old == new || keeps_password(old, new))
+            });
         if let Some(((name, _), _)) = header {
             return Some(name.to_ascii_lowercase());
         }
@@ -796,6 +798,18 @@ impl Occurrences {
 fn login_to_search<'a>(value: &'a str, placeholder: &str) -> Option<BasicLogin<'a>> {
     BasicLogin::parse(value)
         .filter(|login| value.trim() != placeholder && !login.is_encoded_as(placeholder))
+}
+
+/// Whether two header values are Basic logins with the same password, so that
+/// only the username was a placeholder. An empty password is no credential, and
+/// neither is `x-oauth-basic`, which GitHub's clients send after a token.
+fn keeps_password(before: &str, after: &str) -> bool {
+    let (Some(before), Some(after)) = (BasicLogin::parse(before), BasicLogin::parse(after)) else {
+        return false;
+    };
+    before.password().is_some_and(|password| {
+        !password.is_empty() && password != b"x-oauth-basic" && after.password() == Some(password)
+    })
 }
 
 /// How often a placeholder appears in a header value, inside a Basic login or

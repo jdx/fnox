@@ -72,6 +72,12 @@ impl<'a> BasicLogin<'a> {
         }
     }
 
+    /// What follows the first colon
+    pub(super) fn password(&self) -> Option<&[u8]> {
+        let colon = self.login.iter().position(|&byte| byte == b':')?;
+        Some(&self.login[colon + 1..])
+    }
+
     /// The header value with `edits` made to the login, encoded again
     pub(super) fn edited(&self, edits: Vec<Edit>) -> String {
         format!(

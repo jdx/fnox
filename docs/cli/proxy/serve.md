@@ -26,7 +26,7 @@ Experimental: fnox has no command yet for the other machines to connect with.
 
 - **`--socket <PATH>`** — Unix socket to listen on
 
-  Defaults to `proxy/serve.sock` in fnox's state directory. The user given with `--allow-user` must be able to reach it.
+  Defaults to `proxy/serve.sock` in fnox's state directory. Required with `--allow-user`, in a directory that user can reach: they can't reach the default. Give `fnox proxy accept` the same path.
 
 - **`-h --help`** — Print help
 
