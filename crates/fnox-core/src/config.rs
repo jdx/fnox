@@ -5787,7 +5787,9 @@ DEV_INHERITED = { provider = "plain", value = "d" }
         assert_eq!(secrets["OPTED_IN"].env_mode(), EnvMode::Shell);
         assert_eq!(secrets["HIDDEN"].env_mode(), EnvMode::Never);
 
-        let dev_secrets = parsed.get_secrets(&["dev".to_string()]).unwrap();
+        let dev_secrets = parsed
+            .get_secrets_with_no_defaults(&["dev".to_string()], false)
+            .unwrap();
         assert_eq!(dev_secrets["DEV_INHERITED"].env_mode(), EnvMode::Exec);
         assert_eq!(dev_secrets["INHERITED"].env_mode(), EnvMode::Exec);
     }
