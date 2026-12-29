@@ -18,6 +18,7 @@ use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
 use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
 use crate::secret_resolver;
+use crate::settings::Settings;
 use crate::suggest::{find_similar, format_suggestions};
 
 /// Header added to temporary edit file for user reference
@@ -143,6 +144,42 @@ struct EditConfigs<'a> {
     saved: &'a Config,
     /// The profile the edited file's root secrets belong to
     root_profile: &'a str,
+    /// What opening the editor left in the environment for each profile
+    credentials: &'a Credentials,
+}
+
+/// The values of secrets that providers may read from the environment. Opening the
+/// editor resolves one profile after another, so the last one's stay set.
+#[derive(Default)]
+struct Credentials {
+    /// Each secret's variable as it was before anything was resolved
+    initial: HashMap<String, Option<std::ffi::OsString>>,
+    /// What each secret resolved to, by profile
+    resolved: HashMap<String, IndexMap<String, Option<String>>>,
+}
+
+impl Credentials {
+    /// Set the environment as it would be with only `profile` resolved
+    fn apply(&self, config: &Config, profile: &[String]) {
+        let mut profiles = config
+            .resolve_profiles(profile)
+            .unwrap_or_else(|_| profile.to_vec());
+        profiles.retain(|p| p != "default");
+        if profiles.is_empty() || !Settings::get().no_defaults {
+            profiles.insert(0, "default".to_string());
+        }
+        for (key, initial) in &self.initial {
+            let value = profiles
+                .iter()
+                .rev()
+                .find_map(|p| self.resolved.get(p)?.get(key))
+                .and_then(|value| value.as_ref().map(std::ffi::OsString::from));
+            match value.as_ref().or(initial.as_ref()) {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+    }
 }
 
 impl EditCommand {
@@ -195,7 +232,7 @@ impl EditCommand {
         }
 
         // Step 3: Decrypt/fetch the secrets
-        self.resolve_file_secrets(&config, &mut all_secrets).await?;
+        let credentials = self.resolve_file_secrets(&config, &mut all_secrets).await?;
 
         // The root secrets of a profile file such as `fnox.prod.toml` belong to
         // that profile
@@ -236,6 +273,7 @@ impl EditCommand {
                 edited: &modified_config,
                 before: &before,
                 root_profile: &root_profile,
+                credentials: &credentials,
             },
             &doc,
             &mut modified_doc,
@@ -732,30 +770,59 @@ impl EditCommand {
     /// `fnox sync` cache that no longer matches the secret it caches. Saving a
     /// change to it would bring back old values of whatever the user left alone.
     async fn check_sync_cache(
-        before: &Config,
+        configs: EditConfigs<'_>,
         profile: &[String],
         key: &str,
         secret: &SecretConfig,
         shown: Option<&str>,
     ) -> Result<()> {
-        if secret.sync.is_none() || shown.is_none() {
+        let (Some(_), Some(reference), Some(shown)) = (&secret.sync, secret.value(), shown) else {
             return Ok(());
+        };
+        // The file's own settings come first. If they are what the edit repairs, the
+        // repaired ones or those that another file overrides them with can still work.
+        let mut error = None;
+        for config in [configs.before, configs.edited, configs.opened] {
+            match Self::read_source(config, profile, secret, reference).await {
+                Ok(current) if current == shown => return Ok(()),
+                Ok(_) => {
+                    return Err(FnoxError::Config(format!(
+                        "Cannot save secret '{key}': its `fnox sync` cache, which the editor showed, is out of date. Run `fnox sync` first, or use `fnox edit {key}` to edit the current value"
+                    )));
+                }
+                Err(e) => {
+                    tracing::debug!("Cannot read the source of secret '{key}': {e}");
+                    error.get_or_insert(e);
+                }
+            }
         }
-        let mut source = secret.clone();
-        source.if_missing = Some(crate::config::IfMissing::Error);
-        source.default = None;
-        source.json_path = None;
-        source.line = None;
-        source.sync = None;
-        // Opening the editor already set the variables providers read credentials from
-        let batch = IndexMap::from([(key.to_string(), source)]);
-        let current = Self::resolve_full_value(before, profile, &batch, key).await?;
-        if current.as_deref() == shown {
-            return Ok(());
-        }
+        let error = error.map(|e| e.to_string()).unwrap_or_default();
         Err(FnoxError::Config(format!(
-            "Cannot save secret '{key}': its `fnox sync` cache, which the editor showed, is out of date. Run `fnox sync` first, or use `fnox edit {key}` to edit the current value"
+            "Cannot save secret '{key}': the editor showed its `fnox sync` cache, and checking that against the source failed: {error}"
         )))
+    }
+
+    /// Read what `reference` names now, past any cache. This asks the provider itself,
+    /// as the resolver would fall back to the environment variable.
+    async fn read_source(
+        config: &Config,
+        profile: &[String],
+        secret: &SecretConfig,
+        reference: &str,
+    ) -> Result<String> {
+        let name = match secret.provider() {
+            Some(name) => name.to_string(),
+            None => config
+                .get_default_provider(profile)?
+                .ok_or_else(|| FnoxError::Config("No provider is set".to_string()))?,
+        };
+        let providers = config.get_providers(profile)?;
+        let provider_config = providers
+            .get(&name)
+            .ok_or_else(|| FnoxError::Config(format!("Provider '{name}' not found")))?;
+        let provider = get_provider_resolved(config, profile, &name, provider_config).await?;
+        provider.refresh().await?;
+        provider.get_secret(reference).await
     }
 
     /// Set the plaintext of every secret that stores a value in the edited
@@ -766,7 +833,12 @@ impl EditCommand {
         &self,
         config: &Config,
         all_secrets: &mut [SecretEntry],
-    ) -> Result<()> {
+    ) -> Result<Credentials> {
+        let mut credentials = Credentials::default();
+        let names = config.profiles.values().flat_map(|p| p.secrets.keys());
+        for key in config.secrets.keys().chain(names) {
+            credentials.initial.insert(key.clone(), env::var_os(key));
+        }
         // Everything the loaded config holds, which also sets the environment
         // variables that providers read their credentials from
         let tables = std::iter::once(("default", &config.secrets)).chain(
@@ -842,6 +914,11 @@ impl EditCommand {
                 &selections,
             )
             .await?;
+            let mut values = resolved.clone();
+            values.extend(selections);
+            credentials
+                .resolved
+                .insert(profile_name.to_string(), values);
             resolved.extend(full_values);
             loaded.insert(profile_name, resolved);
         }
@@ -856,7 +933,7 @@ impl EditCommand {
                 .cloned()
                 .flatten();
         }
-        Ok(())
+        Ok(credentials)
     }
 
     /// Create a temporary file with decrypted secrets
@@ -1045,6 +1122,7 @@ impl EditCommand {
     ) -> Result<()> {
         let config = configs.edited;
         let profile_stack = vec![secret_profile.to_string()];
+        configs.credentials.apply(configs.opened, &profile_stack);
         // Collect keys first to avoid borrow issues when mutating
         let keys: Vec<_> = secrets_table.iter().map(|(k, _)| k.to_string()).collect();
 
@@ -1300,7 +1378,7 @@ impl EditCommand {
                 // If explicit provider is set, use it; otherwise use default provider for this secret's profile
                 tracing::debug!("Secret '{}' changed, re-encrypting", key_str);
                 Self::check_sync_cache(
-                    configs.before,
+                    configs,
                     &profile_stack,
                     &key_str,
                     &secret_entry.original_config,

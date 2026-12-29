@@ -1416,3 +1416,20 @@ SH
 	assert_success
 	refute_output --partial "sync"
 }
+
+@test "edit can repair default_provider and change a synced secret at once" {
+	write_synced same same
+	sed -e 's/^root = true/&\ndefault_provider = "missing"/' -e 's/CREDS = { provider = "plain", /CREDS = { /' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	echo 'default_provider = "plain"' >fnox.local.toml
+	cat >"$TEST_DIR/user-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed -e 's/admin/alice/' -e 's/"missing"/"plain"/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+
+	EDITOR="$TEST_DIR/user-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	rm fnox.local.toml
+	run fnox get CREDS
+	assert_output "alice"
+}

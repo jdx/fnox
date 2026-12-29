@@ -21,7 +21,7 @@ save() {
 	mv "$VAULT.new" "$VAULT"
 }
 case "$1 $2" in
-"sync ") ;;
+"sync ") if [ -e "$VAULT.server" ]; then mv "$VAULT.server" "$VAULT"; fi ;;
 "list folders") echo '[{"id": "f-prod", "name": "MyApp/Production"}, {"id": null, "name": "No Folder"}]' ;;
 "list collections") echo '[{"id": "coll-1", "name": "Team", "organizationId": "org-1"}]' ;;
 "list items") cat "$VAULT" ;;
@@ -258,6 +258,53 @@ SH
 	assert_output '{"user":"alice"}'
 	run sort -u "$BW_LOG"
 	assert_output "from-json"
+}
+
+# Usage: write_editor <sed expression>
+write_editor() {
+	printf '#!/usr/bin/env bash\nsed %q "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"\n' "$1" >"$TEST_TEMP_DIR/bin/editor"
+	chmod +x "$TEST_TEMP_DIR/bin/editor"
+}
+
+@test "fnox edit syncs the vault before it trusts a sync cache" {
+	write_config 'writable = true' '[providers.plain]' 'type = "plain"' '[secrets]' \
+		"DB = { provider = \"bw\", value = \"Database\", sync = { provider = \"plain\", value = 'admin old' } }"
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "admin old"}}]' >"$VAULT"
+	# Changed on another device
+	sed 's/old/new/' "$VAULT" >"$VAULT.server"
+	write_editor 's/value = "admin/value = "alice/'
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_failure
+	assert_output --partial "out of date"
+	run jq -r '.[].login.password' "$VAULT"
+	assert_output "admin new"
+
+	sed 's/admin old/admin new/' fnox.toml >new.toml && mv new.toml fnox.toml
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -r '.[].login.password' "$VAULT"
+	assert_output "alice new"
+}
+
+@test "fnox edit uses the credentials of the profile it saves" {
+	write_config 'writable = true' '[providers.plain]' 'type = "plain"' \
+		'[secrets]' \
+		'BW_SESSION = { provider = "plain", value = "default-session" }' \
+		'DB = { provider = "bw", value = "Database", sync = { provider = "plain", value = "admin" } }' \
+		'[profiles.dev.secrets]' \
+		'BW_SESSION = { provider = "plain", value = "dev-session" }'
+	unset FNOX_BW_SESSION BW_SESSION
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "admin"}}]' >"$VAULT"
+	sed -i.bak 's/^echo "\$\*" .*/echo "$BW_SESSION" >>"$BW_LOG"/' "$TEST_TEMP_DIR/bin/bw"
+	write_editor 's/admin/alice/'
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -r '.[].login.password' "$VAULT"
+	assert_output "alice"
+	run sort -u "$BW_LOG"
+	assert_output "default-session"
 }
 
 @test "bitwarden set refuses to choose between items with the same name" {

@@ -637,6 +637,22 @@ impl crate::providers::Provider for BitwardenProvider {
 
     /// Stores `value` in the field that reading the reference `key` returns, creating the item
     /// if no item has that exact name. Returns `key`.
+    async fn refresh(&self) -> Result<()> {
+        let mut cmd = match self.backend {
+            BitwardenBackend::Bw => self.build_bw_args_command(&["sync"])?,
+            BitwardenBackend::Rbw => {
+                let mut cmd = Command::new("rbw");
+                cmd.arg("sync");
+                if let Some(profile) = &self.profile {
+                    cmd.env("RBW_PROFILE", profile);
+                }
+                cmd
+            }
+        };
+        self.execute_command(&mut cmd).await?;
+        Ok(())
+    }
+
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
         if !self.writable {
             return Err(FnoxError::Config(
@@ -661,8 +677,7 @@ impl crate::providers::Provider for BitwardenProvider {
 
         // `bw` works on a local copy of the vault. An old one would hide an item created
         // elsewhere, or bring back old values of the fields that this write leaves alone.
-        let mut cmd = self.build_bw_args_command(&["sync"])?;
-        self.execute_command(&mut cmd).await?;
+        self.refresh().await?;
 
         let folder_id = match &self.folder {
             Some(folder) => Some(self.exact_folder_id(folder).await?),

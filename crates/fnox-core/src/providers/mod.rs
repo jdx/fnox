@@ -219,6 +219,11 @@ pub trait Provider: Send + Sync {
     /// Get a secret value from the provider (decrypt if needed)
     async fn get_secret(&self, value: &str) -> Result<String>;
 
+    /// Update the local copy that reads come from, for a provider that keeps one
+    async fn refresh(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Get multiple secrets in a batch (more efficient for some providers)
     ///
     /// Takes a slice of (key, value) tuples where:
