@@ -3,6 +3,10 @@ name: perf-pr-preflight
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+    # Without this run, perf-pr.yml does not start either, so documentation
+    # does not wait for the perf machine. Neither check is required, and the
+    # measured binary is built from none of these files.
+    paths-ignore: ["docs/**", "*.md"]
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

@@ -17,7 +17,9 @@ workflows:
         - 'jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718'
         - 'jdx/workflows@6134812fbb052ed02b9c46731bf032985d99c0ef'
         - 'namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9'
-    '.github/workflows/ci.yml': []
+    '.github/workflows/ci.yml':
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/comment-release-fixes.yml': []
     '.github/workflows/deny-advisories.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
