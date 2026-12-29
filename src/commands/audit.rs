@@ -87,7 +87,7 @@ impl AuditCommand {
                 );
             } else if let Some(r) = &e.request {
                 println!(
-                    "{}  {:<9} {} {}{}  {}  profile={}",
+                    "{}  {:<9} {} {}{}  {}{}  profile={}",
                     e.ts,
                     e.command,
                     printable(&r.method),
@@ -102,6 +102,7 @@ impl AuditCommand {
                         None if r.injected.is_empty() => "injected=-".to_string(),
                         None => format!("injected={}", r.injected.join(",")),
                     },
+                    r.client.as_ref().map(describe_client).unwrap_or_default(),
                     e.profile.join(",")
                 );
             } else {
@@ -118,6 +119,21 @@ impl AuditCommand {
         }
         Ok(())
     }
+}
+
+/// Names the machine a request came from, and what it says about the process
+/// there. That part is marked as claimed, because nothing checks it.
+fn describe_client(client: &fnox_core::audit::AuditClient) -> String {
+    let mut text = format!("  machine={}", printable(&client.machine));
+    if !client.claimed.is_empty() {
+        let claimed: Vec<_> = client
+            .claimed
+            .iter()
+            .map(|(name, value)| format!("{}={}", printable(name), printable(value)))
+            .collect();
+        text.push_str(&format!("  claimed({})", claimed.join(" ")));
+    }
+    text
 }
 
 /// Escapes control characters so a request a client crafted cannot move the

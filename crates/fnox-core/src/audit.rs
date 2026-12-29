@@ -51,6 +51,23 @@ pub struct AuditRequest {
     /// Why the proxy turned the request away. `None` for a served request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// Who sent a request to `fnox proxy serve`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<AuditClient>,
+}
+
+/// Where a request to `fnox proxy serve` came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditClient {
+    /// The machine, named by the SSH key it connected with
+    pub machine: String,
+    /// Its network address, when known
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// What the machine says about the process that sent the request. Nothing
+    /// checks it, so any process there can make it say anything.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub claimed: std::collections::BTreeMap<String, String>,
 }
 
 /// The log entry for one proxy request.
@@ -92,6 +109,7 @@ pub struct AuditWriter {
 #[derive(Debug)]
 enum WriterMessage {
     Entry(Box<AuditEntry>),
+    Confirmed(Box<AuditEntry>, tokio::sync::oneshot::Sender<bool>),
     Flush(std::sync::mpsc::SyncSender<bool>),
 }
 
@@ -121,6 +139,10 @@ impl AuditWriter {
                     for message in pending {
                         match message {
                             WriterMessage::Entry(entry) => batch.push(*entry),
+                            WriterMessage::Confirmed(entry, done) => {
+                                write(&mut batch, &mut failed);
+                                failed |= !confirm(&path, *entry, done);
+                            }
                             WriterMessage::Flush(done) => {
                                 write(&mut batch, &mut failed);
                                 let _ = done.send(!std::mem::take(&mut failed));
@@ -165,6 +187,31 @@ impl AuditWriter {
         }
     }
 
+    /// Appends one entry and waits until it is written. Returns `false` if it
+    /// may not have been, because the write failed, the log's storage has
+    /// stalled or the writer was closed. The caller must then refuse the
+    /// request: if the log recovers, it says that the request was refused.
+    pub async fn send_confirmed(&self, entry: AuditEntry) -> bool {
+        const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+        let (done, mut written) = tokio::sync::oneshot::channel();
+        {
+            let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+            let message = WriterMessage::Confirmed(Box::new(entry), done);
+            if *closed || self.queue.try_send(message).is_err() {
+                return false;
+            }
+        }
+        match tokio::time::timeout(TIMEOUT, &mut written).await {
+            Ok(outcome) => outcome.unwrap_or(false),
+            Err(_) => {
+                // The answer may have come just now. Once this is closed the
+                // writer can't send one, and corrects the entry instead.
+                written.close();
+                written.try_recv().unwrap_or(false)
+            }
+        }
+    }
+
     /// Stops accepting entries, then waits like [`flush`](AuditWriter::flush).
     /// Every entry accepted before the call is covered by the wait; later ones
     /// are refused by [`send`](AuditWriter::send) instead of queued where a
@@ -199,6 +246,34 @@ impl AuditWriter {
         wait.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or(false)
     }
+}
+
+/// Appends an entry for [`AuditWriter::send_confirmed`]. If its caller has
+/// stopped waiting, and so refused the request, the log says that instead of
+/// showing a request that was never sent as served. Returns whether every write
+/// worked.
+fn confirm(path: &Path, mut entry: AuditEntry, done: tokio::sync::oneshot::Sender<bool>) -> bool {
+    let write = |entry: &AuditEntry| {
+        let written = append(path, std::slice::from_ref(entry));
+        if let Err(error) = &written {
+            tracing::warn!("failed to write audit log: {error}");
+        }
+        written.is_ok()
+    };
+    let mut all_written = true;
+    if !done.is_closed() {
+        let written = write(&entry);
+        if done.send(written).is_ok() {
+            return written;
+        }
+        all_written = written;
+    }
+    // Still names the secrets, so that a search for one that finds the entry
+    // above finds its correction too
+    if let Some(request) = &mut entry.request {
+        request.refused = Some("the audit log was too slow".to_string());
+    }
+    all_written & write(&entry)
 }
 
 /// The default log location: `audit.log` in the fnox state directory.
@@ -411,6 +486,7 @@ mod tests {
                 path: "/v1".into(),
                 injected: vec!["TOKEN".into()],
                 refused: None,
+                client: None,
             },
         );
         let old = r#"{"ts":"t","command":"get","profile":[],"config":"c","secret":"A","provider":null,"cached":false}"#;
@@ -423,6 +499,58 @@ mod tests {
         assert_eq!(read.len(), 2);
         assert_eq!(read[0].request.as_ref().unwrap().injected, ["TOKEN"]);
         assert!(read[1].request.is_none());
+    }
+
+    #[tokio::test]
+    async fn flush_reports_a_confirmed_write_that_failed() {
+        // A directory can't be appended to
+        let dir = tempfile::tempdir().unwrap();
+        let writer = AuditWriter::spawn(dir.path().to_path_buf());
+        assert!(!writer.send_confirmed(entry("A", "proxy")).await);
+        let timeout = std::time::Duration::from_secs(5);
+        assert!(!writer.flush(timeout));
+        assert!(writer.flush(timeout));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_refused_because_the_log_stalled_is_logged_as_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.log");
+        // Opening a FIFO to write blocks until something reads it
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let writer = AuditWriter::spawn(path.clone());
+        for name in ["/writing", "/queued"] {
+            let request = AuditRequest {
+                method: "GET".into(),
+                domain: "api.example.com".into(),
+                path: name.into(),
+                injected: vec!["TOKEN".into()],
+                refused: None,
+                client: None,
+            };
+            let sent = writer.send_confirmed(request_entry(&[], request));
+            let wait = std::time::Duration::from_millis(300);
+            assert!(tokio::time::timeout(wait, sent).await.is_err());
+        }
+        // Held open for writing too, so that the reader sees no end between entries
+        let mut options = std::fs::OpenOptions::new();
+        let log = options.read(true).write(true).open(&path).unwrap();
+        let read = tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            std::io::BufReader::new(log)
+                .lines()
+                .take(3)
+                .map(|line| serde_json::from_str::<AuditEntry>(&line.unwrap()).unwrap())
+                .map(|entry| entry.request.unwrap())
+                .inspect(|request| assert_eq!(request.injected, ["TOKEN"]))
+                .map(|request| (request.path, request.refused.is_some()))
+                .collect::<Vec<_>>()
+        });
+        let expected = [("/writing", false), ("/writing", true), ("/queued", true)];
+        let expected = expected.map(|(path, refused)| (path.to_string(), refused));
+        assert_eq!(read.await.unwrap(), expected);
     }
 
     #[test]
@@ -439,6 +567,7 @@ mod tests {
                     path: "/".into(),
                     injected: Vec::new(),
                     refused: None,
+                    client: None,
                 },
             )
         };

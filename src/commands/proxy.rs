@@ -8,6 +8,7 @@ use crate::secret_session::SecretSession;
 use indexmap::IndexMap;
 use std::process::Stdio;
 
+mod serve;
 mod ssh;
 
 pub(crate) const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
@@ -113,7 +114,8 @@ pub(crate) const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
 /// real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not
 /// sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh`
 /// keeps the proxy here and runs the command, sandboxed, on another machine.
-/// Every subcommand requires a `[proxy]` table.
+/// `fnox proxy serve` runs one proxy that several machines share. Every
+/// subcommand except `accept` requires a `[proxy]` table.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox proxy rules", header = "Check the rules"),
@@ -130,6 +132,7 @@ pub struct ProxyCommand {
 
 #[derive(Debug, usage_rs::Subcommands)]
 enum ProxySubcommand {
+    Accept(serve::ProxyAcceptCommand),
     /// Print the effective proxy rules
     ///
     /// Validates the `[proxy]` table and prints its egress mode, audit setting,
@@ -146,6 +149,7 @@ enum ProxySubcommand {
     )]
     Rules,
     Run(ProxyRunCommand),
+    Serve(serve::ProxyServeCommand),
     Ssh(ssh::ProxySshCommand),
 }
 
@@ -216,11 +220,22 @@ impl ProxyCommand {
     pub(crate) fn serves_connections(&self) -> bool {
         matches!(
             self.command,
-            ProxySubcommand::Run(_) | ProxySubcommand::Ssh(_)
+            ProxySubcommand::Run(_)
+                | ProxySubcommand::Ssh(_)
+                | ProxySubcommand::Serve(_)
+                | ProxySubcommand::Accept(_)
         )
     }
 
+    /// Whether this is `accept`, which must work for a user without a config
+    pub(crate) fn is_accept(&self) -> bool {
+        matches!(self.command, ProxySubcommand::Accept(_))
+    }
+
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+        if let ProxySubcommand::Accept(command) = &self.command {
+            return command.run().await;
+        }
         let proxy = config.proxy.as_ref().ok_or_else(|| {
             FnoxError::Config(
                 "No [proxy] configuration found; add one or more [[proxy.rules]]".to_string(),
@@ -233,6 +248,8 @@ impl ProxyCommand {
             }
             ProxySubcommand::Run(command) => command.run(cli, config).await,
             ProxySubcommand::Ssh(command) => command.run(cli, config).await,
+            ProxySubcommand::Serve(command) => command.run(cli, config).await,
+            ProxySubcommand::Accept(_) => unreachable!("handled above"),
         }
     }
 }
@@ -273,12 +290,17 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
             .or_else(|| credential.clone())
             .unwrap_or_else(|| name.clone());
         println!(
-            "{name} -> https://{} methods={methods} paths={paths} {} env={env}{}",
+            "{name} -> https://{} methods={methods} paths={paths} {} env={env}{}{}",
             rule.domain,
             crate::proxy::target_label(rule),
             credential
                 .map(|credential| format!(" credential={credential}"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if rule.machines.is_empty() {
+                String::new()
+            } else {
+                format!(" machines={}", rule.machines.join(","))
+            }
         );
     }
     Ok(())
@@ -381,7 +403,8 @@ fn collect_requested_secrets(
 
 /// A proxy that is ready to start, and what its command must not inherit.
 struct Prepared {
-    plan: ProxyPlan,
+    /// One for each config that [`prepare`] was given
+    plans: Vec<ProxyPlan>,
     session: std::sync::Arc<SecretSession>,
     profile: Vec<String>,
     /// Variables to remove from the environment of whatever fnox starts
@@ -396,8 +419,14 @@ struct LeaseGuards {
     _env: crate::lease::TempEnvGuard,
 }
 
-/// Resolves what the rules need and builds the proxy's plan.
-async fn prepare(cli: &Cli, config: &Config, proxy_config: &ProxyConfig) -> Result<Prepared> {
+/// Resolves what the rules of `proxy_config` need, and builds a plan for each
+/// of `scopes`, which have some of its rules each.
+async fn prepare(
+    cli: &Cli,
+    config: &Config,
+    proxy_config: &ProxyConfig,
+    scopes: impl IntoIterator<Item = &ProxyConfig>,
+) -> Result<Prepared> {
     let profile = Config::get_profiles(&cli.profile);
     let all_secrets = config.get_secrets(&profile)?;
     let leases = config.get_leases(&profile)?;
@@ -466,37 +495,44 @@ async fn prepare(cli: &Cli, config: &Config, proxy_config: &ProxyConfig) -> Resu
             crate::lease::EncryptionProviderResult::NotConfigured => None,
         }
     };
-    let plan = ProxyPlan::with_leases(
-        proxy_config,
-        &values,
-        &leases,
-        crate::proxy::LeaseSetup {
-            ledger: Some(crate::lease::project_dir_from_config(config, &cli.config)),
-            encryption,
-            // The parent credentials fnox resolved, and the ones a lease
-            // backend reads from fnox's own environment instead
-            hidden: lease_values
-                .values()
-                .flatten()
-                .cloned()
-                .chain(rule_leases.values().flat_map(|lease| {
-                    lease
-                        .consumed_env_vars()
-                        .iter()
-                        .filter_map(|key| crate::env::var(key).ok())
-                }))
-                .collect(),
-        },
-    )?;
+    // The parent credentials fnox resolved, and the ones a lease backend
+    // reads from fnox's own environment instead
+    let hidden: Vec<String> = lease_values
+        .values()
+        .flatten()
+        .cloned()
+        .chain(rule_leases.values().flat_map(|lease| {
+            lease
+                .consumed_env_vars()
+                .iter()
+                .filter_map(|key| crate::env::var(key).ok())
+        }))
+        .collect();
     let session = std::sync::Arc::new(session);
-    plan.set_session(session.clone());
-    if fnox_core::audit::is_enabled(config) {
-        plan.set_audit_log(fnox_core::audit::log_path(config), profile.clone());
+    let audit_log = fnox_core::audit::is_enabled(config).then(|| {
+        let path = fnox_core::audit::log_path(config);
+        std::sync::Arc::new(fnox_core::audit::AuditWriter::spawn(path))
+    });
+    let mut plans = Vec::new();
+    for scope in scopes {
+        let setup = crate::proxy::LeaseSetup {
+            ledger: Some(crate::lease::project_dir_from_config(config, &cli.config)),
+            encryption: encryption.clone(),
+            hidden: hidden.clone(),
+        };
+        let plan = ProxyPlan::with_leases(scope, &values, &leases, setup)?;
+        plan.set_session(session.clone());
+        if let Some(writer) = &audit_log {
+            plan.set_audit_log(writer.clone(), profile.clone());
+        }
+        plans.push(plan);
     }
     // Resolving later (a pending secret, or an MCP tool) must not prompt:
     // the child owns the terminal now
     crate::env::set_non_interactive(true);
-    for secret in plan.pending() {
+    let pending: std::collections::BTreeSet<_> =
+        plans.iter().flat_map(|plan| plan.pending()).collect();
+    for secret in pending {
         tracing::warn!(
             "fnox proxy: '{secret}' is not set; requests that need it are refused until it is (for example, run `fnox set {secret}`)"
         );
@@ -522,7 +558,7 @@ async fn prepare(cli: &Cli, config: &Config, proxy_config: &ProxyConfig) -> Resu
         scrub.extend(lease.consumed_env_vars().iter().map(|key| key.to_string()));
     }
     Ok(Prepared {
-        plan,
+        plans,
         session,
         profile,
         scrub,
@@ -598,12 +634,13 @@ impl ProxyRunCommand {
         // Before any secret is resolved into this process's memory.
         crate::proxy::deny_inspection();
         let Prepared {
-            plan,
+            mut plans,
             session,
             profile,
             scrub,
             guards: _guards,
-        } = prepare(cli, &config, proxy_config).await?;
+        } = prepare(cli, &config, proxy_config, [proxy_config]).await?;
+        let plan = plans.remove(0);
         plan.set_mcp_service(mcp_service(
             session,
             config.mcp.clone().unwrap_or_default(),

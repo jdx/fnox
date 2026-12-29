@@ -9,6 +9,7 @@ fn config() -> ProxyConfig {
         egress: ProxyEgress::Strict,
         audit: false,
         rules: vec![ProxyRule {
+            machines: Vec::new(),
             secret: Some("GITHUB_TOKEN".to_string()),
             lease: None,
             credential: None,
@@ -65,10 +66,9 @@ async fn proxy_trust_bundle_includes_native_roots_and_session_ca() {
 async fn malformed_tls_request_receives_http_error() {
     let (mut client, mut server) = tokio::io::duplex(1024);
     let policy = policy().policy;
-    let task =
-        tokio::spawn(
-            async move { proxy_http_request(&mut server, "api.github.com", &policy).await },
-        );
+    let task = tokio::spawn(async move {
+        proxy_http_request(&mut server, "api.github.com", &policy, None).await
+    });
 
     client
         .write_all(b"not an HTTP request\r\n\r\n")
@@ -97,10 +97,9 @@ async fn proxy_response_to_post_with_limit(body_len: usize, limit: Option<u64>) 
     )
     .unwrap()
     .policy;
-    let task =
-        tokio::spawn(
-            async move { proxy_http_request(&mut server, "api.github.com", &policy).await },
-        );
+    let task = tokio::spawn(async move {
+        proxy_http_request(&mut server, "api.github.com", &policy, None).await
+    });
     let head = format!(
         "POST /repos/example/fnox HTTP/1.1\r\nhost: api.github.com\r\ncontent-length: {body_len}\r\n\r\n"
     );
@@ -178,6 +177,7 @@ fn redacts_overlapping_values_without_scanning_placeholders() {
     let mut config = config();
     config.rules[0].placeholder = Some("placeholder-with-token".to_string());
     config.rules.push(ProxyRule {
+        machines: Vec::new(),
         secret: Some("SHORT_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -264,10 +264,9 @@ async fn refusal_for_repeated_placeholder(paths: Vec<String>, target: &str) -> S
     )
     .unwrap()
     .policy;
-    let task =
-        tokio::spawn(
-            async move { proxy_http_request(&mut server, "api.github.com", &policy).await },
-        );
+    let task = tokio::spawn(async move {
+        proxy_http_request(&mut server, "api.github.com", &policy, None).await
+    });
     let head = format!(
         "GET {target} HTTP/1.1\r\nhost: api.github.com\r\nauthorization: ghp_placeholder ghp_placeholder\r\n\r\n"
     );
@@ -311,6 +310,7 @@ fn rules_with_paths_refuse_encoded_separators() {
 fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
     let mut config = config();
     config.rules.push(ProxyRule {
+        machines: Vec::new(),
         secret: Some("OTHER_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -349,6 +349,7 @@ fn sibling_rules_allow_any_matching_route() {
     let mut config = config();
     config.rules[0].paths = vec!["/repos/example/issues/**".to_string()];
     config.rules.push(ProxyRule {
+        machines: Vec::new(),
         secret: Some("GITHUB_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -422,6 +423,7 @@ fn rejects_zero_max_body_bytes() {
 fn rejects_overlapping_placeholders() {
     let mut config = config();
     config.rules.push(ProxyRule {
+        machines: Vec::new(),
         secret: Some("OTHER_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -459,6 +461,7 @@ fn plan_with(rules: Vec<ProxyRule>, value: &str) -> Result<ProxyPlan> {
 
 fn query_rule(domain: &str, query: &str) -> ProxyRule {
     ProxyRule {
+        machines: Vec::new(),
         secret: Some("API_KEY".to_string()),
         lease: None,
         credential: None,
@@ -1577,6 +1580,7 @@ fn a_forgotten_value_is_pending_and_stays_redacted() {
 
 fn lease_rule(lease: &str, credential: Option<&str>) -> ProxyRule {
     ProxyRule {
+        machines: Vec::new(),
         secret: None,
         lease: Some(lease.to_string()),
         credential: credential.map(str::to_string),
@@ -1980,7 +1984,7 @@ fn audit_log_receives_proxied_and_refused_requests() {
     policy
         .audit_log
         .set(super::policy::AuditSink {
-            writer: fnox_core::audit::AuditWriter::spawn(log.clone()),
+            writer: Arc::new(fnox_core::audit::AuditWriter::spawn(log.clone())),
             profile: vec!["default".to_string()],
         })
         .unwrap();
@@ -1989,14 +1993,22 @@ fn audit_log_receives_proxied_and_refused_requests() {
         "api.github.com",
         "/repos/example/x",
         &["GITHUB_TOKEN".into()],
+        None,
     );
-    policy.audit_refused("POST", "evil.example", Some("/x"), "no rule");
-    policy.audit_proxied("GET", "api.github.com", "/repos/example/real-token", &[]);
+    policy.audit_refused("POST", "evil.example", Some("/x"), "no rule", None);
+    policy.audit_proxied(
+        "GET",
+        "api.github.com",
+        "/repos/example/real-token",
+        &[],
+        None,
+    );
     policy.audit_refused(
         "POST",
         "evil.example",
         Some("/real-token"),
         "bad real-token",
+        None,
     );
 
     // Shutdown waits for the writer thread, which appends in the background
@@ -2033,7 +2045,7 @@ async fn shutdown_does_not_wait_for_idle_connections_and_keeps_audit_entries() {
     policy_mut
         .audit_log
         .set(super::policy::AuditSink {
-            writer: fnox_core::audit::AuditWriter::spawn(log.clone()),
+            writer: Arc::new(fnox_core::audit::AuditWriter::spawn(log.clone())),
             profile: vec!["default".to_string()],
         })
         .unwrap();
@@ -2071,7 +2083,7 @@ async fn requests_after_shutdown_are_not_queued_to_the_closed_audit_log() {
     policy_mut
         .audit_log
         .set(super::policy::AuditSink {
-            writer: fnox_core::audit::AuditWriter::spawn(log.clone()),
+            writer: Arc::new(fnox_core::audit::AuditWriter::spawn(log.clone())),
             profile: vec!["default".to_string()],
         })
         .unwrap();
@@ -2082,8 +2094,8 @@ async fn requests_after_shutdown_are_not_queued_to_the_closed_audit_log() {
     running.shutdown().await;
     // A handler that outlived the grace period records after the final flush;
     // the closed log refuses it, so it is reported on stderr, not queued
-    policy.audit_refused("GET", "api.github.com:443", Some("/late"), "late");
-    policy.audit_proxied("GET", "api.github.com", "/late", &[]);
+    policy.audit_refused("GET", "api.github.com:443", Some("/late"), "late", None);
+    policy.audit_proxied("GET", "api.github.com", "/late", &[], None);
     let sink = policy.audit_log.get().unwrap();
     assert!(!sink.record_for_test());
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -2178,6 +2190,7 @@ fn an_encoded_login_that_spells_a_placeholder_does_not_hold_it() {
     ] {
         let mut config = config();
         config.rules.push(ProxyRule {
+            machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             placeholder: Some("QUJD".to_string()),
             ..config.rules[0].clone()
@@ -2237,6 +2250,7 @@ fn a_placeholder_in_a_basic_login_gets_every_check() {
     let mut config = config();
     // An allowed route that takes no credential
     config.rules.push(ProxyRule {
+        machines: Vec::new(),
         secret: Some("OTHER".to_string()),
         paths: vec!["/open/**".to_string()],
         placeholder: Some("other-one".to_string()),
@@ -2355,6 +2369,7 @@ fn encoding_a_login_again_does_not_spell_another_placeholder() {
         let mut config = config();
         config.rules[0].placeholder = Some("first_placeholder".to_string());
         config.rules.push(ProxyRule {
+            machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             header: Some("x-key".to_string()),
             // How `AAA` starts a login
@@ -2407,6 +2422,7 @@ fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
         let mut config = config();
         config.rules[0].placeholder = Some("one".to_string());
         config.rules.push(ProxyRule {
+            machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             placeholder: Some("ab-cd".to_string()),
             ..config.rules[0].clone()
@@ -2436,6 +2452,7 @@ fn a_query_value_next_to_other_text_does_not_spell_another_placeholder() {
         config.rules[0].query = Some("q".to_string());
         config.rules[0].placeholder = Some("P1".to_string());
         config.rules.push(ProxyRule {
+            machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             placeholder: Some("abZ".to_string()),
             ..config.rules[0].clone()

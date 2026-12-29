@@ -2795,8 +2795,15 @@
           },
           "default": []
         },
+        "machines": {
+          "description": "Machines `fnox proxy serve` applies this rule to, by the names given to\n`fnox proxy accept`. Required there; other commands ignore it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "placeholder": {
-          "description": "Placeholder passed to the child. A unique value is generated when omitted.",
+          "description": "Placeholder passed to the child. A unique value is generated when\nomitted. `fnox proxy serve` requires one.",
           "type": ["string", "null"]
         }
       },

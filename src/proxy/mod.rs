@@ -43,6 +43,10 @@ mod leases;
 mod plan;
 mod policy;
 mod remote;
+#[cfg(unix)]
+mod serve;
+#[cfg(all(test, unix))]
+mod serve_tests;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -69,6 +73,8 @@ pub use policy::target_label;
 #[cfg(unix)]
 pub use remote::RemoteLink;
 pub use remote::{LINK_HOST, RemoteSandbox, RemoteSession, RemoteStart};
+#[cfg(unix)]
+pub use serve::{ProxyServer, configs_by_machine, greet_server};
 pub use server::{ProxyEndpoint, ProxyListener, RunningProxy};
 
 fn proxy_error(message: impl Into<String>) -> FnoxError {

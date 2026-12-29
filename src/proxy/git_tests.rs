@@ -65,6 +65,7 @@ impl Forge {
 
         let config = ProxyConfig {
             rules: vec![ProxyRule {
+                machines: Vec::new(),
                 secret: Some("FORGE_TOKEN".to_string()),
                 lease: None,
                 credential: None,

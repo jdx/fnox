@@ -60,7 +60,26 @@ pub fn validate_config(config: &ProxyConfig) -> Result<()> {
     if config.max_body_bytes == Some(0) {
         return Err(proxy_error("max_body_bytes must be greater than zero"));
     }
+    for machine in config.rules.iter().flat_map(|rule| &rule.machines) {
+        check_machine_name(machine)?;
+    }
     Ok(())
+}
+
+/// Checks a machine's name, which ends up in log lines and messages
+pub(super) fn check_machine_name(name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
+    if valid {
+        return Ok(());
+    }
+    Err(proxy_error(format!(
+        "machine name '{}' is not valid; use up to 64 letters, digits, '-', '_' and '.'",
+        name.escape_default()
+    )))
 }
 
 impl ProxyPlan {
@@ -69,13 +88,11 @@ impl ProxyPlan {
         self.policy.values.set_session(session);
     }
 
-    /// Append request records to the `[audit]` log at `path` instead of
+    /// Append request records to the `[audit]` log with `writer` instead of
     /// printing them on stderr
-    pub fn set_audit_log(&self, path: std::path::PathBuf, profile: Vec<String>) {
-        let _ = self.policy.audit_log.set(super::policy::AuditSink {
-            writer: fnox_core::audit::AuditWriter::spawn(path),
-            profile,
-        });
+    pub fn set_audit_log(&self, writer: Arc<fnox_core::audit::AuditWriter>, profile: Vec<String>) {
+        let sink = super::policy::AuditSink { writer, profile };
+        let _ = self.policy.audit_log.set(sink);
     }
 
     /// Rule secrets that have no value yet

@@ -3,6 +3,7 @@
 
 use super::basic::{BasicLogin, Edit, Position, splice};
 use super::*;
+use fnox_core::audit::AuditClient;
 
 /// What a rule injects: a secret, or one credential of a lease the proxy
 /// mints
@@ -116,7 +117,7 @@ impl PreparedRule {
 /// Queue to the thread that appends request records to the audit log
 #[derive(Debug)]
 pub(super) struct AuditSink {
-    pub(super) writer: fnox_core::audit::AuditWriter,
+    pub(super) writer: Arc<fnox_core::audit::AuditWriter>,
     pub(super) profile: Vec<String>,
 }
 
@@ -129,6 +130,7 @@ impl AuditSink {
             path: "/".into(),
             injected: Vec::new(),
             refused: None,
+            client: None,
         })
     }
 
@@ -415,6 +417,7 @@ impl ProxyPolicy {
         destination: &str,
         path: Option<&str>,
         reason: &str,
+        client: Option<&AuditClient>,
     ) {
         if !self.audit {
             return;
@@ -434,6 +437,7 @@ impl ProxyPolicy {
                 path: path.clone().unwrap_or_default(),
                 injected: Vec::new(),
                 refused: Some(reason.to_string()),
+                client: client.cloned(),
             })
         });
         if recorded {
@@ -451,6 +455,7 @@ impl ProxyPolicy {
         domain: &str,
         path: &str,
         injected: &[String],
+        client: Option<&AuditClient>,
     ) {
         if !self.audit {
             return;
@@ -464,12 +469,107 @@ impl ProxyPolicy {
                 path: path.to_string(),
                 injected: injected.to_vec(),
                 refused: None,
+                client: client.cloned(),
             })
         });
         if recorded {
             tracing::debug!(target: "fnox::proxy", method, domain, path, injected = ?injected, "proxied request");
         } else {
             tracing::info!(target: "fnox::proxy", method, domain, path, injected = ?injected, "proxied request");
+        }
+    }
+
+    /// As [`Self::audit_proxied`], but for a request to `fnox proxy serve`,
+    /// which must not be forwarded unless this returns true.
+    pub(super) async fn audit_served(
+        &self,
+        method: &str,
+        domain: &str,
+        path: &str,
+        injected: &[String],
+        client: &AuditClient,
+    ) -> bool {
+        let Some(sink) = self.audit_log.get() else {
+            return false;
+        };
+        let request = fnox_core::audit::AuditRequest {
+            method: method.to_string(),
+            domain: domain.to_string(),
+            path: redact_string(path, &self.redactions()),
+            injected: injected.to_vec(),
+            refused: None,
+            client: Some(client.clone()),
+        };
+        let entry = fnox_core::audit::request_entry(&sink.profile, request);
+        sink.writer.send_confirmed(entry).await
+    }
+
+    /// The header or query parameter in which a request that
+    /// [`Self::authorize`] changed from `before` to `after` still has a
+    /// credential of its own, where a rule for `domain` would put one.
+    pub(super) fn own_credential(
+        &self,
+        domain: &str,
+        before: (&reqwest::Url, &[(String, String)]),
+        after: (&reqwest::Url, &[(String, String)]),
+    ) -> Option<String> {
+        let rules = || {
+            self.rules
+                .iter()
+                .filter(|rule| domain_matches(&rule.domain, domain))
+        };
+        let holds = |header: &str| {
+            header.eq_ignore_ascii_case(DEFAULT_HEADER)
+                || rules().any(|rule| {
+                    matches!(&rule.target, Target::Header(name) if header.eq_ignore_ascii_case(name))
+                })
+        };
+        let header = before
+            .1
+            .iter()
+            .zip(after.1)
+            .find(|((name, old), (_, new))| {
+                holds(name) && (old == new || keeps_password(old, new))
+            });
+        if let Some(((name, _), _)) = header {
+            return Some(name.to_ascii_lowercase());
+        }
+        before
+            .0
+            .query_pairs()
+            .zip(after.0.query_pairs())
+            .find_map(|((name, old), (_, new))| {
+                let holds = rules()
+                    .any(|rule| matches!(&rule.target, Target::Query(target) if *target == name));
+                (holds && old == new).then(|| name.into_owned())
+            })
+    }
+
+    /// Revokes the leases the proxy minted and finishes writing its log
+    pub(super) async fn finish(self: Arc<Self>) {
+        self.revoke_leases().await;
+        self.close_log().await;
+    }
+
+    pub(super) async fn revoke_leases(&self) {
+        self.leases.revoke_all(&self.values).await;
+    }
+
+    /// Finishes writing the log. Policies that share a writer need only one call.
+    pub(super) async fn close_log(self: Arc<Self>) {
+        // The caller may `process::exit` next; queued audit records must be on disk
+        if self.audit_log.get().is_some() {
+            let policy = self.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(sink) = policy.audit_log.get()
+                    && !sink.writer.close(std::time::Duration::from_secs(3))
+                {
+                    tracing::warn!(
+                        "fnox proxy: could not finish writing the audit log; recent request records may be missing"
+                    );
+                }
+            })
+            .await;
         }
     }
 
@@ -707,6 +807,18 @@ impl Occurrences {
 fn login_to_search<'a>(value: &'a str, placeholder: &str) -> Option<BasicLogin<'a>> {
     BasicLogin::parse(value)
         .filter(|login| value.trim() != placeholder && !login.is_encoded_as(placeholder))
+}
+
+/// Whether two header values are Basic logins with the same password, so that
+/// only the username was a placeholder. An empty password is no credential, and
+/// neither is `x-oauth-basic`, which GitHub's clients send after a token.
+fn keeps_password(before: &str, after: &str) -> bool {
+    let (Some(before), Some(after)) = (BasicLogin::parse(before), BasicLogin::parse(after)) else {
+        return false;
+    };
+    before.password().is_some_and(|password| {
+        !password.is_empty() && password != b"x-oauth-basic" && after.password() == Some(password)
+    })
 }
 
 /// How often a placeholder appears in a header value, inside a Basic login or

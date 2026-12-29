@@ -110,12 +110,13 @@ impl ProxySshCommand {
         // The proxy serves no MCP here: those tools can return real values
         // and run commands on this machine.
         let Prepared {
-            plan,
+            mut plans,
             profile,
             scrub,
             guards,
             ..
-        } = prepare(cli, &config, proxy_config).await?;
+        } = prepare(cli, &config, proxy_config, [proxy_config]).await?;
+        let plan = plans.remove(0);
         let session = std::sync::Arc::new(RemoteSession::default());
         plan.set_remote_session(session.clone());
         let placeholders = plan.child_env.clone();

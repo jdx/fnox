@@ -244,21 +244,7 @@ impl RunningProxy {
             let _ = shutdown.send(());
         }
         let _ = (&mut self.task).await;
-        self.policy.leases.revoke_all(&self.policy.values).await;
-        // The caller may `process::exit` next; queued audit records must be on disk
-        if self.policy.audit_log.get().is_some() {
-            let policy = self.policy.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Some(sink) = policy.audit_log.get()
-                    && !sink.writer.close(std::time::Duration::from_secs(3))
-                {
-                    tracing::warn!(
-                        "fnox proxy: could not finish writing the audit log; recent request records may be missing"
-                    );
-                }
-            })
-            .await;
-        }
+        self.policy.clone().finish().await;
     }
 }
 
@@ -323,6 +309,7 @@ where
                         &head.target,
                         None,
                         "missing proxy credentials",
+                        None,
                     );
                     return Ok(());
                 }
@@ -333,7 +320,7 @@ where
             Some(credentials) if policy.accepts_credentials(credentials) => break head,
             Some(_) => {
                 let reason = "invalid proxy credentials";
-                policy.audit_refused(&head.method, &head.target, None, reason);
+                policy.audit_refused(&head.method, &head.target, None, reason, None);
                 write_auth_required(reader.get_mut(), true).await?;
                 return Ok(());
             }
@@ -342,7 +329,7 @@ where
         attempts += 1;
         if attempts >= MAX_AUTH_ATTEMPTS {
             let reason = "missing proxy credentials";
-            policy.audit_refused(&head.method, &head.target, None, reason);
+            policy.audit_refused(&head.method, &head.target, None, reason, None);
             write_auth_required(reader.get_mut(), true).await?;
             return Ok(());
         }
@@ -353,14 +340,20 @@ where
     let mut stream = reader.into_inner();
     if head.method != "CONNECT" {
         let reason = "HTTPS CONNECT is required";
-        policy.audit_refused(&head.method, &head.target, None, reason);
+        policy.audit_refused(&head.method, &head.target, None, reason, None);
         write_error(&mut stream, 400, reason).await?;
         return Ok(());
     }
     let (domain, port) = parse_connect_target(&head.target)?;
     if domain == MCP_HOST {
         let Some(service) = policy.mcp.get() else {
-            policy.audit_refused("CONNECT", &head.target, None, "MCP is not served here");
+            policy.audit_refused(
+                "CONNECT",
+                &head.target,
+                None,
+                "MCP is not served here",
+                None,
+            );
             return write_error(&mut stream, 404, "MCP is not served here").await;
         };
         stream
@@ -374,7 +367,7 @@ where
         // The command could ask too, so only the first connection, made
         // before the command starts, gets the link.
         let Some(session) = policy.remote.get().filter(|session| session.claim()) else {
-            policy.audit_refused("CONNECT", &head.target, None, "no remote is expected");
+            policy.audit_refused("CONNECT", &head.target, None, "no remote is expected", None);
             return write_error(&mut stream, 404, "no remote is expected").await;
         };
         stream
@@ -385,7 +378,7 @@ where
         return Ok(());
     }
     let refuse = async |stream: &mut S, status: u16, reason: &str| {
-        policy.audit_refused("CONNECT", &head.target, None, reason);
+        policy.audit_refused("CONNECT", &head.target, None, reason, None);
         write_error(stream, status, reason).await
     };
 
@@ -444,7 +437,7 @@ where
         .accept(stream)
         .await
         .map_err(|error| proxy_error(format!("client TLS handshake failed: {error}")))?;
-    let result = proxy_http_request(&mut tls, &domain, &policy).await;
+    let result = proxy_http_request(&mut tls, &domain, &policy, None).await;
     if let Err(error) = tls.shutdown().await {
         if result.is_ok() {
             return Err(proxy_error(format!(
@@ -474,6 +467,7 @@ pub(super) async fn proxy_http_request<S>(
     stream: &mut S,
     domain: &str,
     policy: &ProxyPolicy,
+    served: Option<&fnox_core::audit::AuditClient>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -497,7 +491,7 @@ where
         return reject(stream, unread, error.status(), &error.to_string()).await;
     }
     let refuse = async |stream: &mut _, body, path: &str, reason: &str| {
-        policy.audit_refused(&request.method, domain, Some(path), reason);
+        policy.audit_refused(&request.method, domain, Some(path), reason, served);
         reject(stream, (!waits).then_some(body), 403, reason).await
     };
     if has_rewritable_path(&request.target) {
@@ -518,15 +512,37 @@ where
         return refuse(stream, body, &path, reason).await;
     }
     let mut headers = request.headers.clone();
+    let original_url = url.clone();
     policy
         .refresh_pending(domain, &request.method, &url, &headers)
         .await;
-    let injected = match policy.authorize(domain, &request.method, &mut url, &mut headers) {
-        Ok(injected) => injected,
-        Err(error) => return refuse(stream, body, &path, &error.to_string()).await,
+    // `fnox proxy serve` has no tunnels: it forwards these without credentials
+    let injected = if served.is_some() && !policy.has_domain(domain) && policy.allows_tunnel(domain)
+    {
+        Vec::new()
+    } else {
+        match policy.authorize(domain, &request.method, &mut url, &mut headers) {
+            Ok(injected) => injected,
+            Err(error) => return refuse(stream, body, &path, &error.to_string()).await,
+        }
     };
 
-    policy.audit_proxied(&request.method, domain, &path, &injected);
+    if let Some(client) = served {
+        let before = (&original_url, &request.headers[..]);
+        if let Some(place) = policy.own_credential(domain, before, (&url, &headers)) {
+            let reason = format!("the credential in '{place}' is not a placeholder");
+            return refuse(stream, body, &path, &reason).await;
+        }
+        if !policy
+            .audit_served(&request.method, domain, &path, &injected, client)
+            .await
+        {
+            let reason = "refused because the request could not be written to the audit log";
+            return reject(stream, (!waits).then_some(body), 503, reason).await;
+        }
+    } else {
+        policy.audit_proxied(&request.method, domain, &path, &injected, None);
+    }
 
     let method = match Method::from_bytes(request.method.as_bytes()) {
         Ok(method) => method,
@@ -785,6 +801,7 @@ where
         413 => "Content Too Large",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let body = format!("{message}\n");
