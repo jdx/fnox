@@ -5,13 +5,18 @@ name: perf-pr-closed
 # often for hours, so most pull requests merge before their turn, and nobody
 # reads the comparison after that. main is measured by perf.yml either way.
 #
+# A push drops it too, since it measures a commit that is no longer the head.
+# perf-pr.yml starts the new measurement later, once perf-pr-preflight.yml has
+# finished. When the pull request now changes only documentation, preflight does
+# not run and nothing else would cancel the old measurement.
+#
 # Starting this run is all it takes: it joins the concurrency group that
 # perf-pr.yml uses for the same pull request, which cancels the run waiting or
 # measuring there. The job is always skipped, so this uses no runner. If the
 # group in perf-pr.yml changes, change it here too.
 on:
   pull_request:
-    types: [closed]
+    types: [closed, synchronize]
 
 permissions: {}
 
