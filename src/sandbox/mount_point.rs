@@ -28,21 +28,25 @@ fn registry_path(base: &Path, uid: u32) -> io::Result<PathBuf> {
         else {
             continue;
         };
+        // Ignore aliases such as -00, which must not tie the real -0.
+        if name.to_str() != Some(format!("{prefix}{index}").as_str()) {
+            continue;
+        }
         let meta = match entry.metadata() {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        if meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0 {
-            if existing.is_some() {
-                return Err(io::Error::other("multiple bwrap mount point directories"));
-            }
-            existing = Some(entry.path());
+        // A writable /tmp allows unrelated sibling directories. Prefer
+        // the oldest private directory, breaking ties by canonical index.
+        if meta.is_dir() && meta.uid() == uid && meta.mode() & 0o777 == 0o700 {
+            let candidate = (meta.created().ok(), index);
+            existing = Some(existing.map_or(candidate, |old| std::cmp::min(old, candidate)));
         }
         occupied.insert(index);
     }
-    if let Some(existing) = existing {
-        return Ok(existing);
+    if let Some((_, index)) = existing {
+        return Ok(base.join(format!("{prefix}{index}")));
     }
     let index = (0..).find(|i| !occupied.contains(i)).unwrap();
     Ok(base.join(format!("{prefix}{index}")))
@@ -66,6 +70,12 @@ fn a_foreign_entry_cannot_displace_an_active_registry() {
     let second = registry_path(root.path(), uid).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&second).unwrap();
     fs::remove_file(first).unwrap();
+    for suffix in ["00", "2", "999"] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(root.path().join(format!("fnox-bwrap-{uid}-{suffix}")))
+            .unwrap();
+    }
     assert_eq!(registry_path(root.path(), uid).unwrap(), second);
 }
 
