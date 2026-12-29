@@ -1076,6 +1076,7 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
         .filter_map(|path| writable_mount_target(path, policy))
+        .filter(|path| !path.starts_with(mount_point::registry()))
         .collect::<std::collections::BTreeSet<_>>();
     let mut points = Vec::new();
     for path in paths {
@@ -1197,14 +1198,6 @@ pub fn bwrap_args(
     for path in &policy.writable {
         push(&[s("--bind"), path.as_os_str(), path.as_os_str()]);
     }
-    // An explicit writable bind of /tmp can re-expose the host registry.
-    #[cfg(target_os = "linux")]
-    {
-        let registry = mount_point::registry();
-        if !hidden_by_tmpfs(&registry, policy) {
-            push(&[s("--tmpfs"), registry.as_os_str()]);
-        }
-    }
     // A plain `--bind` mounts without device access. A device unplugged since
     // the policy was built is skipped, like any other missing one.
     for path in &policy.devices {
@@ -1214,6 +1207,12 @@ pub fn bwrap_args(
         push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
     }
     for path in &policy.read_only {
+        // A symlink may name the registry from outside /tmp. Never bind
+        // its contents at another destination.
+        #[cfg(target_os = "linux")]
+        if canonicalize_lossy(path).starts_with(mount_point::registry()) {
+            continue;
+        }
         if path.exists() {
             push(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]);
         } else if writable_mount_target(path, policy).is_some() {
@@ -1253,6 +1252,14 @@ pub fn bwrap_args(
             push(&[s("--tmpfs"), hidden.path.as_os_str()]);
         } else {
             push(&[s("--ro-bind"), s("/dev/null"), hidden.path.as_os_str()]);
+        }
+    }
+    // Mask the host registry last, after all binds that could expose /tmp.
+    #[cfg(target_os = "linux")]
+    {
+        let registry = mount_point::registry();
+        if !hidden_by_tmpfs(&registry, policy) {
+            push(&[s("--tmpfs"), registry.as_os_str()]);
         }
     }
     push(&[s("--chdir"), policy.cwd.as_os_str(), s("--")]);
@@ -2151,6 +2158,24 @@ mod tests {
         let registry = mount_point::registry();
         assert!(registry.is_dir());
         assert!(position(&argv(&policy), &["--tmpfs", registry.to_str().unwrap()]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_only_aliases_cannot_rebind_the_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let registry = mount_point::registry();
+        let alias = policy.cwd.join("alias");
+        std::os::unix::fs::symlink(&registry, &alias).unwrap();
+        policy.read_only = vec![registry.clone(), alias];
+        let _points = prepare_mount_points(&policy).unwrap();
+        let args = argv(&policy);
+        for path in &policy.read_only {
+            let path = path.to_str().unwrap();
+            assert!(position(&args, &["--ro-bind", path, path]).is_none());
+        }
+        assert!(position(&args, &["--tmpfs", registry.to_str().unwrap()]).is_some());
     }
 
     #[cfg(target_os = "linux")]
