@@ -2118,7 +2118,7 @@ mod tests {
         let policy = project(root.path(), &[], &config);
         let private = policy.cwd.join("private");
         std::fs::write(&private, "").unwrap();
-        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
         let points = prepare_mount_points(&policy).unwrap();
         assert!(
             position(
