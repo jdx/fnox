@@ -24,11 +24,10 @@ use tokio::sync::oneshot;
 use tokio_rustls::TlsAcceptor;
 
 use crate::local_http::{
-    HttpReadError, HttpRequest, MAX_HEADER_BYTES, constant_time_eq, read_http_request_limited,
-    read_line_limited,
+    BodyFraming, BodyReader, HttpReadError, MAX_HEADER_BYTES, constant_time_eq,
+    read_http_request_head, read_line_limited,
 };
 
-const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_HEADER: &str = "authorization";
 /// Clients such as git first connect without credentials and retry after a
 /// 407 on the same connection; give up after this many unauthenticated tries.
@@ -47,6 +46,9 @@ mod remote;
 mod server;
 #[cfg(test)]
 mod tests;
+mod upload;
+#[cfg(test)]
+mod upload_tests;
 mod values;
 
 use ca::*;

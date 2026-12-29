@@ -1,7 +1,10 @@
 //! Accepting client connections, CONNECT tunnels, and forwarding
 //! intercepted HTTP requests.
 
+use super::upload::*;
 use super::*;
+use futures::FutureExt;
+use futures::future::FusedFuture;
 
 /// Where the proxy accepts clients.
 pub enum ProxyListener {
@@ -475,49 +478,52 @@ pub(super) async fn proxy_http_request<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let request = match read_http_request(stream, policy.max_body_bytes).await {
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::with_capacity(16 * 1024, reader);
+    let stream = &mut writer;
+    let request = match read_http_request_head(&mut reader).await {
         Ok(request) => request,
-        Err(error) => {
-            write_error(stream, error.status(), &error.to_string()).await?;
-            return Ok(());
-        }
+        Err(error) => return write_error(stream, error.status(), &error.to_string()).await,
     };
-    let refuse = async |stream: &mut S, path: &str, reason: &str| {
+    let framing = request.framing;
+    // Such a client sends its body only once it is told to
+    let waits = framing != BodyFraming::Length(0)
+        && request.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("expect") && value.eq_ignore_ascii_case("100-continue")
+        });
+    let body = BodyReader::new(reader, framing, policy.max_body_bytes);
+    if let Err(error) = body.check_length() {
+        let unread = (!waits).then_some(body);
+        return reject(stream, unread, error.status(), &error.to_string()).await;
+    }
+    let refuse = async |stream: &mut _, body, path: &str, reason: &str| {
         policy.audit_refused(&request.method, domain, Some(path), reason);
-        write_error(stream, 403, reason).await
+        reject(stream, (!waits).then_some(body), 403, reason).await
     };
     if has_rewritable_path(&request.target) {
         let path = request.target.split('?').next().unwrap_or_default();
-        return refuse(stream, path, "request path contains an ambiguous encoding").await;
+        let reason = "request path contains an ambiguous encoding";
+        return refuse(stream, body, path, reason).await;
     }
     let mut url = match reqwest::Url::parse(&format!("https://{domain}{}", request.target)) {
         Ok(url) => url,
         Err(error) => {
-            write_error(
-                stream,
-                400,
-                &format!("request used an invalid URL: {error}"),
-            )
-            .await?;
-            return Ok(());
+            let reason = format!("request used an invalid URL: {error}");
+            return reject(stream, (!waits).then_some(body), 400, &reason).await;
         }
     };
     let path = url.path().to_string();
     if url.host_str() != Some(domain) {
-        return refuse(
-            stream,
-            &path,
-            "request URL changed the approved destination",
-        )
-        .await;
+        let reason = "request URL changed the approved destination";
+        return refuse(stream, body, &path, reason).await;
     }
-    let mut headers = request.headers;
+    let mut headers = request.headers.clone();
     policy
         .refresh_pending(domain, &request.method, &url, &headers)
         .await;
     let injected = match policy.authorize(domain, &request.method, &mut url, &mut headers) {
         Ok(injected) => injected,
-        Err(error) => return refuse(stream, &path, &error.to_string()).await,
+        Err(error) => return refuse(stream, body, &path, &error.to_string()).await,
     };
 
     policy.audit_proxied(&request.method, domain, &path, &injected);
@@ -525,28 +531,73 @@ where
     let method = match Method::from_bytes(request.method.as_bytes()) {
         Ok(method) => method,
         Err(_) => {
-            write_error(stream, 400, "request used an invalid HTTP method").await?;
-            return Ok(());
+            return reject(
+                stream,
+                (!waits).then_some(body),
+                400,
+                "request used an invalid HTTP method",
+            )
+            .await;
         }
     };
     let mut outbound = policy
         .client
         .request(method, url)
-        .header("accept-encoding", "identity")
-        .body(request.body);
+        .header("accept-encoding", "identity");
     for (name, value) in headers {
-        if is_hop_by_hop_header(&name) || name.eq_ignore_ascii_case("accept-encoding") {
+        if is_hop_by_hop_header(&name)
+            || name.eq_ignore_ascii_case("accept-encoding")
+            // Answered here, below
+            || name.eq_ignore_ascii_case("expect")
+        {
             continue;
         }
         outbound = outbound.header(&name, &value);
     }
-    let mut response = match outbound.send().await {
+    let (upstream, pieces) = streamed_body();
+    outbound = if framing == BodyFraming::Length(0) {
+        outbound.body(Vec::new())
+    } else {
+        // Without it the body is sent chunked
+        if let BodyFraming::Length(length) = framing {
+            outbound = outbound.header("content-length", length);
+        }
+        outbound.body(pieces)
+    };
+    if waits {
+        write_flushed(stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+    }
+    let (progress, watching) = tokio::sync::watch::channel(Progress::Unanswered);
+    let mut upload = std::pin::pin!(send_body(body, upstream, watching).fuse());
+    let mut sending = std::pin::pin!(outbound.send());
+    let sent = loop {
+        tokio::select! {
+            // The server may answer before it has the whole body
+            sent = &mut sending => break sent,
+            uploaded = &mut upload, if !upload.is_terminated() => {
+                if let Err((error, body)) = uploaded {
+                    // The upstream request fails too: its body never ends
+                    tracing::debug!("request body from the client failed: {error}");
+                    let unread = matches!(error, HttpReadError::BodyTooLarge { .. }).then_some(body);
+                    return reject(stream, unread, error.status(), &error.to_string()).await;
+                }
+            }
+        }
+    };
+    // `answer_during` must not poll it again once it has ended
+    let upload = async {
+        if upload.is_terminated() {
+            return Ok(());
+        }
+        upload.await
+    };
+    let mut response = match sent {
         Ok(response) => response,
         Err(error) => {
             // reqwest errors embed the request URL, which can carry a query secret.
             tracing::debug!("upstream request failed: {}", error.without_url());
-            write_error(stream, 502, "upstream request failed").await?;
-            return Ok(());
+            let answer = write_error(stream, 502, "upstream request failed");
+            return answer_during(answer, upload, &progress).await;
         }
     };
     let status = response.status();
@@ -555,24 +606,23 @@ where
         .get("content-encoding")
         .is_some_and(|value| value != "identity")
     {
-        write_error(
+        let answer = write_error(
             stream,
             502,
             "upstream returned an encoded response that cannot be safely redacted",
-        )
-        .await?;
-        return Ok(());
+        );
+        return answer_during(answer, upload, &progress).await;
     }
     let has_body = method_has_response_body(&request.method, status);
-    write_streamed_response(
+    let answer = write_streamed_response(
         stream,
         status,
         &response_headers,
         has_body,
         || policy.redactions(),
         &mut response,
-    )
-    .await
+    );
+    answer_during(answer, upload, &progress).await
 }
 
 /// Whether a response to `method` with `status` carries a body to frame.
@@ -690,16 +740,6 @@ where
     stream.flush().await.map_err(write_failed)
 }
 
-pub(super) async fn read_http_request<S>(
-    stream: &mut S,
-    max_body: usize,
-) -> std::result::Result<HttpRequest, HttpReadError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    read_http_request_limited(stream, max_body).await
-}
-
 pub(super) fn is_hop_by_hop_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
@@ -752,8 +792,5 @@ where
         "HTTP/1.1 {status} {reason}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
-    stream
-        .write_all(response.as_bytes())
-        .await
-        .map_err(|error| proxy_error(format!("failed to write proxy error: {error}")))
+    write_flushed(stream, response.as_bytes()).await
 }

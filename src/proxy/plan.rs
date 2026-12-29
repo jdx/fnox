@@ -274,11 +274,7 @@ impl ProxyPlan {
                 egress: config.egress,
                 audit: config.audit,
                 audit_log: std::sync::OnceLock::new(),
-                max_body_bytes: config
-                    .max_body_bytes
-                    .map_or(super::DEFAULT_MAX_BODY_BYTES, |bytes| {
-                        usize::try_from(bytes).unwrap_or(usize::MAX)
-                    }),
+                max_body_bytes: config.max_body_bytes,
                 rules: prepared,
                 allow_domains: config
                     .allow_domains

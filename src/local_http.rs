@@ -3,7 +3,7 @@
 //!
 //! Errors are plain messages; each caller wraps them in its own error.
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 
 /// Largest request line plus headers that is read
 pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -12,7 +12,7 @@ pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub(crate) enum HttpReadError {
     /// The body is larger than the caller allows (413)
-    BodyTooLarge { limit: usize },
+    BodyTooLarge { limit: u64 },
     /// The request line and headers are larger than [`MAX_HEADER_BYTES`] (431)
     HeadersTooLarge,
     /// Anything else the client sent wrong, or a dropped connection (400)
@@ -79,7 +79,25 @@ pub(crate) struct HttpRequest {
     pub(crate) body: Vec<u8>,
 }
 
-/// Read one HTTP/1.1 request whose body is at most `max_body` bytes
+/// A request's line and headers, read by [`read_http_request_head`]
+pub(crate) struct HttpRequestHead {
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) framing: BodyFraming,
+}
+
+/// How a request says where its body ends
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyFraming {
+    /// `Content-Length`, or 0 without one
+    Length(u64),
+    /// `Transfer-Encoding: chunked`
+    Chunked,
+}
+
+/// Read one HTTP/1.1 request whose body has a `Content-Length` of at most
+/// `max_body` bytes
 pub(crate) async fn read_http_request_limited<S>(
     stream: &mut S,
     max_body: usize,
@@ -88,7 +106,32 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut reader = BufReader::new(stream);
-    let request_line = read_line_limited(&mut reader, MAX_HEADER_BYTES).await?;
+    let head = read_http_request_head(&mut reader).await?;
+    if head.framing == BodyFraming::Chunked {
+        return Err(http_error("chunked request bodies are not supported here"));
+    }
+    let mut incoming = BodyReader::new(reader, head.framing, Some(max_body as u64));
+    incoming.check_length()?;
+    let mut body = Vec::new();
+    while let Some(piece) = incoming.next().await? {
+        body.extend(piece);
+    }
+    Ok(HttpRequest {
+        method: head.method,
+        target: head.target,
+        headers: head.headers,
+        body,
+    })
+}
+
+/// Read one HTTP/1.1 request up to its body, which [`BodyReader`] reads
+pub(crate) async fn read_http_request_head<R>(
+    reader: &mut R,
+) -> Result<HttpRequestHead, HttpReadError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let request_line = read_line_limited(reader, MAX_HEADER_BYTES).await?;
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_ascii_uppercase();
     let target = parts.next().unwrap_or_default().to_string();
@@ -100,8 +143,9 @@ where
     let mut headers = Vec::new();
     let mut header_bytes = request_line.len();
     let mut content_length = None;
+    let mut chunked = false;
     loop {
-        let line = read_line_limited(&mut reader, MAX_HEADER_BYTES - header_bytes).await?;
+        let line = read_line_limited(reader, MAX_HEADER_BYTES - header_bytes).await?;
         header_bytes += line.len();
         if line == "\r\n" || line == "\n" {
             break;
@@ -109,7 +153,7 @@ where
         let (name, value) = line
             .split_once(':')
             .ok_or_else(|| http_error("invalid HTTP header"))?;
-        let value = value.trim().to_string();
+        let (name, value) = (name.trim().to_string(), value.trim().to_string());
         if name.eq_ignore_ascii_case("content-length") {
             let length = value
                 .parse()
@@ -119,32 +163,159 @@ where
             }
         }
         if name.eq_ignore_ascii_case("transfer-encoding") {
+            if !value.eq_ignore_ascii_case("chunked") {
+                return Err(http_error(
+                    "only the chunked transfer-encoding is supported",
+                ));
+            }
+            if std::mem::replace(&mut chunked, true) {
+                return Err(http_error("duplicate transfer-encoding"));
+            }
+        }
+        headers.push((name, value));
+    }
+    let framing = match (chunked, content_length) {
+        // Two servers could disagree about where such a request ends
+        (true, Some(_)) => {
             return Err(http_error(
-                "chunked request bodies are not supported in this first proxy version",
+                "request has both content-length and transfer-encoding",
             ));
         }
-        headers.push((name.trim().to_string(), value));
-    }
-    if content_length.is_none() && matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
-        return Err(http_error(format!(
-            "{method} requests must include content-length"
-        )));
-    }
-    let content_length = content_length.unwrap_or(0);
-    if content_length > max_body {
-        return Err(HttpReadError::BodyTooLarge { limit: max_body });
-    }
-    let mut body = vec![0; content_length];
-    reader
-        .read_exact(&mut body)
-        .await
-        .map_err(|error| http_error(format!("failed to read request body: {error}")))?;
-    Ok(HttpRequest {
+        (true, None) => BodyFraming::Chunked,
+        (false, None) if matches!(method.as_str(), "POST" | "PUT" | "PATCH") => {
+            return Err(http_error(format!(
+                "{method} requests must include content-length or be chunked"
+            )));
+        }
+        (false, length) => BodyFraming::Length(length.unwrap_or(0)),
+    };
+    Ok(HttpRequestHead {
         method,
         target,
         headers,
-        body,
+        framing,
     })
+}
+
+/// Reads a request body piece by piece, without its framing
+pub(crate) struct BodyReader<R> {
+    reader: R,
+    /// Bytes left in the body, or in the current chunk if it is chunked
+    remaining: u64,
+    /// `None` unless the body is chunked
+    chunks: Option<ChunkState>,
+    limit: Option<u64>,
+}
+
+struct ChunkState {
+    /// Bytes in the chunks announced so far
+    total: u64,
+    /// Whether the line break after a chunk's data is still to be read
+    in_chunk: bool,
+    ended: bool,
+}
+
+impl<R: AsyncBufRead + Unpin> BodyReader<R> {
+    pub(crate) fn new(reader: R, framing: BodyFraming, limit: Option<u64>) -> Self {
+        let (remaining, chunks) = match framing {
+            BodyFraming::Length(length) => (length, None),
+            BodyFraming::Chunked => {
+                let state = ChunkState {
+                    total: 0,
+                    in_chunk: false,
+                    ended: false,
+                };
+                (0, Some(state))
+            }
+        };
+        Self {
+            reader,
+            remaining,
+            chunks,
+            limit,
+        }
+    }
+
+    /// Fails if the headers or the chunks so far announce a body larger than
+    /// the limit
+    pub(crate) fn check_length(&self) -> Result<(), HttpReadError> {
+        let size = self.chunks.as_ref().map_or(self.remaining, |s| s.total);
+        match self.limit {
+            Some(limit) if size > limit => Err(HttpReadError::BodyTooLarge { limit }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Lets a body that is only read to be dropped be any size
+    pub(crate) fn lift_limit(&mut self) {
+        self.limit = None;
+    }
+
+    /// The next bytes of the body, never empty, or `None` once it is complete
+    pub(crate) async fn next(&mut self) -> Result<Option<Vec<u8>>, HttpReadError> {
+        if self.remaining == 0 && !self.next_chunk().await? {
+            return Ok(None);
+        }
+        let available = self
+            .reader
+            .fill_buf()
+            .await
+            .map_err(|error| http_error(format!("failed to read request body: {error}")))?;
+        if available.is_empty() {
+            return Err(http_error("connection closed while reading request body"));
+        }
+        let size = available
+            .len()
+            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+        let piece = available[..size].to_vec();
+        self.reader.consume(size);
+        self.remaining -= size as u64;
+        Ok(Some(piece))
+    }
+
+    /// Reads up to the next chunk's data. False if the body is complete.
+    async fn next_chunk(&mut self) -> Result<bool, HttpReadError> {
+        let Some(state) = &mut self.chunks else {
+            return Ok(false);
+        };
+        if state.ended {
+            return Ok(false);
+        }
+        if std::mem::take(&mut state.in_chunk) {
+            let line = read_line_limited(&mut self.reader, MAX_HEADER_BYTES).await?;
+            if line != "\r\n" && line != "\n" {
+                return Err(http_error("invalid chunk in request body"));
+            }
+        }
+        let line = read_line_limited(&mut self.reader, MAX_HEADER_BYTES).await?;
+        // Extensions may follow the size
+        let size = line.split(';').next().unwrap_or_default().trim();
+        // `from_str_radix` would also take a sign
+        if !size.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(http_error("invalid chunk size in request body"));
+        }
+        let size = u64::from_str_radix(size, 16)
+            .map_err(|_| http_error("invalid chunk size in request body"))?;
+        if size == 0 {
+            // Trailers, which are dropped
+            let mut trailer_bytes = 0;
+            loop {
+                let line =
+                    read_line_limited(&mut self.reader, MAX_HEADER_BYTES - trailer_bytes).await?;
+                trailer_bytes += line.len();
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            state.ended = true;
+            return Ok(false);
+        }
+        state.in_chunk = true;
+        state.total = state.total.saturating_add(size);
+        self.remaining = size;
+        self.check_length()?;
+        Ok(true)
+    }
 }
 
 pub(crate) async fn read_line_limited<R>(
@@ -152,7 +323,7 @@ pub(crate) async fn read_line_limited<R>(
     remaining: usize,
 ) -> Result<String, HttpReadError>
 where
-    R: tokio::io::AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin,
 {
     if remaining == 0 {
         return Err(HttpReadError::HeadersTooLarge);
