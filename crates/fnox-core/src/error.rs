@@ -1253,4 +1253,152 @@ mod tests {
             other => panic!("Expected ProviderCliFailed, got {:?}", other),
         }
     }
+
+    #[test]
+    fn diagnostic_dynamic_help_and_urls() {
+        let profile_err = FnoxError::ProfileNotFound {
+            profile: "prod".into(),
+            available_profiles: vec!["default".into(), "staging".into()],
+        };
+        assert_eq!(
+            profile_err.code().as_deref(),
+            Some("fnox::profile::not_found")
+        );
+        assert_eq!(
+            profile_err.help().as_deref(),
+            Some("Available profiles: default, staging")
+        );
+        assert_eq!(
+            profile_err.url().as_deref(),
+            Some("https://fnox.jdx.dev/guide/profiles")
+        );
+
+        let secret_err = FnoxError::SecretNotFound {
+            key: "API_KEY".into(),
+            profile: "dev".into(),
+            config_path: None,
+            suggestion: Some("Did you mean 'API_TOKEN'?".into()),
+        };
+        let secret_help = secret_err.help().expect("SecretNotFound has help");
+        assert!(secret_help.contains("Did you mean 'API_TOKEN'?"));
+        assert!(secret_help.contains("fnox init"));
+        assert!(secret_help.contains("fnox set API_KEY <value> -P dev"));
+
+        let provider_err = FnoxError::ProviderNotConfigured {
+            provider: "vault".into(),
+            profile: "prod".into(),
+            config_path: Some(std::path::PathBuf::from("/tmp/fnox.toml")),
+            suggestion: Some("Did you mean 'age'?".into()),
+        };
+        let provider_help = provider_err.help().expect("ProviderNotConfigured has help");
+        assert!(provider_help.contains("Did you mean 'age'?"));
+        assert!(provider_help.contains("[profiles.prod.providers.vault]"));
+        assert!(provider_help.contains("Edit: /tmp/fnox.toml"));
+
+        let age_err = FnoxError::AgeIdentityNotFound {
+            path: std::path::PathBuf::from("/tmp/age.txt"),
+        };
+        assert!(
+            age_err
+                .help()
+                .expect("AgeIdentityNotFound has help")
+                .contains("age-keygen -o ")
+        );
+        assert_eq!(
+            age_err.url().as_deref(),
+            Some("https://github.com/FiloSottile/age")
+        );
+
+        let empty_hint = FnoxError::ProviderApiError {
+            provider: "test".into(),
+            details: "boom".into(),
+            hint: String::new(),
+            url: String::new(),
+        };
+        assert!(empty_hint.help().is_none());
+        assert!(empty_hint.url().is_none());
+    }
+
+    #[test]
+    fn diagnostic_source_backed_variants_expose_source_and_labels() {
+        let src = Source::new("fnox.toml", "default_provider = \"missing\"\n");
+        let span = Span::new(20, 7);
+
+        let cases: Vec<(FnoxError, &str, &str)> = vec![
+            (
+                FnoxError::ConfigParseErrorWithSource {
+                    message: "bad toml".into(),
+                    src: src.clone(),
+                    span,
+                },
+                "fnox::config::invalid_toml",
+                "parse error here",
+            ),
+            (
+                FnoxError::ProviderNotConfiguredWithSource {
+                    provider: "missing".into(),
+                    profile: "default".into(),
+                    suggestion: None,
+                    src: src.clone(),
+                    span,
+                },
+                "fnox::provider::not_configured",
+                "provider 'missing' referenced here",
+            ),
+            (
+                FnoxError::DefaultProviderNotFoundWithSource {
+                    provider: "missing".into(),
+                    profile: "default".into(),
+                    src: src.clone(),
+                    span,
+                },
+                "fnox::config::default_provider_not_found",
+                "default_provider 'missing' set here, but no such provider exists",
+            ),
+            (
+                FnoxError::ImportParseErrorWithSource {
+                    format: "JSON".into(),
+                    details: "unexpected token".into(),
+                    src: src.clone(),
+                    span,
+                },
+                "fnox::import::parse_failed",
+                "parse error here",
+            ),
+        ];
+
+        for (err, expected_code, expected_label) in cases {
+            assert_eq!(err.code().as_deref(), Some(expected_code));
+            assert_eq!(
+                err.source_code().map(Source::name),
+                Some("fnox.toml"),
+                "expected source_code for {expected_code}"
+            );
+            let labels = err.labels();
+            assert_eq!(labels.len(), 1);
+            assert_eq!(labels[0].span, span);
+            assert!(labels[0].primary);
+            assert_eq!(labels[0].message.as_deref(), Some(expected_label));
+        }
+    }
+
+    #[test]
+    fn diagnostic_validation_failed_exposes_related_issues() {
+        let err = FnoxError::ConfigValidationFailed {
+            issues: vec![
+                ValidationIssue::with_help("first issue", "fix first"),
+                ValidationIssue::with_help("second issue", "fix second"),
+            ],
+        };
+        assert_eq!(
+            err.code().as_deref(),
+            Some("fnox::config::validation_failed")
+        );
+        let related = err.related();
+        assert_eq!(related.len(), 2);
+        assert_eq!(related[0].to_string(), "first issue");
+        assert_eq!(related[0].help().as_deref(), Some("fix first"));
+        assert_eq!(related[1].to_string(), "second issue");
+        assert_eq!(related[1].help().as_deref(), Some("fix second"));
+    }
 }
