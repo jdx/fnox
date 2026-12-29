@@ -20,7 +20,7 @@ pub(super) fn registry() -> PathBuf {
 
 // Serialize joining with last-user removal. No directory lock is held
 // while running the command.
-fn lock_registry() -> io::Result<File> {
+pub(super) fn lock_registry() -> io::Result<File> {
     let dir = registry();
     if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
         && e.kind() != io::ErrorKind::AlreadyExists

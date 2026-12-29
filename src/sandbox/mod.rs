@@ -1050,22 +1050,32 @@ fn mask_target(path: &Path) -> PathBuf {
     target.to_path_buf()
 }
 
+// Resolve a symlinked parent such as .git before deciding whether bwrap
+// needs a mount. Missing files on a read-only bind already cannot be created.
+fn writable_mount_target(path: &Path, policy: &SandboxPolicy) -> Option<PathBuf> {
+    let target = mask_target(path);
+    let resolved = canonicalize_lossy(target.parent()?).join(target.file_name()?);
+    policy
+        .writable
+        .iter()
+        .any(|root| resolved.starts_with(root))
+        .then_some(resolved)
+}
+
 #[cfg(target_os = "linux")]
 fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
+    if !hidden_by_tmpfs(&mount_point::registry(), policy) {
+        // Even without any placeholders the host directory must be a
+        // verified mount point before bwrap binds a writable /tmp.
+        drop(mount_point::lock_registry()?);
+    }
     let paths = policy
         .hide
         .iter()
         .filter(|hidden| !hidden_by_tmpfs(&hidden.path, policy))
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
-        .map(|path| mask_target(path))
-        // Resolve a symlinked .git before deciding whether the destination
-        // belongs to a writable mount.
-        .map(|path| match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
-            _ => path,
-        })
-        .filter(|path| policy.writable.iter().any(|root| path.starts_with(root)))
+        .filter_map(|path| writable_mount_target(path, policy))
         .collect::<std::collections::BTreeSet<_>>();
     let mut points = Vec::new();
     for path in paths {
@@ -1191,7 +1201,7 @@ pub fn bwrap_args(
     #[cfg(target_os = "linux")]
     {
         let registry = mount_point::registry();
-        if !hidden_by_tmpfs(&registry, policy) && registry.is_dir() {
+        if !hidden_by_tmpfs(&registry, policy) {
             push(&[s("--tmpfs"), registry.as_os_str()]);
         }
     }
@@ -1206,7 +1216,7 @@ pub fn bwrap_args(
     for path in &policy.read_only {
         if path.exists() {
             push(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]);
-        } else {
+        } else if writable_mount_target(path, policy).is_some() {
             push(&[
                 s("--ro-bind"),
                 s("/dev/null"),
@@ -2128,6 +2138,40 @@ mod tests {
         file.lock_shared().unwrap();
         assert!(MountPoint::acquire(path.clone()).unwrap().is_none());
         assert!(path.is_file());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn writable_tmp_masks_registry_even_without_placeholders() {
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        policy.hide.clear();
+        policy.writable.push("/tmp".into());
+        assert!(prepare_mount_points(&policy).unwrap().is_empty());
+        let registry = mount_point::registry();
+        assert!(registry.is_dir());
+        assert!(position(&argv(&policy), &["--tmpfs", registry.to_str().unwrap()]).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_only_external_git_directory_needs_no_placeholders() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir(root.path().join("gitdir")).unwrap();
+        std::os::unix::fs::symlink("../gitdir", cwd.join(".git")).unwrap();
+        let policy = project(root.path(), &[], &ProxyConfig::default());
+        let _points = prepare_mount_points(&policy).unwrap();
+        assert!(!cwd.join(".git/config").exists());
+        let config = policy.cwd.join(".git/config");
+        assert!(
+            position(
+                &argv(&policy),
+                &["--ro-bind", "/dev/null", config.to_str().unwrap()]
+            )
+            .is_none()
+        );
     }
 
     #[cfg(target_os = "linux")]
