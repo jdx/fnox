@@ -131,12 +131,30 @@ impl KeePassProvider {
         let mut reader = BufReader::new(file);
         let key = self.build_key()?;
 
+        tracing::debug!(
+            "Unlocking KeePass database '{}'",
+            self.database_path.display()
+        );
         Database::open(&mut reader, key).map_err(|e| FnoxError::ProviderAuthFailed {
             provider: "KeePass".to_string(),
             details: format!("Failed to decrypt database: {}", e),
             hint: "Check that the password and/or keyfile are correct".to_string(),
             url: "https://fnox.jdx.dev/providers/keepass".to_string(),
         })
+    }
+
+    fn read_secret(&self, db: &Database, value: &str) -> Result<String> {
+        let (entry_path, field) = Self::parse_reference(value);
+
+        tracing::debug!(
+            "Getting KeePass secret '{}' field '{}' from '{}'",
+            entry_path.join("/"),
+            field,
+            self.database_path.display()
+        );
+
+        let raw = Self::read_field(db, value)?;
+        Self::resolve_refs(db, &raw)
     }
 
     /// Save the database back to disk
@@ -567,18 +585,31 @@ impl crate::providers::Provider for KeePassProvider {
     }
 
     async fn get_secret(&self, value: &str) -> Result<String> {
-        let (entry_path, field) = Self::parse_reference(value);
+        self.read_secret(&self.open_database()?, value)
+    }
 
-        tracing::debug!(
-            "Getting KeePass secret '{}' field '{}' from '{}'",
-            entry_path.join("/"),
-            field,
-            self.database_path.display()
-        );
+    async fn get_secrets_batch(
+        &self,
+        secrets: &[(String, String)],
+    ) -> HashMap<String, Result<String>> {
+        if secrets.is_empty() {
+            return HashMap::new();
+        }
 
-        let db = self.open_database()?;
-        let raw = Self::read_field(&db, value)?;
-        Self::resolve_refs(&db, &raw)
+        // Keep the decrypted database only for this batch, including field references.
+        let db = self.open_database();
+        secrets
+            .iter()
+            .map(|(key, value)| {
+                let result = match &db {
+                    Ok(db) => self.read_secret(db, value),
+                    Err(err) => Err(err
+                        .clone_provider_error()
+                        .unwrap_or_else(|| FnoxError::Provider(err.to_string()))),
+                };
+                (key.clone(), result)
+            })
+            .collect()
     }
 
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
@@ -674,6 +705,27 @@ fn keepass_password() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn batch_preserves_database_errors_for_every_key() {
+        use crate::providers::Provider;
+
+        let dir = tempfile::tempdir().unwrap();
+        let provider = KeePassProvider::new(
+            dir.path().join("missing.kdbx").display().to_string(),
+            None,
+            None,
+        )
+        .unwrap();
+        let secrets = [("A".into(), "first".into()), ("B".into(), "second".into())];
+        let results = provider.get_secrets_batch(&secrets).await;
+        for (key, _) in secrets {
+            assert!(matches!(
+                results[&key],
+                Err(FnoxError::ProviderApiError { .. })
+            ));
+        }
+    }
 
     #[test]
     fn test_ref_field_name() {

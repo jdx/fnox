@@ -47,6 +47,22 @@ track_entry_name() {
 	TEST_ENTRY_NAMES="${TEST_ENTRY_NAMES} $name"
 }
 
+@test "fnox export unlocks KeePass once for multiple secrets" {
+	create_keepass_config
+	run "$FNOX_BIN" set FIRST "first-value" --provider keepass --key-name "env/first"
+	assert_success
+	run "$FNOX_BIN" set SECOND "second-value" --provider keepass --key-name "env/second"
+	assert_success
+	echo 'MISSING = { provider = "keepass", value = "env/absent", if_missing = "ignore" }' >>"$FNOX_CONFIG_FILE"
+
+	RUST_LOG=fnox_core=debug run --separate-stderr "$FNOX_BIN" --no-daemon export --format shell
+	assert_success
+	assert_output --partial "first-value"
+	assert_output --partial "second-value"
+	refute_output --partial "MISSING"
+	[ "$(grep -c 'Unlocking KeePass database' <<<"$stderr")" -eq 1 ]
+}
+
 @test "fnox set creates new KeePass database and stores secret" {
 	create_keepass_config
 
