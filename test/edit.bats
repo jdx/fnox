@@ -1353,3 +1353,25 @@ SH
 	assert_output --partial '"password":"keep"'
 	assert_output --partial 'json_path = "user"'
 }
+
+@test "edit opens a secret whose json_path selection fails" {
+	cat >fnox.toml <<'TOML'
+root = true
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+CREDS = { provider = "plain", value = '{"name":"admin"}', json_path = "user" }
+TOML
+	cat >"$TEST_DIR/repair-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/"name"/"user"/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/repair-editor.sh"
+
+	EDITOR="$TEST_DIR/repair-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox get CREDS
+	assert_output "admin"
+}

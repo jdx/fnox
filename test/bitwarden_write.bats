@@ -179,6 +179,29 @@ SH
 	assert_output '["Database","new-value"]'
 }
 
+@test "fnox edit gives a provider the selected part of its credentials" {
+	write_config 'writable = true' \
+		'[providers.plain]' 'type = "plain"' \
+		'[secrets]' \
+		"BW_SESSION = { provider = \"plain\", value = '{\"session\":\"from-json\"}', json_path = \"session\" }" \
+		'DB = { provider = "bw", value = "Database" }'
+	unset FNOX_BW_SESSION
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "old-value"}}]' >"$VAULT"
+	sed -i.bak 's/^echo "\$\*" .*/echo "$BW_SESSION" >>"$BW_LOG"/' "$TEST_TEMP_DIR/bin/bw"
+	cat >"$TEST_TEMP_DIR/bin/editor" <<'SH'
+#!/usr/bin/env bash
+sed 's/old-value/new-value/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_TEMP_DIR/bin/editor"
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -r '.[].login.password' "$VAULT"
+	assert_output "new-value"
+	run sort -u "$BW_LOG"
+	assert_output "from-json"
+}
+
 @test "bitwarden set refuses to choose between items with the same name" {
 	write_config 'writable = true'
 	echo '[{"id": "a", "type": 1, "name": "DB", "login": {}}, {"id": "b", "type": 1, "name": "DB", "login": {}}]' >"$VAULT"
