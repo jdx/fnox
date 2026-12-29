@@ -317,7 +317,7 @@ async fn file_server() -> Redirects {
             let is_head = head.starts_with("HEAD");
             let size = if is_head { 12345 } else { head.len() };
             let answer = format!(
-                "HTTP/1.1 200 OK\r\nContent-Encoding: x-test\r\nContent-Length: {size}\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nContent-Encoding: x-test\r\nConnection: close, X-Hop\r\nX-Hop: 1\r\nX-Kept: 1\r\nContent-Length: {size}\r\n\r\n"
             );
             stream.write_all(answer.as_bytes()).await.unwrap();
             if !is_head {
@@ -364,6 +364,8 @@ async fn fetches_what_an_answer_redirected_to_without_credentials() {
         let reply = relay.send(&download).await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         assert!(reply.contains("content-encoding: x-test"), "{reply}");
+        assert!(reply.contains("x-kept: 1"), "{reply}");
+        assert!(!reply.contains("x-hop"), "{reply}");
         assert!(reply.contains("GET /log?sig=a%2fb HTTP/1.1"), "{reply}");
         assert!(reply.contains("host: files.example"), "{reply}");
         assert!(reply.contains("range: bytes=0-"), "{reply}");
