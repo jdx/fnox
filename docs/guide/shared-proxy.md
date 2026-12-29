@@ -367,14 +367,25 @@ While the proxy is down, `gh auth status` says that the token is invalid. It isn
 
 ## Remove a machine
 
-Delete the machine's line from `/etc/ssh/fnox-proxy_keys`, then restart `serve` to end the connection it has.
+Do all of these on `proxyhost`, in this order. Deleting the key alone is not enough, because an SSH connection that is already open can still be used.
+
+1. Remove the machine's name from `machines` in every rule, and delete the rules that name no other machine.
+2. Delete its line from `/etc/ssh/fnox-proxy_keys`.
+3. Restart `serve`. If no rules are left, it can't start, so stop it instead.
+4. End the SSH connections that are open:
+
+   ```sh
+   sudo pkill -u fnox-proxy
+   ```
+
+   This ends the connections of every machine. The relays on the others connect again by themselves.
 
 ## What it does not protect against
 
 **Anyone who can use the relay's socket can make any request the rules allow.** That is every program running as your user on `buildbox`, and root. They can't learn the token, but they can use it for as long as they are there. The limits are the rules, the token's own permissions, and branch protection on GitHub.
 
 - **Labels can be faked.** The log on `proxyhost` shows them as `claimed`. The machine's name and address are not claims: they come from the SSH server.
-- **The SSH key is a file.** Someone who copies it can connect as `buildbox` until you remove its line. A key in a TPM or Secure Enclave can't be copied, and works too if `ssh` can use it without asking.
+- **The SSH key is a file.** Someone who copies it can connect as `buildbox` until you [remove the machine](#remove-a-machine). A key in a TPM or Secure Enclave can't be copied, and works too if `ssh` can use it without asking.
 - **`proxyhost` sees everything** that goes through it, including your code, and all of it uses that machine's network connection.
 
 ### What isn't covered
