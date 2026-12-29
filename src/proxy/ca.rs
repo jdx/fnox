@@ -10,6 +10,27 @@ pub(super) struct CertificateAuthority {
 
 impl CertificateAuthority {
     pub(super) fn new() -> Result<Self> {
+        Self::with_constraints("fnox proxy session", None)
+    }
+
+    /// An authority whose certificates are only good for `domains` and their
+    /// subdomains, for programs that trust it for longer than one command.
+    #[cfg(unix)]
+    pub(super) fn for_domains(domains: &[String]) -> Result<Self> {
+        let permitted = domains.iter().cloned().map(GeneralSubtree::DnsName);
+        // Limits on names don't cover addresses
+        let excluded = [
+            CidrSubnet::V4([0; 4], [0; 4]),
+            CidrSubnet::V6([0; 16], [0; 16]),
+        ];
+        let constraints = NameConstraints {
+            permitted_subtrees: permitted.collect(),
+            excluded_subtrees: excluded.map(GeneralSubtree::IpAddress).into(),
+        };
+        Self::with_constraints("fnox proxy relay", Some(constraints))
+    }
+
+    fn with_constraints(name: &str, constraints: Option<NameConstraints>) -> Result<Self> {
         let mut params = CertificateParams::new(Vec::<String>::new())
             .map_err(|error| proxy_error(format!("failed to configure CA: {error}")))?;
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -18,7 +39,8 @@ impl CertificateAuthority {
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         params
             .distinguished_name
-            .push(rcgen::DnType::CommonName, "fnox proxy session");
+            .push(rcgen::DnType::CommonName, name);
+        params.name_constraints = constraints;
         let key = KeyPair::generate()
             .map_err(|error| proxy_error(format!("failed to generate CA key: {error}")))?;
         let certificate = params

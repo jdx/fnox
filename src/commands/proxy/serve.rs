@@ -86,11 +86,6 @@ impl ProxyAcceptCommand {
 }
 
 #[cfg(unix)]
-fn default_socket() -> PathBuf {
-    crate::env::FNOX_STATE_DIR.join("proxy").join("serve.sock")
-}
-
-#[cfg(unix)]
 impl ProxyServeCommand {
     pub(super) async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
         let proxy_config = config
@@ -123,7 +118,8 @@ impl ProxyServeCommand {
             .map_err(|error| FnoxError::Config(format!("failed to handle signals: {error}")))?;
         let mut stop = Box::pin(stop);
         // Before the secrets, so that a second one started by mistake stops here
-        let (listener, socket) = self.listen().await?;
+        let (listener, socket) =
+            socket::listen(self.socket.as_deref(), "serve", self.allow_user.is_some()).await?;
         crate::proxy::deny_inspection();
         let prepared = tokio::select! {
             prepared = prepare(cli, &config, proxy_config, configs.values()) => Some(prepared?),
@@ -154,107 +150,11 @@ impl ProxyServeCommand {
             .await;
         Ok(())
     }
-
-    /// Binds the socket, replacing one that nothing answers.
-    async fn listen(&self) -> Result<(tokio::net::UnixListener, SocketFile)> {
-        use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
-        let path = self.socket.clone().unwrap_or_else(default_socket);
-        let failed = |error: std::io::Error| {
-            FnoxError::Config(format!("failed to listen on {}: {error}", path.display()))
-        };
-        if self.socket.is_none()
-            && let Some(dir) = path.parent()
-        {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(failed)?;
-        }
-        let running = || {
-            FnoxError::Config(format!(
-                "`fnox proxy serve` is already running on {}",
-                path.display()
-            ))
-        };
-        // Held for as long as this listens, so that of two that start at once,
-        // one can't remove the other's socket
-        let lock = lock_beside(&path).map_err(failed)?.ok_or_else(running)?;
-        if let Ok(found) = std::fs::symlink_metadata(&path) {
-            if !found.file_type().is_socket() {
-                return Err(FnoxError::Config(format!(
-                    "{} exists and is not a socket",
-                    path.display()
-                )));
-            }
-            match tokio::net::UnixStream::connect(&path).await {
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    std::fs::remove_file(&path).map_err(failed)?;
-                }
-                _ => return Err(running()),
-            }
-        }
-        // `serve` checks who connects. This only decides who can try.
-        let hidden = if self.allow_user.is_some() {
-            0o111
-        } else {
-            0o177
-        };
-        // Not `chmod` afterwards: someone who can write to the directory could
-        // have put a link to another file there by then
-        // SAFETY: umask takes only an integer and always succeeds. It is
-        // process-wide, but nothing else here creates files yet.
-        let before = unsafe { libc::umask(hidden) };
-        let bound = tokio::net::UnixListener::bind(&path);
-        // SAFETY: as above.
-        unsafe { libc::umask(before) };
-        let listener = bound.map_err(failed)?;
-        Ok((listener, SocketFile { path, _lock: lock }))
-    }
-}
-
-/// Locks `<path>.lock`, or returns `None` if another process has it locked. The
-/// file is left behind: removing it would let two processes lock two of them.
-#[cfg(unix)]
-fn lock_beside(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        // Opening a FIFO, which another user may have put there, would block
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(PathBuf::from(name))?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("its lock file is not a regular file"));
-    }
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => Err(error),
-    }
-}
-
-/// Removes the socket file when dropped, and only then lets another server in
-#[cfg(unix)]
-struct SocketFile {
-    path: PathBuf,
-    _lock: std::fs::File,
-}
-
-#[cfg(unix)]
-impl Drop for SocketFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
 }
 
 /// Resolves when the user or a supervisor asks fnox to stop
 #[cfg(unix)]
-fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+pub(super) fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -272,7 +172,10 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 impl ProxyAcceptCommand {
     pub(super) async fn run(&self) -> Result<()> {
         use tokio::io::AsyncWriteExt;
-        let socket = self.socket.clone().unwrap_or_else(default_socket);
+        let socket = self
+            .socket
+            .clone()
+            .unwrap_or_else(|| socket::default_path("serve.sock"));
         // "client-address client-port server-address server-port"
         let address = crate::env::var("SSH_CONNECTION")
             .ok()

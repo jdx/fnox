@@ -38,8 +38,8 @@ pub const PROTOCOL: &str = "1";
 pub const CLAIMED_HEADER: &str = "fnox-client";
 
 /// Most entries in [`CLAIMED_HEADER`], and the longest name or value there
-const MAX_CLAIMED: usize = 8;
-const MAX_CLAIMED_LENGTH: usize = 512;
+pub(super) const MAX_CLAIMED: usize = 8;
+pub(super) const MAX_CLAIMED_LENGTH: usize = 512;
 
 const MAX_GREETING_BYTES: u64 = 4096;
 const GREETING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -310,6 +310,10 @@ fn tunnel(
             StatusCode::HTTP_VERSION_NOT_SUPPORTED,
             "the two machines run fnox versions that don't work together; use the same version on both",
         );
+    }
+    // How a relay checks that this is `serve`, and the version above
+    if request.method() == hyper::Method::GET && request.uri().path() == "/" {
+        return Response::new(String::new());
     }
     let host = request
         .uri()

@@ -8,7 +8,10 @@ use crate::secret_session::SecretSession;
 use indexmap::IndexMap;
 use std::process::Stdio;
 
+mod relay;
 mod serve;
+#[cfg(unix)]
+mod socket;
 mod ssh;
 
 pub(crate) const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
@@ -114,8 +117,8 @@ pub(crate) const AMBIENT_CREDENTIAL_ENV_VARS: &[&str] = &[
 /// real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not
 /// sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh`
 /// keeps the proxy here and runs the command, sandboxed, on another machine.
-/// `fnox proxy serve` runs one proxy that several machines share. Every
-/// subcommand except `accept` requires a `[proxy]` table.
+/// `fnox proxy serve` runs one proxy that several machines share, through
+/// `fnox proxy relay` on each. Every subcommand except `accept` and `relay` requires a `[proxy]` table.
 #[derive(Debug, usage_rs::Args)]
 #[usage(
     example("fnox proxy rules", header = "Check the rules"),
@@ -133,6 +136,7 @@ pub struct ProxyCommand {
 #[derive(Debug, usage_rs::Subcommands)]
 enum ProxySubcommand {
     Accept(serve::ProxyAcceptCommand),
+    Relay(relay::ProxyRelayCommand),
     /// Print the effective proxy rules
     ///
     /// Validates the `[proxy]` table and prints its egress mode, audit setting,
@@ -224,17 +228,23 @@ impl ProxyCommand {
                 | ProxySubcommand::Ssh(_)
                 | ProxySubcommand::Serve(_)
                 | ProxySubcommand::Accept(_)
+                | ProxySubcommand::Relay(_)
         )
     }
 
-    /// Whether this is `accept`, which must work for a user without a config
-    pub(crate) fn is_accept(&self) -> bool {
-        matches!(self.command, ProxySubcommand::Accept(_))
+    /// Whether the command uses no config, and so must work without one
+    pub(crate) fn needs_no_config(&self) -> bool {
+        matches!(
+            self.command,
+            ProxySubcommand::Accept(_) | ProxySubcommand::Relay(_)
+        )
     }
 
     pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
-        if let ProxySubcommand::Accept(command) = &self.command {
-            return command.run().await;
+        match &self.command {
+            ProxySubcommand::Accept(command) => return command.run().await,
+            ProxySubcommand::Relay(command) => return command.run().await,
+            _ => {}
         }
         let proxy = config.proxy.as_ref().ok_or_else(|| {
             FnoxError::Config(
@@ -249,7 +259,7 @@ impl ProxyCommand {
             ProxySubcommand::Run(command) => command.run(cli, config).await,
             ProxySubcommand::Ssh(command) => command.run(cli, config).await,
             ProxySubcommand::Serve(command) => command.run(cli, config).await,
-            ProxySubcommand::Accept(_) => unreachable!("handled above"),
+            ProxySubcommand::Accept(_) | ProxySubcommand::Relay(_) => unreachable!("handled above"),
         }
     }
 }

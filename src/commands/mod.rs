@@ -434,7 +434,7 @@ impl Commands {
                 cmd.run(cli, Config::new()).await
             }
             Commands::Provider(cmd) => cmd.run(cli, self.load_config(cli)?).await,
-            Commands::Proxy(cmd) if cmd.is_accept() => cmd.run(cli, Config::new()).await,
+            Commands::Proxy(cmd) if cmd.needs_no_config() => cmd.run(cli, Config::new()).await,
             Commands::Proxy(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Push(cmd) => cmd.run(cli, self.load_config(cli)?).await,
             Commands::Reencrypt(cmd) => cmd.run(cli, self.load_config(cli)?).await,

@@ -43,14 +43,14 @@ async fn soon<F: std::future::IntoFuture>(future: F) -> F::Output {
 }
 
 /// A running `serve`, and an HTTPS server that answers with what it was sent
-struct Setup {
-    dir: tempfile::TempDir,
+pub(super) struct Setup {
+    pub(super) dir: tempfile::TempDir,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     served: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Setup {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::start_with(|dir| dir.join("audit.log"), None).await
     }
 
@@ -85,7 +85,10 @@ impl Setup {
                     // Whether the real values came, which the proxy would redact
                     let one = head.contains("authorization: bearer real-one");
                     let two = head.contains("x-key: real-two");
-                    let seen = format!("one={one} two={two} body={length}");
+                    let mut seen = format!("one={one} two={two} body={length}");
+                    if let Some((_, rest)) = head.split_once("x-answer-bytes: ") {
+                        seen = "x".repeat(rest.lines().next().unwrap().parse().unwrap());
+                    }
                     let size = seen.len();
                     let _ = stream
                         .write_all(
@@ -146,13 +149,13 @@ impl Setup {
         greeted.unwrap_err().to_string()
     }
 
-    async fn stop(&mut self) {
+    pub(super) async fn stop(&mut self) {
         let _ = self.stop.take().unwrap().send(());
         soon(self.served.take().unwrap()).await.unwrap();
     }
 
     /// Stops the server and reads its log
-    async fn log(mut self) -> Vec<AuditRequest> {
+    pub(super) async fn log(mut self) -> Vec<AuditRequest> {
         self.stop().await;
         fnox_core::audit::tail(&self.dir.path().join("audit.log"), 50, |_| true)
             .unwrap()
