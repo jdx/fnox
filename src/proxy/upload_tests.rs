@@ -61,7 +61,7 @@ impl Setup {
         // Small, so that a side that stops reading blocks the other
         let (client, mut server) = tokio::io::duplex(1024);
         let proxy = tokio::spawn(async move {
-            proxy_http_request(&mut server, "localhost", &plan.policy).await
+            proxy_http_request(&mut server, "localhost", &plan.policy, None).await
         });
         Self {
             client,

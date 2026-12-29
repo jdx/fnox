@@ -55,6 +55,9 @@ google-cloud-secretmanager-v1 = { version = "2" }
 hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 ipnet = "2"
@@ -203,6 +206,11 @@ tracing-subscriber = { workspace = true }
 url = { workspace = true }
 which = { workspace = true }
 
+# `fnox proxy serve`
+[target.'cfg(unix)'.dependencies]
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+
 # The `landlock` proxy sandbox.
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }
@@ -216,6 +224,8 @@ windows-sys = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["test-util"] }
 x509-parser = { workspace = true }
 

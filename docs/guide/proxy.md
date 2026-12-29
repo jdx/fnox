@@ -489,5 +489,5 @@ Enable the [audit log](/guide/audit) in the trusted launcher with `FNOX_AUDIT=on
 
 - [Credential proxy over SSH](/guide/remote-proxy): keep the proxy here and run the command on another machine.
 - [MCP server](/guide/mcp): let an agent fetch secrets or run commands through MCP.
-- [`fnox proxy` reference](/cli/proxy): `run`, `ssh`, and `rules`.
+- [`fnox proxy` reference](/cli/proxy): `run`, `ssh`, `rules`, `serve`, and `accept`.
 - [Configuration reference](/reference/configuration#proxy): every proxy field.

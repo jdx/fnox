@@ -3732,6 +3732,72 @@
         "full_cmd": ["proxy"],
         "usage": "proxy <SUBCOMMAND>",
         "subcommands": {
+          "accept": {
+            "full_cmd": ["proxy", "accept"],
+            "usage": "proxy accept [--socket <PATH>] <MACHINE>",
+            "subcommands": {},
+            "args": [
+              {
+                "name": "MACHINE",
+                "usage": "<MACHINE>",
+                "help": "The machine this key belongs to, as in the rules' `machines`",
+                "help_first_line": "The machine this key belongs to, as in the rules' `machines`",
+                "required": true,
+                "double_dash": "Optional",
+                "hide": false
+              }
+            ],
+            "flags": [
+              {
+                "name": "socket",
+                "usage": "--socket <PATH>",
+                "help": "Unix socket of `fnox proxy serve`",
+                "help_first_line": "Unix socket of `fnox proxy serve`",
+                "short": [],
+                "long": ["socket"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "PATH",
+                  "usage": "<PATH>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "help",
+                "usage": "-h --help",
+                "help": "Print help",
+                "help_first_line": "Print help",
+                "short": ["h"],
+                "long": ["help"],
+                "hide": false,
+                "global": false,
+                "action": "help",
+                "builtin": true
+              }
+            ],
+            "mounts": [],
+            "unknown_flags": null,
+            "hide": false,
+            "args_override_self": true,
+            "help": "Connect another machine to `fnox proxy serve`",
+            "help_long": "Connect another machine to `fnox proxy serve`\n\nFor the `command` of an SSH key in `authorized_keys`, never to run by hand. It passes the connection on to `fnox proxy serve` on this machine and does nothing else, so with `restrict` the key gives no other access. It needs no fnox config. Unix only.",
+            "name": "accept",
+            "aliases": [],
+            "hidden_aliases": [],
+            "after_help_long": "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy",
+            "examples": [
+              {
+                "code": "restrict,command=\"/usr/local/bin/fnox proxy accept buildbox\" ssh-ed25519 AAAA...",
+                "header": "In authorized_keys, for a machine that rules call `buildbox`",
+                "help": null,
+                "lang": ""
+              }
+            ],
+            "headings": []
+          },
           "rules": {
             "full_cmd": ["proxy", "rules"],
             "usage": "proxy rules",
@@ -3884,6 +3950,81 @@
                 "type_": "command_args"
               }
             }
+          },
+          "serve": {
+            "full_cmd": ["proxy", "serve"],
+            "usage": "proxy serve [--allow-user <USER>] [--socket <PATH>]",
+            "subcommands": {},
+            "args": [],
+            "flags": [
+              {
+                "name": "allow-user",
+                "usage": "--allow-user <USER>",
+                "help": "Another user on this machine who may run `fnox proxy accept`",
+                "help_long": "Another user on this machine who may run `fnox proxy accept`\n\nUse a separate account for the other machines' SSH keys. It is trusted to say which machine is connecting, and nothing else.",
+                "help_first_line": "Another user on this machine who may run `fnox proxy accept`",
+                "short": [],
+                "long": ["allow-user"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "USER",
+                  "usage": "<USER>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "socket",
+                "usage": "--socket <PATH>",
+                "help": "Unix socket to listen on",
+                "help_long": "Unix socket to listen on\n\nDefaults to `proxy/serve.sock` in fnox's state directory. The user given with `--allow-user` must be able to reach it.",
+                "help_first_line": "Unix socket to listen on",
+                "short": [],
+                "long": ["socket"],
+                "hide": false,
+                "global": false,
+                "arg": {
+                  "name": "PATH",
+                  "usage": "<PATH>",
+                  "required": true,
+                  "double_dash": "Optional",
+                  "hide": false
+                }
+              },
+              {
+                "name": "help",
+                "usage": "-h --help",
+                "help": "Print help",
+                "help_first_line": "Print help",
+                "short": ["h"],
+                "long": ["help"],
+                "hide": false,
+                "global": false,
+                "action": "help",
+                "builtin": true
+              }
+            ],
+            "mounts": [],
+            "unknown_flags": null,
+            "hide": false,
+            "args_override_self": true,
+            "help": "Run one proxy for several other machines",
+            "help_long": "Run one proxy for several other machines\n\nKeeps running, and makes requests for the machines that connect to it over SSH, with the real credentials that `[[proxy.rules]]` names. The machines hold only placeholders. It opens no network port: each machine signs in to this one's SSH server with a key that can only run `fnox proxy accept`.\n\nEach rule must have `machines`, the names of the machines it is for, and a fixed `placeholder`. The audit log must be on. Each request is written there before it is sent, and refused if it can't be. A request that has a credential of its own where a rule puts one is refused too.\n\nSecrets are read once, at the start: restart it after you change one, or a rule. Stop it with Ctrl-C or SIGTERM, and it revokes the leases it made. Unix only.\n\nExperimental: fnox has no command yet for the other machines to connect with.",
+            "name": "serve",
+            "aliases": [],
+            "hidden_aliases": [],
+            "after_help_long": "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy",
+            "examples": [
+              {
+                "code": "fnox proxy serve",
+                "header": "Serve the machines the rules name",
+                "help": null,
+                "lang": ""
+              }
+            ],
+            "headings": []
           },
           "ssh": {
             "full_cmd": ["proxy", "ssh"],
@@ -4071,7 +4212,7 @@
         "subcommand_required": true,
         "args_override_self": true,
         "help": "Inject credentials into a command's HTTPS requests through a local proxy",
-        "help_long": "Inject credentials into a command's HTTPS requests through a local proxy\n\n`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. Every subcommand requires a `[proxy]` table.",
+        "help_long": "Inject credentials into a command's HTTPS requests through a local proxy\n\n`fnox proxy run` starts a local HTTPS proxy and runs a command that sees only placeholder values. When the command sends a request that matches a `[[proxy.rules]]` entry by domain, method, and path, the proxy swaps in the real secret, or a short-lived credential it leases. The proxy controls where credentials are sent; it does not sandbox the command unless you pass `--sandbox` to `run`. `fnox proxy ssh` keeps the proxy here and runs the command, sandboxed, on another machine. `fnox proxy serve` runs one proxy that several machines share. Every subcommand except `accept` requires a `[proxy]` table.",
         "name": "proxy",
         "aliases": [],
         "hidden_aliases": [],

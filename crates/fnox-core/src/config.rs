@@ -1086,7 +1086,13 @@ pub struct ProxyRule {
     #[serde(default)]
     pub paths: Vec<String>,
 
-    /// Placeholder passed to the child. A unique value is generated when omitted.
+    /// Machines `fnox proxy serve` applies this rule to, by the names given to
+    /// `fnox proxy accept`. Required there; other commands ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<String>,
+
+    /// Placeholder passed to the child. A unique value is generated when
+    /// omitted. `fnox proxy serve` requires one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
 }
@@ -5648,6 +5654,7 @@ inherits = []
 
     fn proxy_rule(secret: &str, domain: &str) -> ProxyRule {
         ProxyRule {
+            machines: Vec::new(),
             secret: Some(secret.into()),
             lease: None,
             credential: None,

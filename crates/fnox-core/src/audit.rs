@@ -51,6 +51,23 @@ pub struct AuditRequest {
     /// Why the proxy turned the request away. `None` for a served request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// Who sent a request to `fnox proxy serve`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<AuditClient>,
+}
+
+/// Where a request to `fnox proxy serve` came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditClient {
+    /// The machine, named by the SSH key it connected with
+    pub machine: String,
+    /// Its network address, when known
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// What the machine says about the process that sent the request. Nothing
+    /// checks it, so any process there can make it say anything.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub claimed: std::collections::BTreeMap<String, String>,
 }
 
 /// The log entry for one proxy request.
@@ -92,6 +109,7 @@ pub struct AuditWriter {
 #[derive(Debug)]
 enum WriterMessage {
     Entry(Box<AuditEntry>),
+    Confirmed(Box<AuditEntry>, tokio::sync::oneshot::Sender<bool>),
     Flush(std::sync::mpsc::SyncSender<bool>),
 }
 
@@ -121,6 +139,14 @@ impl AuditWriter {
                     for message in pending {
                         match message {
                             WriterMessage::Entry(entry) => batch.push(*entry),
+                            WriterMessage::Confirmed(entry, done) => {
+                                write(&mut batch, &mut failed);
+                                let written = append(&path, &[*entry]);
+                                if let Err(error) = &written {
+                                    tracing::warn!("failed to write audit log: {error}");
+                                }
+                                let _ = done.send(written.is_ok());
+                            }
                             WriterMessage::Flush(done) => {
                                 write(&mut batch, &mut failed);
                                 let _ = done.send(!std::mem::take(&mut failed));
@@ -163,6 +189,22 @@ impl AuditWriter {
                 true
             }
         }
+    }
+
+    /// Appends one entry and waits until it is written. Returns `false` if it
+    /// may not have been, because the write failed, the log's storage has
+    /// stalled or the writer was closed.
+    pub async fn send_confirmed(&self, entry: AuditEntry) -> bool {
+        const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+        let (done, written) = tokio::sync::oneshot::channel();
+        {
+            let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+            let message = WriterMessage::Confirmed(Box::new(entry), done);
+            if *closed || self.queue.try_send(message).is_err() {
+                return false;
+            }
+        }
+        matches!(tokio::time::timeout(TIMEOUT, written).await, Ok(Ok(true)))
     }
 
     /// Stops accepting entries, then waits like [`flush`](AuditWriter::flush).
@@ -411,6 +453,7 @@ mod tests {
                 path: "/v1".into(),
                 injected: vec!["TOKEN".into()],
                 refused: None,
+                client: None,
             },
         );
         let old = r#"{"ts":"t","command":"get","profile":[],"config":"c","secret":"A","provider":null,"cached":false}"#;
@@ -439,6 +482,7 @@ mod tests {
                     path: "/".into(),
                     injected: Vec::new(),
                     refused: None,
+                    client: None,
                 },
             )
         };

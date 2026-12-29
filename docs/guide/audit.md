@@ -49,7 +49,15 @@ While `fnox proxy run` is active, each request it serves or refuses is also appe
 
 A refused request has `"refused": "<reason>"` and an empty `injected`. `request` never holds headers, bodies, query strings, or values. `fnox audit --command proxy` lists these entries, and `--secret NAME` matches a request that injected `NAME`.
 
-A failure to write the log is reported as a warning and never fails the read.
+Requests to `fnox proxy serve` also have a `client` object, which `fnox audit` prints after the injected secrets:
+
+```json
+{ "machine": "buildbox", "address": "192.0.2.7", "claimed": { "session": "a1b2" } }
+```
+
+`machine` comes from the SSH key the machine connected with. `claimed` is what that machine says about the process that sent the request. Nothing checks it, so use it to find your way around the log, not as proof.
+
+A failure to write the log is reported as a warning and never fails the read. `fnox proxy serve` is stricter: it refuses a request that it can't log.
 
 ## Read it
 
