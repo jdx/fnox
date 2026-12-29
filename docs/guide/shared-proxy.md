@@ -26,6 +26,7 @@ Use the same fnox version on both machines. A different one may not connect.
 ## Requirements
 
 - Linux or macOS on both machines, with fnox installed on both.
+- [age](https://age-encryption.org) on `proxyhost`, for its `age-keygen` command.
 - An SSH server on `proxyhost` that `buildbox` can reach. fnox itself opens no network port.
 - Git 2.47 or later on `buildbox`, built with libcurl 7.84 or later. Older versions can't use a Unix socket as a proxy.
 
@@ -105,7 +106,7 @@ Then store the token. In the same directory, run this and paste the token when i
 fnox set -P default GITHUB_TOKEN
 ```
 
-This adds the encrypted token to `fnox.toml`, in the default profile, which the service below uses. `serve` reads it once, when it starts, so restart `serve` after you change a secret or a rule.
+This adds the encrypted token to `fnox.toml`, in the default profile, which the services below use. `serve` reads it once, when it starts, so restart `serve` after you change a secret or a rule.
 
 Another [provider](/providers/overview) works too if it can return the token without asking you, whenever `serve` starts. `keychain` can on a Mac while you are signed in. On Linux it needs a Secret Service, which usually stays locked until you sign in, so `serve` can't start with it after a reboot.
 
@@ -176,6 +177,8 @@ On macOS, save this as `~/Library/LaunchAgents/fnox-proxy-serve.plist`, with you
     <string>/usr/local/bin/fnox</string>
     <string>proxy</string>
     <string>serve</string>
+    <string>-P</string>
+    <string>default</string>
     <string>--allow-user</string>
     <string>fnox-proxy</string>
     <string>--socket</string>
@@ -207,7 +210,7 @@ Description=fnox credential proxy
 
 [Service]
 WorkingDirectory=%h/fnox-proxy
-ExecStart=/usr/local/bin/fnox proxy serve --allow-user fnox-proxy --socket /usr/local/var/fnox-proxy/serve.sock
+ExecStart=/usr/local/bin/fnox proxy serve -P default --allow-user fnox-proxy --socket /usr/local/var/fnox-proxy/serve.sock
 Restart=always
 RestartSec=5
 
@@ -311,6 +314,8 @@ version: "1"
 http_unix_socket: /run/user/1000/fnox/relay.sock
 ```
 
+This applies to every host that `gh` uses, and the relay refuses those it has no `--domain` for. If you also use GitHub Enterprise Server, keep these two files in a directory of their own, and set `GH_CONFIG_DIR` to it when you work with `github.com`.
+
 And give it the placeholder, in `~/.config/gh/hosts.yml`, with your GitHub login:
 
 ```yaml
@@ -352,7 +357,7 @@ Other programs that take a token from `gh` get the placeholder, and GitHub answe
 | Git or `gh` can't connect to the socket                                              | The relay isn't running.                                                                                                          |
 | `does not match an allowed route`                                                    | No rule on `proxyhost` allows the request.                                                                                        |
 | `is not a placeholder`                                                               | The request carried another credential, such as one from `GH_TOKEN`.                                                              |
-| `this relay is not for '…'`                                                          | The relay has no `--domain` for it.                                                                                               |
+| `this relay is not for '…'`                                                          | The relay has no `--domain` for it. `gh` sends requests for every host to the relay, including a GitHub Enterprise one.           |
 | `Bad credentials` or `Invalid username or token`                                     | The request reached GitHub, which refused the token on `proxyhost`.                                                               |
 | A certificate error from Git                                                         | `sslCAInfo` doesn't point to the relay's current certificate.                                                                     |
 
