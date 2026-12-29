@@ -1,6 +1,5 @@
 use fnox_core::config::SourceBackup;
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::io::Write as _;
 use std::mem::discriminant;
@@ -14,6 +13,7 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 use crate::commands::Cli;
 use crate::commands::set::SetCommand;
 use crate::config::{Config, ProviderConfig, SecretConfig};
+use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
 use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
@@ -175,8 +175,8 @@ impl Credentials {
                 .find_map(|p| self.resolved.get(p)?.get(key))
                 .and_then(|value| value.as_ref().map(std::ffi::OsString::from));
             match value.as_ref().or(initial.as_ref()) {
-                Some(value) => crate::env::set_var(key, value),
-                None => crate::env::remove_var(key),
+                Some(value) => env::set_var(key, value),
+                None => env::remove_var(key),
             }
         }
     }
@@ -760,8 +760,8 @@ impl EditCommand {
         let env_value = env::var_os(key);
         let resolved = secret_resolver::resolve_secrets_batch(config, profile, batch).await;
         match env_value {
-            Some(value) => crate::env::set_var(key, value),
-            None => crate::env::remove_var(key),
+            Some(value) => env::set_var(key, value),
+            None => env::remove_var(key),
         }
         Ok(resolved?.swap_remove(key).flatten())
     }
@@ -901,7 +901,7 @@ impl EditCommand {
                         .ok()
                 });
                 if let Some(selection) = &selection {
-                    crate::env::set_var(&entry.key, selection);
+                    env::set_var(&entry.key, selection);
                 }
                 selections.insert(entry.key.clone(), selection);
                 full_values.push((entry.key.clone(), value));
