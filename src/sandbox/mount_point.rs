@@ -1,11 +1,13 @@
 //! Coordinate bwrap mount points across independent fnox processes.
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub struct MountPoint {
     path: PathBuf,
+    _parent: File,
     file: File,
     marker: PathBuf,
     lease: File,
@@ -92,19 +94,15 @@ fn initialize(base: &Path, uid: u32) -> io::Result<PathBuf> {
     Ok(first.clone())
 }
 
-static DIR: std::sync::LazyLock<io::Result<PathBuf>> = std::sync::LazyLock::new(|| {
-    initialize(&fs::canonicalize("/tmp")?, nix::unistd::geteuid().as_raw())
-});
+static DIR: std::sync::OnceLock<io::Result<PathBuf>> = std::sync::OnceLock::new();
 
-// Argument generation is infallible. Launch checks initialization before
-// generating arguments, even when there are no placeholders.
-pub(super) fn registry() -> PathBuf {
-    DIR.as_ref().expect("bwrap registry initialized").clone()
+pub(super) fn registry() -> Option<&'static Path> {
+    DIR.get()?.as_deref().ok()
 }
 
-fn ensure_registry() -> io::Result<()> {
-    DIR.as_ref()
-        .map(|_| ())
+pub(super) fn ensure_registry() -> io::Result<&'static Path> {
+    DIR.get_or_init(|| initialize(&fs::canonicalize("/tmp")?, nix::unistd::geteuid().as_raw()))
+        .as_deref()
         .map_err(|e| io::Error::new(e.kind(), e.to_string()))
 }
 
@@ -155,15 +153,14 @@ fn a_foreign_entry_cannot_displace_an_active_registry() {
 
 // Include dangling symlinks, since bwrap can create a missing target.
 pub(super) fn reserved(path: &Path) -> bool {
-    let dir = registry();
-    path.starts_with(&dir) || super::follow_links(path).starts_with(dir)
+    registry()
+        .is_some_and(|dir| path.starts_with(dir) || super::follow_links(path).starts_with(dir))
 }
 
 // Serialize joining with last-user removal. No directory lock is held
 // while running the command.
 pub(super) fn lock_registry() -> io::Result<File> {
-    ensure_registry()?;
-    lock_directory(&registry())
+    lock_directory(ensure_registry()?)
 }
 
 fn lock_directory(dir: &Path) -> io::Result<File> {
@@ -187,9 +184,54 @@ fn unused(lease: &File) -> io::Result<bool> {
     }
 }
 
+// The policy has already resolved the parent. Walk from / using only
+// single-component, no-follow opens. Keep the final directory pinned for
+// both creation and cleanup, even if the project tree is renamed.
+fn pinned_path(path: &Path) -> io::Result<(File, PathBuf)> {
+    let mut dir = File::open("/")?;
+    let invalid = || io::Error::other("invalid mount point path");
+    let mut parts = path.components();
+    if parts.next() != Some(std::path::Component::RootDir) {
+        return Err(invalid());
+    }
+    let Some(std::path::Component::Normal(name)) = parts.next_back() else {
+        return Err(invalid());
+    };
+    let at = |dir: &File| PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    for part in parts {
+        let std::path::Component::Normal(part) = part else {
+            return Err(invalid());
+        };
+        dir = File::options()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(at(&dir).join(part))?;
+    }
+    let leaf = at(&dir).join(name);
+    Ok((dir, leaf))
+}
+
+#[test]
+fn replaced_parent_cannot_redirect_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent");
+    let outside = root.path().join("outside");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let target = parent.join("placeholder");
+    let (_dir, leaf) = pinned_path(&target).unwrap();
+    fs::rename(&parent, root.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&outside, parent).unwrap();
+    assert!(pinned_path(&target).is_err());
+    File::create_new(leaf).unwrap();
+    assert!(!outside.join("placeholder").exists());
+}
+
 impl MountPoint {
     pub fn acquire(path: PathBuf) -> io::Result<Option<Self>> {
         let _registry = lock_registry()?;
+        let name = blake3::hash(path.as_os_str().as_encoded_bytes());
+        let (parent, path) = pinned_path(&path)?;
         // O_PATH pins the inode without requiring read access or opening
         // special files for I/O.
         let (file, created) = match File::options()
@@ -213,8 +255,7 @@ impl MountPoint {
             return Ok(None);
         }
         // A hard link at another name is not our mount point.
-        let name = blake3::hash(path.as_os_str().as_encoded_bytes());
-        let marker = registry().join(format!("{}-{}-{name}", meta.dev(), meta.ino()));
+        let marker = ensure_registry()?.join(format!("{}-{}-{name}", meta.dev(), meta.ino()));
         let lease = match File::options()
             .read(true)
             .write(true)
@@ -239,6 +280,7 @@ impl MountPoint {
         }
         lease.lock_shared()?;
         Ok(Some(Self {
+            _parent: parent,
             path,
             file,
             marker,

@@ -1063,9 +1063,18 @@ fn writable_mount_target(path: &Path, policy: &SandboxPolicy) -> Option<PathBuf>
 }
 
 #[cfg(target_os = "linux")]
-fn registry_exposed(policy: &SandboxPolicy) -> bool {
-    let registry = mount_point::registry();
-    policy.exposes(&registry) && !hidden_by_tmpfs(&registry, policy)
+fn binds_registry_parent(policy: &SandboxPolicy) -> bool {
+    let tmp = canonicalize_lossy(Path::new("/tmp"));
+    let prefix = format!("fnox-bwrap-{}-", nix::unistd::geteuid());
+    policy.writable.iter().chain(&policy.read_only).any(|path| {
+        let path = follow_links(path);
+        tmp.starts_with(&path)
+            || path.strip_prefix(&tmp).is_ok_and(|rest| {
+                rest.iter()
+                    .next()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
+            })
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1081,9 +1090,6 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
             "bwrap cannot protect a .git symlink outside the writable roots".into(),
         ));
     }
-    // Check ownership before building any mounts, including when the
-    // writable parent is exposed but there are no placeholders.
-    drop(mount_point::lock_registry()?);
     let paths = policy
         .hide
         .iter()
@@ -1091,10 +1097,19 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
         .filter_map(|path| writable_mount_target(path, policy))
-        .filter(|path| !mount_point::reserved(path))
+        .filter(|path| !std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() != 0))
         .collect::<std::collections::BTreeSet<_>>();
+    // A fresh /tmp already hides the registry. Only initialize it if a
+    // placeholder might be shared, or a bind can expose its host path.
+    if paths.is_empty() && !binds_registry_parent(policy) {
+        return Ok(Vec::new());
+    }
+    drop(mount_point::lock_registry()?);
     let mut points = Vec::new();
-    for path in paths {
+    for path in paths
+        .into_iter()
+        .filter(|path| !mount_point::reserved(path))
+    {
         if let Some(point) = MountPoint::acquire(path)? {
             points.push(point);
         }
@@ -1252,11 +1267,11 @@ pub fn bwrap_args(
     }
     // Mask after binds that could expose the registry, before hide rules.
     #[cfg(target_os = "linux")]
+    if let Some(registry) = mount_point::registry()
+        && policy.exposes(registry)
+        && !hidden_by_tmpfs(registry, policy)
     {
-        let registry = mount_point::registry();
-        if registry_exposed(policy) {
-            push(&[s("--tmpfs"), registry.as_os_str()]);
-        }
+        push(&[s("--tmpfs"), registry.as_os_str()]);
     }
     for hidden in &policy.hide {
         #[cfg(target_os = "linux")]
@@ -2168,15 +2183,24 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn an_empty_policy_with_private_tmp_needs_no_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        policy.hide.clear();
+        assert!(!binds_registry_parent(&policy));
+        assert!(prepare_mount_points(&policy).unwrap().is_empty());
+        assert!(!argv(&policy).iter().any(|arg| arg.contains("/fnox-bwrap-")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn writable_parent_masks_registry_even_without_placeholders() {
         let root = tempfile::tempdir().unwrap();
         let mut policy = project(root.path(), &[], &ProxyConfig::default());
         policy.hide.clear();
-        policy
-            .writable
-            .push(mount_point::registry().parent().unwrap().to_owned());
+        policy.writable.push(PathBuf::from("/tmp"));
         assert!(prepare_mount_points(&policy).unwrap().is_empty());
-        let registry = mount_point::registry();
+        let registry = mount_point::ensure_registry().unwrap().to_owned();
         assert!(registry.is_dir());
         assert!(position(&argv(&policy), &["--tmpfs", registry.to_str().unwrap()]).is_some());
     }
@@ -2186,7 +2210,7 @@ mod tests {
     fn read_only_aliases_cannot_rebind_the_registry() {
         let root = tempfile::tempdir().unwrap();
         let mut policy = project(root.path(), &[], &ProxyConfig::default());
-        let registry = mount_point::registry();
+        let registry = mount_point::ensure_registry().unwrap().to_owned();
         let alias = policy.cwd.join("alias");
         std::os::unix::fs::symlink(&registry, &alias).unwrap();
         let dangling = policy.cwd.join("dangling");
