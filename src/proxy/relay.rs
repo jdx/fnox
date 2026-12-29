@@ -354,7 +354,8 @@ where
         match limited.read_until(b'\n', &mut bytes).await {
             Ok(0) | Err(_) if bytes.is_empty() => return Ok(None),
             Err(_) => return Err(400),
-            Ok(_) if !bytes.ends_with(b"\n") => {
+            // It ended, perhaps between two lines
+            Ok(read) if read == 0 || !bytes.ends_with(b"\n") => {
                 return Err(if limited.limit() == 0 { 431 } else { 400 });
             }
             Ok(_) => {}

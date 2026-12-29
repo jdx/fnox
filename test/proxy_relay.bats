@@ -78,7 +78,9 @@ relayed_git() {
 		run env GH_CONFIG_DIR="$TEST_TEMP_DIR/gh" GH_HOST=localhost GH_ENTERPRISE_TOKEN=placeholder-token \
 			gh api /allowed
 		assert_failure
-		assert_output --partial "HTTP 403"
+		assert_output --partial "HTTP 502"
+		run "$FNOX_BIN" audit --limit 100
+		assert_output --partial "GET localhost/api/v3/allowed  injected=API_TOKEN  machine=buildbox"
 	fi
 
 	assert_equal "$(grep -c "buildbox (127.0.0.1) connected" serve.log)" 1

@@ -219,6 +219,7 @@ async fn relays_plain_requests_and_tls_through_socks() {
         1,
     );
     tls.write_all(post.as_bytes()).await.unwrap();
+    tls.flush().await.unwrap();
     let reply = read_all(tls).await;
     assert!(reply.contains("one=true two=false body=300000"), "{reply}");
 
@@ -261,6 +262,23 @@ async fn refuses_other_domains_and_unclear_requests() {
         assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{reply}");
         assert!(reply.contains(reason), "{reply}");
     }
+    // Cut off after a complete line, by the program or by the limit
+    let mut stream = relay
+        .begin("GET /one HTTP/1.1\r\nHost: localhost\r\n")
+        .await;
+    stream.shutdown().await.unwrap();
+    let reply = read_all(stream).await;
+    assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+    let line = "Host: localhost\n";
+    let mut long = "GET /one HTTP/1.1\n".to_string();
+    long += &format!(
+        "A: {}\n",
+        "x".repeat((MAX_HEADER_BYTES - long.len()) % line.len() + 12)
+    );
+    long += &line.repeat((MAX_HEADER_BYTES - long.len()) / line.len());
+    assert_eq!(long.len(), MAX_HEADER_BYTES);
+    let reply = relay.send(&long).await;
+    assert!(reply.starts_with("HTTP/1.1 431"), "{reply}");
     assert!(setup.log().await.is_empty());
 }
 

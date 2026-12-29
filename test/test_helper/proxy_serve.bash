@@ -33,7 +33,7 @@ allow_private = ["127.0.0.1", "::1"]
 secret = "API_TOKEN"
 placeholder = "placeholder-token"
 domain = "$1"
-paths = ["/allowed", "/allowed/**"]
+paths = ["/allowed", "/allowed/**", "/api/v3/allowed"]
 machines = ["buildbox"]
 CONFIG
 }
