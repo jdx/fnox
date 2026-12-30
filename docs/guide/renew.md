@@ -58,7 +58,7 @@ fnox renew MAIL_API_KEY --revoked
 
 ## Values with several lines
 
-The prompt takes one line. Pipe in longer values, such as private keys, for one named secret at a time. `--expires` is required then:
+The prompt takes one line and refuses a pasted value that has more. Pipe in longer values, such as private keys, for one named secret at a time. `--expires` is required then:
 
 ```sh
 gpg --armor --export-secret-keys KEYID | fnox renew RELEASE_GPG_KEY --expires 2028-01-02
@@ -83,4 +83,5 @@ RELEASE_GPG_KEY = { url = "https://example.com/extend-gpg-key", expires = 2028-0
 
 - secrets with [`read_only`](/reference/configuration#read-only), which are managed elsewhere
 - secrets that use `json_path` or `line`, because they are one part of a larger item; change them with `fnox edit`
+- secrets whose only value is a plain `default`; change it in the config
 - secrets cached by `fnox sync`; store the new value with `fnox set`, then sync again
