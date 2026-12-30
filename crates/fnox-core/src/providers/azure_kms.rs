@@ -1,5 +1,5 @@
 use crate::error::{FnoxError, Result};
-use crate::providers::azure_shared::{AzureAuth, SERVICE_PRINCIPAL_ENV_VARS};
+use crate::providers::azure_shared::{AzureAuth, SERVICE_PRINCIPAL_ENV_VARS, is_denied};
 use async_trait::async_trait;
 use azure_security_keyvault_keys::{
     KeyClient,
@@ -104,7 +104,7 @@ impl AzureKeyVaultProvider {
                         hint: "Check that the key exists in the vault".to_string(),
                         url: URL.to_string(),
                     }
-                } else if err_str.contains("Forbidden") || err_str.contains("Unauthorized") {
+                } else if is_denied(&e) {
                     FnoxError::ProviderAuthFailed {
                         provider: "Azure Key Vault".to_string(),
                         details: err_str,
@@ -187,7 +187,7 @@ impl crate::providers::Provider for AzureKeyVaultProvider {
             .await
             .map_err(|e| {
                 let err_str = e.to_string();
-                if err_str.contains("Forbidden") || err_str.contains("Unauthorized") {
+                if is_denied(&e) {
                     FnoxError::ProviderAuthFailed {
                         provider: "Azure Key Vault".to_string(),
                         details: err_str,
@@ -242,7 +242,7 @@ impl crate::providers::Provider for AzureKeyVaultProvider {
                     hint: "Check that the key exists in the vault".to_string(),
                     url: URL.to_string(),
                 }
-            } else if err_str.contains("Forbidden") || err_str.contains("Unauthorized") {
+            } else if is_denied(&e) {
                 FnoxError::ProviderAuthFailed {
                     provider: "Azure Key Vault".to_string(),
                     details: err_str,
@@ -325,6 +325,21 @@ mod tests {
                 }
                 other => panic!("expected ProviderSecretNotFound, got {other:?}"),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn denied_requests_are_auth_failures() {
+        let provider = provider("stub-key", &FakeVault::forbidden());
+        for error in [
+            provider.encrypt("v").await.unwrap_err(),
+            provider.get_secret("AAAA").await.unwrap_err(),
+            provider.test_connection().await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, FnoxError::ProviderAuthFailed { .. }),
+                "expected ProviderAuthFailed, got {error:?}"
+            );
         }
     }
 

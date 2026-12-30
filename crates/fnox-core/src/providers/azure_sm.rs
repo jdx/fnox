@@ -1,5 +1,5 @@
 use crate::error::{FnoxError, Result};
-use crate::providers::azure_shared::{AzureAuth, SERVICE_PRINCIPAL_ENV_VARS};
+use crate::providers::azure_shared::{AzureAuth, SERVICE_PRINCIPAL_ENV_VARS, is_denied};
 use async_trait::async_trait;
 use azure_core::{Error, error::ErrorKind, http::StatusCode};
 use azure_security_keyvault_secrets::{SecretClient, models::SetSecretParameters};
@@ -107,7 +107,7 @@ impl AzureSecretsManagerProvider {
                     hint: "Check that the secret exists in the vault".to_string(),
                     url: URL.to_string(),
                 }
-            } else if err_str.contains("Forbidden") || err_str.contains("Unauthorized") {
+            } else if is_denied(&e) {
                 FnoxError::ProviderAuthFailed {
                     provider: "Azure Key Vault".to_string(),
                     details: err_str,
@@ -169,7 +169,7 @@ impl AzureSecretsManagerProvider {
             .await
             .map_err(|e| {
                 let err_str = e.to_string();
-                if err_str.contains("Forbidden") || err_str.contains("Unauthorized") {
+                if is_denied(&e) {
                     FnoxError::ProviderAuthFailed {
                         provider: "Azure Key Vault".to_string(),
                         details: err_str,
@@ -279,6 +279,23 @@ mod tests {
             let key = Provider::put_secret(&provider, "db", value).await.unwrap();
             assert_eq!(key, "db");
             assert_eq!(vault.secret("app-db").as_deref(), Some(value));
+        }
+    }
+
+    #[tokio::test]
+    async fn denied_requests_are_auth_failures() {
+        let provider = provider(None, &FakeVault::forbidden());
+        for error in [
+            provider.get_secret("db").await.unwrap_err(),
+            Provider::put_secret(&provider, "db", "v")
+                .await
+                .unwrap_err(),
+            provider.test_connection().await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, FnoxError::ProviderAuthFailed { .. }),
+                "expected ProviderAuthFailed, got {error:?}"
+            );
         }
     }
 

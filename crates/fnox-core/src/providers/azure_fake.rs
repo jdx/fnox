@@ -23,10 +23,12 @@ struct State {
     encryptions: u8,
 }
 
-/// Holds secrets, and one key named `stub-key`.
+/// Holds secrets, and one key named `stub-key`. Every request is refused with a
+/// 403 when `forbidden` is set.
 #[derive(Debug, Default)]
 pub struct FakeVault {
     state: Mutex<State>,
+    forbidden: bool,
 }
 
 impl FakeVault {
@@ -37,6 +39,13 @@ impl FakeVault {
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
         Arc::new(vault)
+    }
+
+    pub fn forbidden() -> Arc<Self> {
+        Arc::new(Self {
+            forbidden: true,
+            ..Self::default()
+        })
     }
 
     pub fn secret(&self, name: &str) -> Option<String> {
@@ -52,6 +61,13 @@ impl FakeVault {
     }
 
     fn respond(&self, method: Method, path: &str, body: &Value) -> (StatusCode, Value) {
+        if self.forbidden {
+            return error(
+                StatusCode::Forbidden,
+                "Forbidden",
+                "Caller is not authorized",
+            );
+        }
         let mut state = self.state.lock().unwrap();
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         match (method, parts.as_slice()) {
