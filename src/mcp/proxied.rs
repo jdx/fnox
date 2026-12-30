@@ -41,35 +41,47 @@ impl FnoxMcpServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
-    /// Give the proxy the value the session now holds for `name`, and say
-    /// how the agent can use it
-    pub(super) async fn hand_to_proxy(&self, proxy: &ProxyHandle, name: &str) -> String {
-        // Storing the value may have changed the config
-        proxy.reload().await;
-        if proxy.rules_for(name).is_empty() {
-            return format!(
-                "No proxy rule uses '{name}', so nothing in this session can use it until a [[proxy.rules]] entry names it."
-            );
+    /// Give the proxy the value `name` has now, and say how the agent can use
+    /// it
+    pub(crate) async fn hand_to_proxy(&self, proxy: &ProxyHandle, name: &str) -> String {
+        const ATTEMPTS: usize = 3;
+        for _ in 0..ATTEMPTS {
+            // Storing the value may have changed the config
+            proxy.reload().await;
+            if proxy.rules_for(name).is_empty() {
+                return format!(
+                    "No proxy rule uses '{name}', so nothing in this session can use it until a [[proxy.rules]] entry names it."
+                );
+            }
+            let (accepted, reloads) = proxy.accepted_config();
+            let value = match accepted {
+                // The session may have cached a value from an earlier config,
+                // which would undo a rotation
+                Some(config) => match self.session.load_value(&config, name).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return format!(
+                            "fnox couldn't read '{name}' back, so the proxy doesn't have it yet: {error}"
+                        );
+                    }
+                },
+                None => self.session.cached(name).await.flatten(),
+            };
+            let Some(value) = value else {
+                return format!(
+                    "fnox couldn't read '{name}' back, so the proxy doesn't have it yet."
+                );
+            };
+            match proxy.set_value(name, value, reloads) {
+                Ok(true) => return proxy_usage(proxy, name),
+                // The config changed while the value was read
+                Ok(false) => {}
+                Err(error) => return format!("The proxy refused the value: {error}"),
+            }
         }
-        let value = match self.session.cached(name).await {
-            Some(value) => value,
-            // The reload dropped it, because the config it came from changed
-            None => match self.session.load_config() {
-                Ok(config) => self
-                    .session
-                    .load_value(&config, name)
-                    .await
-                    .unwrap_or_default(),
-                Err(_) => None,
-            },
-        };
-        let Some(value) = value else {
-            return format!("fnox couldn't read '{name}' back, so the proxy doesn't have it yet.");
-        };
-        match proxy.set_value(name, value) {
-            Ok(()) => proxy_usage(proxy, name),
-            Err(error) => format!("The proxy refused the value: {error}"),
-        }
+        format!(
+            "The config kept changing while fnox read '{name}', so the proxy may not have the new value yet; call request_secret again."
+        )
     }
 }
 

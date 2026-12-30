@@ -50,6 +50,11 @@ impl ReloadSource for Edits {
 }
 
 fn start() -> (ProxyPlan, Arc<Edits>) {
+    let (plan, edits, _) = start_with_session();
+    (plan, edits)
+}
+
+fn start_with_session() -> (ProxyPlan, Arc<Edits>, Arc<SecretSession>) {
     let config = parse(BASE);
     let values = [("API_TOKEN".to_string(), "old-token".to_string())].into();
     let plan = ProxyPlan::new(config.proxy.as_ref().unwrap(), &values).unwrap();
@@ -63,17 +68,17 @@ fn start() -> (ProxyPlan, Arc<Edits>) {
         non_interactive: true,
         no_daemon: true,
     };
-    let session = SecretSession::new(
+    let session = Arc::new(SecretSession::new(
         config,
         profile,
         context,
         crate::daemon::Purpose::Proxy,
         IndexMap::new(),
-    );
-    plan.set_session(Arc::new(session));
+    ));
+    plan.set_session(session.clone());
     let edits = Arc::new(Edits::default());
     plan.set_reload(edits.clone());
-    (plan, edits)
+    (plan, edits, session)
 }
 
 /// Decide on a request as the server does. Returns the header sent upstream.
@@ -191,6 +196,48 @@ async fn a_value_read_from_an_earlier_config_is_not_used() {
     // As a lookup that started before the reload would
     assert!(!values.fill("API_TOKEN", "old-token".into(), 0).unwrap());
     assert!(values.fill("API_TOKEN", "new-token".into(), 1).unwrap());
+}
+
+#[tokio::test]
+async fn request_secret_does_not_hand_back_a_value_from_an_earlier_config() {
+    let (plan, edits, session) = start_with_session();
+    let placeholder = plan.child_env["API_TOKEN"].clone();
+    let secret = parse(BASE).secrets["API_TOKEN"].clone();
+    let server = crate::mcp::FnoxMcpServer::new(session.clone(), Default::default());
+
+    // Rotated while no rule names it, so adding the rule back changes nothing
+    let rule = BASE.find("[[proxy.rules]]").unwrap();
+    let rotated = BASE.replace("old-token", "new-token");
+    edits.save(rotated[..rule].to_string(), &[]);
+    plan.handle().reload().await;
+    edits.save(rotated, &[]);
+    // As a lookup that started before the rotation could leave it
+    session.add("API_TOKEN", secret, "old-token".into()).await;
+
+    let said = server.hand_to_proxy(&plan.handle(), "API_TOKEN").await;
+    assert!(said.contains(&placeholder), "{said}");
+    let sent = send(&plan, "api.example.com", "/v1/x", &placeholder).await;
+    assert_eq!(sent.unwrap(), "new-token");
+}
+
+#[tokio::test]
+async fn a_value_handed_over_after_another_reload_is_refused() {
+    let (plan, edits) = start();
+    let handle = plan.handle();
+    let (_, reloads) = handle.accepted_config();
+    edits.save(BASE.replace("old-token", "new-token"), &["API_TOKEN"]);
+    handle.reload().await;
+    assert!(
+        !handle
+            .set_value("API_TOKEN", "old-token".into(), reloads)
+            .unwrap()
+    );
+    let (_, reloads) = handle.accepted_config();
+    assert!(
+        handle
+            .set_value("API_TOKEN", "newer".into(), reloads)
+            .unwrap()
+    );
 }
 
 #[tokio::test]

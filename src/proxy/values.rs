@@ -139,13 +139,30 @@ impl SecretValues {
         if self.value(&source).is_some() {
             return Ok(false);
         }
-        self.set_checked(&source, value, Some(reload))
+        self.set_checked(&source, value, Some(reload), true)
+    }
+
+    /// The config the last reload accepted, and the number of reloads
+    pub(super) fn accepted_config(&self) -> (Option<Arc<Config>>, u64) {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        (state.config.clone(), state.reloads)
+    }
+
+    /// As [`Self::replace`], but only if the config wasn't reloaded since the
+    /// count was `reload`; returns whether the value is used
+    pub(super) fn replace_since(
+        &self,
+        source: &Source,
+        value: String,
+        reload: u64,
+    ) -> Result<bool> {
+        self.set_checked(source, value, Some(reload), false)
     }
 
     /// Use `value` for `source` from now on, replacing any value it has. The
     /// replaced value stays redacted from responses for the rest of the run.
     pub(super) fn replace(&self, source: &Source, value: String) -> Result<()> {
-        self.set_checked(source, value, None).map(|_| ())
+        self.set_checked(source, value, None, false).map(|_| ())
     }
 
     /// Drop the value of `source`. A secret becomes pending again, so the
@@ -198,17 +215,18 @@ impl SecretValues {
     }
 
     /// Use `value` for `source` after the checks startup values get. With
-    /// `pending_since`, only if it has no value and the config wasn't reloaded
-    /// since that reload count.
+    /// `reload`, only if the config wasn't reloaded since that reload count,
+    /// and with `only_pending`, only if it has no value.
     fn set_checked(
         &self,
         source: &Source,
         value: String,
-        pending_since: Option<u64>,
+        reload: Option<u64>,
+        only_pending: bool,
     ) -> Result<bool> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if pending_since
-            .is_some_and(|reload| state.reloads != reload || state.values.contains_key(source))
+        if reload.is_some_and(|reload| state.reloads != reload)
+            || (only_pending && state.values.contains_key(source))
         {
             return Ok(false);
         }

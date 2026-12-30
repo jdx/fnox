@@ -172,12 +172,9 @@ impl SecretSession {
         self.cache.write().await.remove(name);
     }
 
-    /// Drop the cached values of `names`, from a thread that may block
-    pub fn forget_blocking<'a>(&self, names: impl IntoIterator<Item = &'a String>) {
-        let mut cache = self.cache.blocking_write();
-        for name in names {
-            cache.remove(name);
-        }
+    /// Drop every cached value, from a thread that may block
+    pub fn forget_all_blocking(&self) {
+        self.cache.blocking_write().clear();
     }
 
     /// Make a secret and its value available to the session

@@ -216,13 +216,14 @@ impl ConfigReload {
             state.rejected = None;
             return Ok(false);
         }
-        // The MCP tools would otherwise hand the proxy the old value again
-        self.session.forget_blocking(&changed);
         apply(Reloaded {
             leases: config.get_leases(&self.profile)?,
             changed,
             config: config.clone(),
         })?;
+        // Not only `changed`, which leaves out secrets that no rule names now.
+        // The MCP tools would otherwise say that one still has its old value.
+        self.session.forget_all_blocking();
         state.seen = Some(seen);
         state.config = config;
         state.rejected = None;

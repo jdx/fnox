@@ -104,10 +104,20 @@ impl ProxyHandle {
         self.policy.values.validate(&Source::secret(secret), value)
     }
 
-    /// Inject `value` for `secret` from now on. A value it replaces stays
-    /// redacted from responses for the rest of the run.
-    pub fn set_value(&self, secret: &str, value: String) -> Result<()> {
-        self.policy.values.replace(&Source::secret(secret), value)
+    /// The config the last reload accepted, if there was one, and how many
+    /// there were
+    pub fn accepted_config(&self) -> (Option<Arc<crate::config::Config>>, u64) {
+        self.policy.values.accepted_config()
+    }
+
+    /// Inject `value` for `secret` from now on, unless the config was reloaded
+    /// since there were `reloads` of them: the value may then be an old one.
+    /// Returns whether it is used. A value it replaces stays redacted from
+    /// responses for the rest of the run.
+    pub fn set_value(&self, secret: &str, value: String, reloads: u64) -> Result<bool> {
+        self.policy
+            .values
+            .replace_since(&Source::secret(secret), value, reloads)
     }
 
     /// Stop injecting the value the proxy has for `secret`, and resolve it
