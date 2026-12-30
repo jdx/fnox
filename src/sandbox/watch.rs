@@ -11,12 +11,14 @@
 //! grant access, to files that already exist. So fnox looks at each path the
 //! way the sandbox sees it, and mounts over a replacement as soon as it
 //! appears. The same goes for a hidden path that did not exist when the
-//! command started, once something creates it. A command that is waiting for that moment can still win the race.
+//! command started, once something creates it, and for a symlink to a hidden
+//! path, once something else takes its place. A command that is waiting for
+//! that moment can still win the race.
 //! If fnox can't look or mount, it stops the command.
 
 use super::processes::{children, is_gone};
 use super::{
-    Link, Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, first_link, follow_links, hidden_masks,
+    Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, first_link, hidden_masks, links_to_hidden,
     mask_target, mount_point, read_only_mounts, writable_mount_target,
 };
 use std::collections::HashSet;
@@ -57,15 +59,15 @@ struct Protection {
     /// Whether the command could create the path if it went missing, and
     /// must not.
     keep: bool,
-    /// For a path that led through a symlink to a missing file at first: that
-    /// link. While it stays as it is, there is nothing to hide here, and the
-    /// file it leads to has a protection of its own.
-    link: Option<Link>,
 }
 
 /// The paths of one sandbox that need watching. The default has none.
 #[derive(Default)]
-pub struct Protections(Vec<Protection>);
+pub struct Protections {
+    paths: Vec<Protection>,
+    /// `SandboxPolicy::hide`
+    hidden: Vec<PathBuf>,
+}
 
 impl Protections {
     pub(super) fn new(policy: &SandboxPolicy) -> Self {
@@ -73,15 +75,11 @@ impl Protections {
             .into_iter()
             .map(|mask| {
                 let (Mask::Mount(path, _) | Mask::WhenCreated(path)) = mask;
-                let target = follow_links(&path);
-                let covered = target != path
-                    && policy
-                        .hide
-                        .iter()
-                        .any(|hidden| target.starts_with(&hidden.path));
                 Protection {
-                    keep: writable_mount_target(&path, policy).is_some(),
-                    link: first_link(&path).filter(|_| covered),
+                    // A command that can remove a link may put its own file
+                    // there, and a placeholder would break making it again.
+                    keep: !policy.links_to_hidden(&path)
+                        && writable_mount_target(&path, policy).is_some(),
                     path,
                     kind: Kind::Hidden,
                 }
@@ -99,7 +97,6 @@ impl Protections {
                 // A placeholder would get in the way of `git init` or a new
                 // clone, and the command may create repositories anyway.
                 keep: !path.ends_with(".git") && writable_mount_target(path, policy).is_some(),
-                link: None,
                 path: if exists {
                     path.to_path_buf()
                 } else {
@@ -108,13 +105,16 @@ impl Protections {
                 kind: Kind::ReadOnly,
             });
         }
-        Self(protections)
+        Self {
+            paths: protections,
+            hidden: policy.hide.iter().map(|h| h.path.clone()).collect(),
+        }
     }
 
     /// Watches the sandbox of the `bwrap` process that `child` is, until the
     /// returned value is dropped.
     pub fn watch(self, child: &tokio::process::Child) -> io::Result<Watch> {
-        let (Some(pid), false) = (child.id(), self.0.is_empty()) else {
+        let (Some(pid), false) = (child.id(), self.paths.is_empty()) else {
             return Ok(Watch::default());
         };
         let (stop, stopped) = UnixStream::pair()?;
@@ -123,8 +123,9 @@ impl Protections {
             .name("fnox-sandbox-watch".to_string())
             .spawn(move || {
                 let mut watcher = Watcher {
-                    names: names_in(&self.0),
-                    protections: self.0,
+                    names: names_in(&self.paths),
+                    protections: self.paths,
+                    hidden: self.hidden,
                     stopped,
                     placeholders: Vec::new(),
                 };
@@ -176,6 +177,9 @@ impl Drop for Watch {
 
 struct Watcher {
     protections: Vec<Protection>,
+    /// Every hidden path, each with a protection unless the sandbox does not
+    /// show it.
+    hidden: Vec<PathBuf>,
     /// The names of the protected paths and of the directories they are in.
     names: HashSet<OsString>,
     /// Reaches its end when the watch is dropped.
@@ -216,9 +220,12 @@ impl Watcher {
                         path.display()
                     ))
                 };
-                if let Some(link) = &protection.link
-                    && std::fs::read_link(&link.path).is_ok_and(|target| target == link.target)
+                // While a link leads to a hidden path, there is nothing to hide
+                // here, and what it leads to has a protection of its own.
+                if protection.kind == Kind::Hidden
+                    && links_to_hidden(path, self.hidden.iter().map(PathBuf::as_path))
                 {
+                    *missing = None;
                     continue;
                 }
                 match look(&view.root, path).map_err(failed)? {
@@ -307,8 +314,8 @@ impl Watcher {
     }
 
     /// Watches the directories that hold the protected paths, or the nearest
-    /// one that exists. Adding one again changes nothing, unless it was
-    /// replaced.
+    /// one that exists, and the ones that hold a symlink on the way. Adding one
+    /// again changes nothing, unless it was replaced.
     fn add_watches(&self, events: &OwnedFd) {
         let mask = libc::IN_CREATE
             | libc::IN_DELETE
@@ -316,8 +323,14 @@ impl Watcher {
             | libc::IN_MOVED_TO
             | libc::IN_ONLYDIR;
         let mut watched = HashSet::new();
-        for protection in &self.protections {
-            for parent in protection.path.ancestors().skip(1) {
+        let links: Vec<PathBuf> = self
+            .protections
+            .iter()
+            .filter_map(|protection| Some(first_link(&protection.path)?.path))
+            .collect();
+        let paths = self.protections.iter().map(|protection| &protection.path);
+        for path in paths.chain(&links) {
+            for parent in path.ancestors().skip(1) {
                 if !watched.insert(parent) {
                     break;
                 }
@@ -713,7 +726,6 @@ fn only_events_for_protected_names_matter() {
         path: PathBuf::from("/home/me/.config/gh"),
         kind: Kind::Hidden,
         keep: false,
-        link: None,
     }]);
     let event = |name: &[u8]| {
         let mut event = vec![0u8; size_of::<libc::inotify_event>() - 4];

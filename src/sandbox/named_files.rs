@@ -2,7 +2,7 @@
 //! which the sandbox hides. The test below fails for a config field that is
 //! neither handled here nor listed there as something else.
 
-use super::expand;
+use super::expand_literal;
 use crate::config::{Config, ProviderConfig, SecretConfig};
 use crate::env;
 use crate::error::{FnoxError, Result};
@@ -112,7 +112,11 @@ fn of_provider(
     let mut files = Vec::new();
     let mut add = |path: &str, source: Option<PathBuf>| {
         let resolved = crate::config_path::resolve_relative_to_file(path, source.as_deref());
-        files.push(expand(&resolved.to_string_lossy(), &env::HOME_DIR, cwd));
+        files.push(expand_literal(
+            &resolved.to_string_lossy(),
+            &env::HOME_DIR,
+            cwd,
+        ));
     };
     let not_a_path = |field: &str| {
         FnoxError::Config(format!(
@@ -149,7 +153,7 @@ fn of_leases(leases: &IndexMap<String, LeaseBackendConfig>, cwd: &Path) -> Resul
             fields_of(LEASE_FILES, &entry)
                 .iter()
                 .filter_map(|field| entry.get(field)?.as_str())
-                .map(|path| expand(path, &env::HOME_DIR, cwd)),
+                .map(|path| expand_literal(path, &env::HOME_DIR, cwd)),
         );
     }
     Ok(files)

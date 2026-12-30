@@ -311,6 +311,9 @@ fn check_writable(policy: &SandboxPolicy) -> Result<()> {
                 .hide
                 .iter()
                 .map(|hidden| &hidden.path)
+                // The command may replace a link in a directory it can write.
+                // What the link leads to is checked by its own path.
+                .filter(|path| !policy.links_to_hidden(path))
                 .chain(&policy.read_only)
         };
         if let Some(path) = protected().find(|path| writable.starts_with(path)) {
@@ -1711,5 +1714,44 @@ mod tests {
                 "{device}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn a_writable_path_may_hold_a_link_to_a_hidden_file_but_not_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let project = std::fs::canonicalize(root.path()).unwrap();
+        for dir in ["outside", "target"] {
+            std::fs::create_dir(project.join(dir)).unwrap();
+            std::fs::write(project.join(dir).join("key"), "").unwrap();
+        }
+        std::os::unix::fs::symlink("../outside/key", project.join("target/out")).unwrap();
+        std::os::unix::fs::symlink("key", project.join("target/in")).unwrap();
+        let policy = |deny_read: &str| {
+            SandboxPolicy::build(PolicyInputs {
+                cwd: project.clone(),
+                cwd_writable: false,
+                home: project.join("home"),
+                account_home: None,
+                fnox_dirs: Vec::new(),
+                fnox_files: Vec::new(),
+                environment: Vec::new(),
+                system_paths: Vec::new(),
+                config: &ProxyConfig {
+                    sandbox_allow_write: vec!["target".to_string()],
+                    sandbox_deny_read: vec![deny_read.to_string()],
+                    ..ProxyConfig::default()
+                },
+            })
+        };
+        let outside = policy("target/out");
+        for path in ["target/out", "outside/key"] {
+            let path = project.join(path);
+            assert!(outside.hide.iter().any(|hidden| hidden.path == path));
+        }
+        check_writable(&outside).unwrap();
+        let error = check_writable(&policy("target/in"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("target/key"), "{error}");
     }
 }
