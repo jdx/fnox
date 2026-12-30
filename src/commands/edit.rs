@@ -850,7 +850,8 @@ impl EditCommand {
         provider.get_secret(reference).await
     }
 
-    /// `secrets` without each `default` that only backs up a stored value
+    /// `secrets` without each `default` that only backs up a stored value and refers
+    /// to other secrets. A literal one needs nothing, so it stays.
     fn without_fallbacks(
         config: &Config,
         profile: &[String],
@@ -859,7 +860,7 @@ impl EditCommand {
         let providers = config.get_providers(profile)?;
         let default_provider = config.get_default_provider(profile).ok().flatten();
         let mut secrets = secrets.clone();
-        for secret in secrets.values_mut() {
+        for (key, secret) in secrets.iter_mut() {
             let provider = match &secret.sync {
                 Some(sync) => Some(sync.provider.as_str()),
                 None if secret.value().is_some() => {
@@ -867,7 +868,9 @@ impl EditCommand {
                 }
                 None => None,
             };
-            if provider.is_some_and(|name| providers.contains_key(name)) {
+            if provider.is_some_and(|name| providers.contains_key(name))
+                && !secret_resolver::interpolated_references(profile, key, secret).is_empty()
+            {
                 secret.default = None;
             }
         }
@@ -991,24 +994,35 @@ impl EditCommand {
             let needed = Self::without_fallbacks(config, &profile_stack, &effective)?;
             let needed =
                 secret_resolver::dependency_closure(config, &profile_stack, &needed, &own_keys)?;
-            let only_fallbacks = batch.len() > needed.len();
+            // What only a fallback refers to must not keep the editor from opening when
+            // the stored values can be read. So if resolving everything fails, leave out
+            // the secrets that only fallbacks refer to, then those fallbacks themselves,
+            // which can also make a cycle.
+            let mut attempts = Vec::new();
+            if batch.len() > needed.len() {
+                let mut fewer = batch.clone();
+                fewer.retain(|key, _| needed.contains_key(key));
+                attempts.push(fewer);
+            }
+            if needed
+                .iter()
+                .any(|(key, secret)| secret.default != effective[key].default)
+            {
+                attempts.push(needed);
+            }
             let entries: Vec<&SecretEntry> = all_secrets
                 .iter()
                 .filter(|entry| entry.profile == profile_name)
                 .collect();
-            let result =
-                Self::resolve_profile(config, &profile_stack, batch.clone(), &entries).await;
-            let (values, resolved) = match result {
-                // What only a fallback refers to must not keep the editor from opening
-                // when the stored values can be read
-                Err(e) if only_fallbacks => {
-                    tracing::debug!("Resolving again without fallback references: {e}");
-                    let mut batch = batch;
-                    batch.retain(|key, _| needed.contains_key(key));
-                    Self::resolve_profile(config, &profile_stack, batch, &entries).await?
-                }
-                result => result?,
-            };
+            let mut result = Self::resolve_profile(config, &profile_stack, batch, &entries).await;
+            for attempt in attempts {
+                let Err(e) = &result else {
+                    break;
+                };
+                tracing::debug!("Resolving again with fewer fallbacks: {e}");
+                result = Self::resolve_profile(config, &profile_stack, attempt, &entries).await;
+            }
+            let (values, resolved) = result?;
             credentials
                 .resolved
                 .insert(profile_name.to_string(), values);

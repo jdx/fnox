@@ -1658,3 +1658,21 @@ SH
 	run grep '^OTHER' fnox.toml
 	assert_output "$other"
 }
+
+@test "edit opens when an unused fallback makes a cycle with an inherited credential" {
+	write_plain_config <<'EOT'
+TOKEN = { default = "stored" }
+KEEPASS_PASSWORD = { default = "${TOKEN}" }
+
+[providers.kp]
+type = "keepass"
+database = "dev.kdbx"
+
+[profiles.dev.secrets]
+TOKEN = { provider = "plain", value = "stored", default = "${KEEPASS_PASSWORD}" }
+EOT
+	unset KEEPASS_PASSWORD FNOX_KEEPASS_PASSWORD
+	printf 'entry' | KEEPASS_PASSWORD=stored fnox -P dev set ENTRY --provider kp
+
+	assert_edit_leaves_file_unchanged
+}
