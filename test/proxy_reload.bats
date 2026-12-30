@@ -25,6 +25,9 @@ teardown() {
 	if [[ -n "${EDITOR_PID:-}" ]]; then
 		kill "$EDITOR_PID" 2>/dev/null || true
 	fi
+	if [[ "${FNOX_DAEMON:-}" == on ]]; then
+		"$FNOX_BIN" -c "$CONFIG" daemon stop >/dev/null 2>&1 || true
+	fi
 	_common_teardown
 }
 
@@ -155,6 +158,34 @@ EOT
 	sed 's|^LATER = .*|LATER = { provider = "plain", value = "set-later" }|' "$CONFIG" >valid.toml
 	awk '/^allow_private/ { print "max_body_bytes = 0" } { print }' valid.toml >rejected.toml
 	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		echo "unset $(sh "$REQUEST" "$LATER" /later/x)"
+		cat rejected.toml >"$CONFIG"
+		sleep 3
+		echo "rejected $(sh "$REQUEST" "$LATER" /later/x)"
+		cat valid.toml >"$CONFIG"
+		echo "accepted $(sh "$REQUEST" "$LATER" /later/x)"
+	'
+	assert_success
+	assert_line "unset 403"
+	assert_output --partial "previous rules stay in effect"
+	assert_line "rejected 403"
+	assert_line "accepted 502"
+}
+
+@test "the daemon doesn't supply a pending secret's value from a rejected config" {
+	export FNOX_DAEMON=on XDG_RUNTIME_DIR="$TEST_TEMP_DIR/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	sed -i.bak 's|^LATER = .*|LATER = { provider = "plain", if_missing = "ignore" }|' "$CONFIG"
+	cat >>"$CONFIG" <<'EOT'
+
+[[proxy.rules]]
+secret = "LATER"
+domain = "127.0.0.1"
+paths = ["/later/**"]
+EOT
+	sed 's|^LATER = .*|LATER = { provider = "plain", value = "set-later" }|' "$CONFIG" >valid.toml
+	awk '/^allow_private/ { print "max_body_bytes = 0" } { print }' valid.toml >rejected.toml
+	run "$FNOX_BIN" --non-interactive -c "$CONFIG" proxy run --reload -- sh -c '
 		echo "unset $(sh "$REQUEST" "$LATER" /later/x)"
 		cat rejected.toml >"$CONFIG"
 		sleep 3

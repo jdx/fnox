@@ -5,6 +5,7 @@ use super::*;
 use crate::proxy::{ReloadSource, Reloaded};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,8 @@ pub(super) struct ConfigReload {
     profile: Vec<String>,
     session: Arc<SecretSession>,
     state: Mutex<State>,
+    /// Whether `State::rejected` is set, readable while a reload runs
+    is_rejected: AtomicBool,
 }
 
 struct State {
@@ -56,6 +59,7 @@ impl ConfigReload {
                 seen: None,
                 rejected: None,
             }),
+            is_rejected: AtomicBool::new(false),
         }
     }
 
@@ -104,7 +108,7 @@ fn resolution_inputs(config: &Config, profile: &[String], name: &str) -> Result<
     let (secrets, used) = loop {
         let secrets =
             crate::secret_resolver::dependency_closure(config, profile, &all_secrets, &roots)?;
-        let used: BTreeMap<&String, serde_json::Value> = secrets
+        let used: BTreeMap<&String, (serde_json::Value, Vec<Option<PathBuf>>)> = secrets
             .values()
             .flat_map(|secret| {
                 let sync = secret.sync.as_ref().map(|sync| sync.provider.as_str());
@@ -112,11 +116,15 @@ fn resolution_inputs(config: &Config, profile: &[String], name: &str) -> Result<
             })
             .flatten()
             .filter_map(|name| providers.get_key_value(name))
-            .map(|(name, provider)| Ok((name, to_json(provider)?)))
+            .map(|(name, provider)| {
+                let settings = to_json(provider)?;
+                let files = declaring_files(config, profile, name, &settings);
+                Ok((name, (settings, files)))
+            })
             .collect::<Result<_>>()?;
         // A provider's own settings can be `{ secret = "NAME" }`
         let mut found: Vec<String> = Vec::new();
-        for provider in used.values() {
+        for (provider, _) in used.values() {
             secret_references(provider, &mut found);
         }
         found.retain(|name| all_secrets.contains_key(name) && !roots.contains(name));
@@ -130,7 +138,31 @@ fn resolution_inputs(config: &Config, profile: &[String], name: &str) -> Result<
         // `value()` covers one read from a `source` file, which isn't serialized
         .map(|(name, secret)| Ok((name, to_json(secret)?, secret.value())))
         .collect::<Result<Vec<_>>>()?;
-    to_json(&(secrets, used, &config.age_key_file))
+    to_json(&(secrets, used, default_provider, &config.age_key_file))
+}
+
+/// The config files that the settings of a provider come from. A relative path
+/// in a setting starts at the file's directory, so moving the setting to
+/// another file can change what the provider reads.
+fn declaring_files(
+    config: &Config,
+    profile: &[String],
+    provider: &str,
+    settings: &serde_json::Value,
+) -> Vec<Option<PathBuf>> {
+    let source_of = crate::providers::path_sources(config, profile, provider);
+    let Some(settings) = settings.as_object() else {
+        return vec![source_of("", None)];
+    };
+    settings
+        .iter()
+        .flat_map(|(field, value)| {
+            let entries = value.as_object().into_iter().flat_map(|value| value.keys());
+            std::iter::once(source_of(field, None))
+                .chain(entries.map(|entry| source_of(field, Some(entry))))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn to_json(value: &impl serde::Serialize) -> Result<serde_json::Value> {
@@ -162,7 +194,7 @@ impl ReloadSource for ConfigReload {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let previous = state.rejected.clone();
         let result = self.reload_changed(&mut state, apply);
-        match &result {
+        let result = match &result {
             Err(error) => {
                 let reason = error.to_string();
                 let known = previous.is_some_and(|(previous, _)| previous == reason);
@@ -171,7 +203,14 @@ impl ReloadSource for ConfigReload {
                 if known { Ok(false) } else { result }
             }
             Ok(_) => result,
-        }
+        };
+        self.is_rejected
+            .store(state.rejected.is_some(), Ordering::Release);
+        result
+    }
+
+    fn is_rejected(&self) -> bool {
+        self.is_rejected.load(Ordering::Acquire)
     }
 }
 
@@ -196,9 +235,16 @@ impl ConfigReload {
             return Ok(false);
         }
         state.seen = Some(before);
-        let config = Arc::new(loaded?);
-        // Includes the new config's own imports, which `before` may not
+        let named = self.contents(&loaded?)?;
+        // The files that only the new config names weren't in `before`, so
+        // read it again between two looks at them. `seen` then describes what
+        // `config` was read from, and a later edit is noticed.
+        let config = Arc::new(self.session.load_config()?);
         let seen = self.contents(&config)?;
+        if seen != named {
+            state.seen = None;
+            return Ok(false);
+        }
         for rule in config.proxy.iter().flat_map(|proxy| &proxy.rules) {
             if let Some(secret) = &rule.secret
                 && !config.get_secrets(&self.profile)?.contains_key(secret)
@@ -213,6 +259,7 @@ impl ConfigReload {
         // the proxy started, or an edit that was undone
         if changed.is_empty() && to_json(&*config)? == to_json(&*state.config)? {
             state.seen = Some(seen);
+            state.config = config;
             state.rejected = None;
             return Ok(false);
         }
@@ -282,5 +329,123 @@ domain = "c.example.com"
         assert_eq!(changed(("vault.example.com", "v.example.com")), ["STORED"]);
         // The provider signs in with this one
         assert_eq!(changed(("\"login\"", "\"renewed\"")), ["STORED"]);
+    }
+
+    #[test]
+    fn a_new_default_provider_counts_as_a_change() {
+        let config = |default: &str| -> Config {
+            toml_edit::de::from_str(&format!(
+                r#"
+default_provider = "{default}"
+[providers.a]
+type = "plain"
+[providers.b]
+type = "plain"
+[secrets]
+A = {{ provider = "a", value = "a" }}
+B = {{ provider = "b", value = "b" }}
+TOKEN = {{ value = "key", default = "${{A}}-${{B}}" }}
+"#
+            ))
+            .unwrap()
+        };
+        let profile = ["default".to_string()];
+        let inputs = |default| resolution_inputs(&config(default), &profile, "TOKEN").unwrap();
+        assert_eq!(inputs("a"), inputs("a"));
+        assert_ne!(inputs("a"), inputs("b"));
+    }
+
+    const PROVIDER: &str = "[providers.files]\ntype = \"plain\"\nfile = \"values.env\"\n";
+
+    #[test]
+    fn moving_a_provider_to_another_directory_counts_as_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = |import: &str| {
+            let path = dir.path().join("fnox.toml");
+            std::fs::write(
+                &path,
+                format!(
+                    "root = true\nimport = [\"{import}/provider.toml\"]\n[secrets]\nTOKEN = {{ provider = \"files\", value = \"TOKEN\" }}\n"
+                ),
+            )
+            .unwrap();
+            let config = Config::load_smart(&path).unwrap();
+            resolution_inputs(&config, &["default".to_string()], "TOKEN").unwrap()
+        };
+        for name in ["a", "b"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+            std::fs::write(dir.path().join(name).join("provider.toml"), PROVIDER).unwrap();
+        }
+        assert_eq!(inputs("a"), inputs("a"));
+        assert_ne!(inputs("a"), inputs("b"));
+    }
+
+    /// An import that only the new config names is edited right after it was
+    /// read
+    #[test]
+    fn an_edit_during_a_reload_is_not_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("fnox.toml");
+        let import = dir.path().join("rules.toml");
+        let rules = |path: &str| {
+            format!(
+                "[[proxy.rules]]\nsecret = \"TOKEN\"\ndomain = \"a.example.com\"\npaths = [\"{path}\"]\n"
+            )
+        };
+        let base = "[providers.plain]\ntype = \"plain\"\n[secrets]\nTOKEN = { provider = \"plain\", value = \"one\" }\n";
+        std::fs::write(&main, format!("root = true\n{base}")).unwrap();
+        let config = Config::load_smart(&main).unwrap();
+        let profile = vec!["default".to_string()];
+        let context = crate::daemon::ResolveContext {
+            config: main.clone(),
+            profile: profile.clone(),
+            age_key_file: None,
+            if_missing: None,
+            no_defaults: false,
+            non_interactive: true,
+            no_daemon: true,
+        };
+        let session = SecretSession::new(
+            config.clone(),
+            profile.clone(),
+            context,
+            crate::daemon::Purpose::Proxy,
+            Default::default(),
+        )
+        .with_write_target(main.clone(), None);
+        let edited = Mutex::new(false);
+        session.set_config_check({
+            let (import, narrowed) = (import.clone(), rules("/narrow"));
+            move |_| {
+                if !std::mem::replace(&mut *edited.lock().unwrap(), true) {
+                    std::fs::write(&import, &narrowed).unwrap();
+                }
+                Ok(())
+            }
+        });
+        let argv = ["-c", main.to_str().unwrap(), "list"].map(std::ffi::OsStr::new);
+        let (cli, _) = Cli::parse_from_with_settings(&argv)
+            .unwrap_or_else(|error| panic!("parse {argv:?}: {error:?}"));
+        let mut source = ConfigReload::new(&cli, &config, Arc::new(session));
+        source.profile = profile;
+
+        std::fs::write(&import, rules("/wide")).unwrap();
+        std::fs::write(
+            &main,
+            format!("root = true\nimport = [\"rules.toml\"]\n{base}"),
+        )
+        .unwrap();
+        let mut paths = Vec::new();
+        for _ in 0..3 {
+            source
+                .reload(&mut |reloaded| {
+                    paths = reloaded.config.proxy.as_ref().unwrap().rules[0]
+                        .paths
+                        .clone();
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(format!("{paths:?}"), "[\"/narrow\"]");
     }
 }

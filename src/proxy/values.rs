@@ -341,6 +341,7 @@ impl SecretValues {
         // workers, and within the same deadline as the lookups. A timeout
         // can't stop the blocking task, so it keeps the marks until it ends;
         // otherwise every later request could start another stalled reload.
+        let is_accepted = accepted.is_some();
         let reload = tokio::task::spawn_blocking({
             let session = session.clone();
             let in_flight = in_flight.clone();
@@ -371,8 +372,13 @@ impl SecretValues {
             }
         };
         for secret in &due {
-            let loaded =
-                tokio::time::timeout(PENDING_LOAD_TIMEOUT, session.load_value(&config, secret));
+            let loaded = tokio::time::timeout(PENDING_LOAD_TIMEOUT, async {
+                if is_accepted {
+                    session.load_value_without_daemon(&config, secret).await
+                } else {
+                    session.load_value(&config, secret).await
+                }
+            });
             let Ok(loaded) = loaded.await else {
                 tracing::warn!(
                     "fnox proxy: resolving '{secret}' took longer than {}s; it stays pending",

@@ -31,6 +31,10 @@ pub trait ReloadSource: Send + Sync {
     /// whether it was applied. An error leaves the rules as they are, and is
     /// returned once for each change. May block.
     fn reload(&self, apply: &mut dyn FnMut(Reloaded) -> Result<()>) -> Result<bool>;
+
+    /// Whether the config was unusable when it was last read, so the one in
+    /// use is older. Must not block.
+    fn is_rejected(&self) -> bool;
 }
 
 /// The policy a proxy uses now, and where it gets the next one
@@ -72,6 +76,10 @@ impl Live {
             child_env,
             issued: std::sync::Mutex::new(issued),
         }
+    }
+
+    pub(super) fn is_rejected(&self) -> bool {
+        self.source.is_rejected()
     }
 
     pub(super) fn current(&self) -> Arc<ProxyPolicy> {

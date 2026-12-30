@@ -57,7 +57,7 @@ impl FnoxMcpServer {
             let value = match accepted {
                 // The session may have cached a value from an earlier config,
                 // which would undo a rotation
-                Some(config) => match self.session.load_value(&config, name).await {
+                Some(config) => match self.session.load_value_without_daemon(&config, name).await {
                     Ok(value) => value,
                     Err(error) => {
                         return format!(
@@ -69,11 +69,12 @@ impl FnoxMcpServer {
             };
             let Some(value) = value else {
                 return format!(
-                    "fnox couldn't read '{name}' back, so the proxy doesn't have it yet."
+                    "fnox couldn't read '{name}' back, so the proxy doesn't have it yet.{}",
+                    rejected_note(proxy)
                 );
             };
             match proxy.set_value(name, value, reloads) {
-                Ok(true) => return proxy_usage(proxy, name),
+                Ok(true) => return proxy_usage(proxy, name) + rejected_note(proxy),
                 // The config changed while the value was read
                 Ok(false) => {}
                 Err(error) => return format!("The proxy refused the value: {error}"),
@@ -82,6 +83,15 @@ impl FnoxMcpServer {
         format!(
             "The config kept changing while fnox read '{name}', so the proxy may not have the new value yet; call request_secret again."
         )
+    }
+}
+
+/// A value stored in a config the proxy can't use isn't the one it injects
+fn rejected_note(proxy: &ProxyHandle) -> &'static str {
+    if proxy.config_rejected() {
+        " But the config has an error, so the proxy still uses the last one that worked: a value just stored in the config isn't used yet. Ask the user to fix the error in fnox's output; the proxy then uses the new value by itself."
+    } else {
+        ""
     }
 }
 

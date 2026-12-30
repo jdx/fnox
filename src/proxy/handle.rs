@@ -104,6 +104,14 @@ impl ProxyHandle {
         self.policy.values.validate(&Source::secret(secret), value)
     }
 
+    /// Whether the config on disk can't be used, so an older one is
+    pub fn config_rejected(&self) -> bool {
+        self.policy
+            .live
+            .get()
+            .is_some_and(|live| live.is_rejected())
+    }
+
     /// With `--reload`, the config in use, and how often it was reloaded
     pub fn accepted_config(&self) -> (Option<Arc<crate::config::Config>>, u64) {
         self.policy.values.accepted_config()

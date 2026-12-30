@@ -290,6 +290,30 @@ impl SecretSession {
 
     /// As [`Self::load`], but returns the value the session now uses
     pub async fn load_value(&self, config: &Config, name: &str) -> Result<Option<String>> {
+        self.load_value_with(&self.context, config, name).await
+    }
+
+    /// As [`Self::load_value`], for a `config` that may differ from the one on
+    /// disk. The daemon reads the config from disk itself, so this resolves
+    /// without it.
+    pub async fn load_value_without_daemon(
+        &self,
+        config: &Config,
+        name: &str,
+    ) -> Result<Option<String>> {
+        let context = ResolveContext {
+            no_daemon: true,
+            ..self.context.clone()
+        };
+        self.load_value_with(&context, config, name).await
+    }
+
+    async fn load_value_with(
+        &self,
+        context: &ResolveContext,
+        config: &Config,
+        name: &str,
+    ) -> Result<Option<String>> {
         let started = self.writes_of(name);
         let all_secrets = config.get_secrets(&self.profile)?;
         let Some(secret) = all_secrets.get(name).cloned() else {
@@ -303,7 +327,7 @@ impl SecretSession {
             [(name.to_string(), secret.clone())].into_iter().collect(),
         )?;
         let mut resolved = crate::daemon::resolve_batch_with_context(
-            &self.context,
+            context,
             config,
             &self.profile,
             &batch,

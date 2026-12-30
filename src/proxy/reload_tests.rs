@@ -26,7 +26,10 @@ fn parse(toml: &str) -> Config {
 
 /// Hands out each config once, as if it had just been edited
 #[derive(Default)]
-struct Edits(Mutex<Option<(String, Vec<&'static str>)>>);
+struct Edits(
+    Mutex<Option<(String, Vec<&'static str>)>>,
+    std::sync::atomic::AtomicBool,
+);
 
 impl Edits {
     fn save(&self, toml: String, changed: &[&'static str]) {
@@ -40,12 +43,18 @@ impl ReloadSource for Edits {
             return Ok(false);
         };
         let config = parse(&toml);
-        apply(Reloaded {
+        let applied = apply(Reloaded {
             leases: config.leases.clone(),
             changed: changed.into_iter().map(String::from).collect(),
             config: Arc::new(config),
-        })?;
-        Ok(true)
+        });
+        self.1
+            .store(applied.is_err(), std::sync::atomic::Ordering::Release);
+        applied.map(|()| true)
+    }
+
+    fn is_rejected(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -216,6 +225,25 @@ async fn request_secret_does_not_hand_back_a_value_from_an_earlier_config() {
 
     let said = server.hand_to_proxy(&plan.handle(), "API_TOKEN").await;
     assert!(said.contains(&placeholder), "{said}");
+    let sent = send(&plan, "api.example.com", "/v1/x", &placeholder).await;
+    assert_eq!(sent.unwrap(), "new-token");
+}
+
+#[tokio::test]
+async fn request_secret_says_when_a_stored_value_is_not_in_use() {
+    let (plan, edits, session) = start_with_session();
+    let server = crate::mcp::FnoxMcpServer::new(session, Default::default());
+    let hand = async || server.hand_to_proxy(&plan.handle(), "API_TOKEN").await;
+    assert!(!hand().await.contains("isn't used yet"));
+
+    let stored = BASE.replace("old-token", "new-token");
+    edits.save(stored.replace("/v1/**", "no-slash"), &["API_TOKEN"]);
+    let said = hand().await;
+    assert!(said.contains("isn't used yet"), "{said}");
+
+    edits.save(stored, &["API_TOKEN"]);
+    assert!(!hand().await.contains("isn't used yet"));
+    let placeholder = plan.child_env["API_TOKEN"].clone();
     let sent = send(&plan, "api.example.com", "/v1/x", &placeholder).await;
     assert_eq!(sent.unwrap(), "new-token");
 }
