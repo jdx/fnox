@@ -207,7 +207,7 @@ impl GcpIamBackend {
 #[cfg(all(test, feature = "gcp"))]
 mod tests {
     use super::*;
-    use crate::providers::gcp_fake::{error, serve};
+    use crate::providers::gcp_fake::{error, serve, serve_with_headers};
     use serde_json::json;
 
     fn backend() -> GcpIamBackend {
@@ -220,8 +220,9 @@ mod tests {
 
     #[tokio::test]
     async fn lease_holds_the_impersonated_token() {
-        let api = serve(|method, path, body| {
+        let api = serve_with_headers(|method, path, headers, body| {
             assert_eq!(method, "POST");
+            assert_eq!(headers["authorization"], "Bearer caller");
             assert_eq!(
                 path,
                 "/v1/projects/-/serviceAccounts/deploy@stub.iam.gserviceaccount.com:generateAccessToken"
