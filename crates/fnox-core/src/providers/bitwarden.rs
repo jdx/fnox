@@ -1,6 +1,6 @@
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::providers::ProviderCapability;
+use crate::providers::{ProviderCapability, WriteTarget};
 use async_trait::async_trait;
 use base64::Engine;
 use schemars::JsonSchema;
@@ -651,6 +651,19 @@ impl crate::providers::Provider for BitwardenProvider {
         };
         self.execute_command(&mut cmd).await?;
         Ok(())
+    }
+
+    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+        let (item_name, field_name) = Self::parse_reference(key);
+        check_writable_reference(key, item_name, field_name)?;
+        let field = match field_name {
+            "url" => "uri",
+            field => field,
+        };
+        Ok(WriteTarget {
+            entry: item_name.to_string(),
+            field: Some(field.to_string()),
+        })
     }
 
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {

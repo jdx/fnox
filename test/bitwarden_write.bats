@@ -27,6 +27,7 @@ case "$1 $2" in
 "list items") cat "$VAULT" ;;
 "get item") jq -e --arg id "$3" '.[] | select(.id == $id)' "$VAULT" ;;
 "get password") jq -er --arg id "$3" '.[] | select(.id == $id) | .login.password' "$VAULT" ;;
+"get username") jq -er --arg id "$3" '.[] | select(.id == $id) | .login.username' "$VAULT" ;;
 "create item")
 	item=$(base64 --decode)
 	touch "$VAULT.received"
@@ -361,6 +362,61 @@ write_editor() {
 	assert_output '["DB","secret"]'
 	run sort -u "$BW_LOG"
 	assert_output "new-session"
+}
+
+@test "fnox edit sees that two references name the same field" {
+	write_config 'writable = true' '[providers.same]' 'type = "bitwarden"' 'backend = "bw"' \
+		'writable = true' 'cache_ttl = "1h"' '[secrets]' \
+		'ONE = { provider = "bw", value = "Database" }' \
+		'TWO = { provider = "same", value = "Database/password" }' \
+		'NAME = { provider = "bw", value = "Database/username" }'
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"username": "admin", "password": "old"}}]' >"$VAULT"
+	cp "$VAULT" before.json
+	write_editor '/^ONE/s/old/1/; /^TWO/s/old/2/'
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_failure
+	assert_output --partial "Cannot save secrets 'ONE' and 'TWO'"
+	run diff before.json "$VAULT"
+	assert_success
+
+	# Another field of the same item is no conflict
+	write_editor '/^ONE/s/old/1/; s/admin/alice/'
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -c '.[].login | [.username, .password]' "$VAULT"
+	assert_output '["alice","1"]'
+}
+
+@test "fnox edit saves the same item name in the folder of each profile" {
+	write_config 'writable = true' 'folder = { secret = "FOLDER" }' '[providers.plain]' 'type = "plain"' \
+		'[secrets]' 'FOLDER = { provider = "plain", value = "One" }' \
+		'[profiles.dev.secrets]' 'FOLDER = { provider = "plain", value = "Two" }' 'OTHER = { provider = "plain", value = "x" }'
+	sed -i.bak 's/^"list folders").*/"list folders") echo '"'"'[{"id": "f-1", "name": "One"}, {"id": "f-2", "name": "Two"}]'"'"' ;;/' "$TEST_TEMP_DIR/bin/bw"
+	write_editor '/value = "One"/a\
+DB = { provider = "bw", value = "first" }
+/^OTHER/a\
+DB = { provider = "bw", value = "second" }'
+
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_success
+	run jq -c '.[] | [.name, .folderId, .login.password]' "$VAULT"
+	assert_output '["DB","f-1","first"]
+["DB","f-2","second"]'
+}
+
+@test "fnox edit finds a reference that cannot be written before it writes another" {
+	write_config 'writable = true' '[secrets]' \
+		'ONE = { provider = "bw", value = "Database" }' \
+		'CODE = { provider = "bw", value = "Database/totp" }'
+	echo '[{"id": "db", "type": 1, "name": "Database", "login": {"password": "old"}}]' >"$VAULT"
+	cp "$VAULT" before.json
+	sed -i.bak 's/^"get password")/"get totp") echo old ;;\n&/' "$TEST_TEMP_DIR/bin/bw"
+	write_editor 's/old/new/'
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_failure
+	assert_output --partial "Cannot write the 'totp' field"
+	run diff before.json "$VAULT"
+	assert_success
 }
 
 @test "bitwarden set refuses to choose between items with the same name" {

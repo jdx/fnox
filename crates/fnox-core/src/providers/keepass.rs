@@ -1,6 +1,6 @@
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::providers::ProviderCapability;
+use crate::providers::{ProviderCapability, WriteTarget};
 use async_trait::async_trait;
 use keepass::DatabaseKey;
 use keepass::db::{Database, EntryId, GroupId, GroupRef};
@@ -610,6 +610,14 @@ impl crate::providers::Provider for KeePassProvider {
                 (key.clone(), result)
             })
             .collect()
+    }
+
+    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+        let (entry_path, field) = Self::parse_reference(key);
+        Ok(WriteTarget {
+            entry: entry_path.join("/"),
+            field: Some(field.to_string()),
+        })
     }
 
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {

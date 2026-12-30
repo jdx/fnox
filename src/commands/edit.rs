@@ -16,7 +16,10 @@ use crate::config::{Config, ProviderConfig, SecretConfig};
 use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
-use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
+use crate::providers::{
+    BitwardenBackend, ProviderCapability, ResolvedProviderConfig, WriteOptions, WriteTarget,
+    get_provider_and_settings, get_provider_resolved,
+};
 use crate::secret_resolver;
 use crate::settings::Settings;
 use crate::suggest::{find_similar, format_suggestions};
@@ -148,9 +151,15 @@ struct EditConfigs<'a> {
     credentials: &'a Credentials,
 }
 
-/// The new value of each remote entry an edit writes, and the secret it is for, by
-/// provider settings and the entry's name there
-type Destinations = HashMap<(String, String), (String, String)>;
+/// A value that an edit stores in a remote store
+struct Destination {
+    /// The provider's settings and credentials
+    store: String,
+    target: WriteTarget,
+    /// The secret it is for
+    key: String,
+    plaintext: String,
+}
 
 /// The values of secrets that providers may read from the environment. Opening the
 /// editor resolves one profile after another, so the last one's stay set.
@@ -285,7 +294,7 @@ impl EditCommand {
             &mut modified_doc.clone(),
             &all_secrets,
             &mut Vec::new(),
-            Some(&mut Destinations::new()),
+            Some(&mut Vec::new()),
         )
         .await?;
         let mut pending_sources = Vec::new();
@@ -1070,7 +1079,7 @@ impl EditCommand {
         modified_doc: &mut DocumentMut,
         all_secrets: &[SecretEntry],
         pending_sources: &mut Vec<(String, SecretConfig)>,
-        mut checks: Option<&mut Destinations>,
+        mut checks: Option<&mut Vec<Destination>>,
     ) -> Result<()> {
         // Create a map of secrets by (profile, key) to avoid collisions
         let secrets_map: HashMap<_, _> = all_secrets
@@ -1132,35 +1141,56 @@ impl EditCommand {
         Ok(())
     }
 
-    /// Fail if `key` would replace a value that another changed secret sets to
-    /// something else, as when two secrets select different parts of one entry
+    /// Fail if the provider can't store `key` under `remote_key`, or if that would undo
+    /// another change, as when two secrets select different parts of one entry
     async fn check_destination(
-        destinations: &mut Destinations,
+        destinations: &mut Vec<Destination>,
         config: &Config,
         profile: &[String],
         (provider_name, provider_config): (&str, &ProviderConfig),
         remote_key: &str,
         (key, plaintext): (&str, &str),
     ) -> Result<()> {
-        let destination = (format!("{provider_config:?}"), remote_key.to_string());
-        let Some((other, value)) = destinations.get(&destination) else {
-            destinations.insert(destination, (key.to_string(), plaintext.to_string()));
+        let (provider, mut settings) =
+            get_provider_and_settings(config, profile, provider_name, provider_config).await?;
+        let capabilities = provider.capabilities();
+        if capabilities.contains(&ProviderCapability::Encryption) {
             return Ok(());
+        }
+        if !capabilities.contains(&ProviderCapability::RemoteStorage) {
+            return Err(FnoxError::Config(format!(
+                "Cannot save secret '{key}': provider '{provider_name}' is read-only"
+            )));
+        }
+        let target = provider.write_target(remote_key)?;
+        if let ResolvedProviderConfig::Bitwarden { backend, .. } = &mut settings {
+            backend.get_or_insert(BitwardenBackend::Bw);
+        }
+        // Other credentials can mean another account, with entries of its own
+        let credentials: Vec<_> = provider_config
+            .env_dependencies()
+            .iter()
+            .map(env::var_os)
+            .collect();
+        let new = Destination {
+            store: format!("{settings:?} {credentials:?}"),
+            target,
+            key: key.to_string(),
+            plaintext: plaintext.to_string(),
         };
-        if value == plaintext {
-            return Ok(());
+        let conflict = destinations.iter().find(|other| {
+            other.store == new.store
+                && other.target.overlaps(&new.target)
+                && (other.target != new.target || other.plaintext != new.plaintext)
+        });
+        if let Some(other) = conflict {
+            return Err(FnoxError::Config(format!(
+                "Cannot save secrets '{}' and '{key}': both change '{}' in provider '{provider_name}', and one would undo the other. Change only one of them",
+                other.key, new.target.entry
+            )));
         }
-        let provider =
-            get_provider_resolved(config, profile, provider_name, provider_config).await?;
-        if !provider
-            .capabilities()
-            .contains(&ProviderCapability::RemoteStorage)
-        {
-            return Ok(());
-        }
-        Err(FnoxError::Config(format!(
-            "Cannot save secrets '{other}' and '{key}': both are stored as '{remote_key}' in provider '{provider_name}', but the edit gives them different values. Change only one of them, or both to the same value"
-        )))
+        destinations.push(new);
+        Ok(())
     }
 
     /// Re-encrypt secrets in a specific secrets table
@@ -1173,7 +1203,7 @@ impl EditCommand {
         secret_profile: &str,
         secrets_map: &HashMap<(String, String), &SecretEntry>,
         pending_sources: &mut Vec<(String, SecretConfig)>,
-        mut checks: Option<&mut Destinations>,
+        mut checks: Option<&mut Vec<Destination>>,
     ) -> Result<()> {
         let config = configs.edited;
         let profile_stack = vec![secret_profile.to_string()];

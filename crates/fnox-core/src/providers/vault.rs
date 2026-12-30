@@ -1,5 +1,5 @@
-use super::ProviderConfig;
 use super::secret_ref::StringOrSecretRef;
+use super::{ProviderConfig, WriteTarget};
 use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::stored_secret::StoredSecret;
@@ -581,6 +581,17 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
         Ok(())
     }
 
+    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+        let reference = parse_secret_reference(key)?;
+        Ok(WriteTarget {
+            entry: self.get_secret_path(reference.secret),
+            // Without an explicit field, a write replaces the whole secret
+            field: reference
+                .explicit_field
+                .then(|| reference.field.to_string()),
+        })
+    }
+
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
         let reference = parse_secret_reference(key)?;
         warn_legacy_reference(&reference);
@@ -734,6 +745,20 @@ mod tests {
             ("database", "password", true, true)
         );
         assert_eq!(parse("a#b#field"), ("a#b", "field", true, false));
+    }
+
+    #[test]
+    fn write_targets_overlap_when_one_write_undoes_the_other() {
+        use crate::providers::Provider;
+        let provider = HashiCorpVaultProvider::new(None, None, None, None, None).unwrap();
+        let overlap = |a, b| {
+            let target = |key| provider.write_target(key).unwrap();
+            target(a).overlaps(&target(b))
+        };
+        assert!(overlap("db#password", "db/password"));
+        assert!(overlap("db", "db#password"));
+        assert!(!overlap("db#user", "db#password"));
+        assert!(!overlap("db", "other"));
     }
 
     #[test]

@@ -206,6 +206,22 @@ pub struct WriteOptions {
     pub sensitive: bool,
 }
 
+/// What [`Provider::put_secret`] changes in a store. See [`Provider::write_target`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteTarget {
+    pub entry: String,
+    /// The part of the entry that is written, or `None` if all of it is replaced
+    pub field: Option<String>,
+}
+
+impl WriteTarget {
+    /// Whether writing one of the two can change what the other wrote
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.entry == other.entry
+            && (self.field.is_none() || other.field.is_none() || self.field == other.field)
+    }
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Discover item metadata without reading secret fields. Unsupported
@@ -291,6 +307,15 @@ pub trait Provider: Send + Sync {
                 "This provider does not support storing secrets".to_string(),
             ))
         }
+    }
+
+    /// What [`Provider::put_secret`] with `key` would change, the same for every way to
+    /// write a reference. Fails if a write with `key` is sure to fail. Asks no server.
+    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+        Ok(WriteTarget {
+            entry: key.to_string(),
+            field: None,
+        })
     }
 
     /// [`Provider::put_secret`] for a caller that knows how the secret is
@@ -402,11 +427,23 @@ pub async fn get_provider_resolved(
     provider_name: &str,
     provider_config: &ProviderConfig,
 ) -> Result<Box<dyn Provider>> {
+    let (provider, _) =
+        get_provider_and_settings(config, profile, provider_name, provider_config).await?;
+    Ok(provider)
+}
+
+/// [`get_provider_resolved`], along with the settings it was created from.
+pub async fn get_provider_and_settings(
+    config: &crate::config::Config,
+    profile: &[String],
+    provider_name: &str,
+    provider_config: &ProviderConfig,
+) -> Result<(Box<dyn Provider>, ResolvedProviderConfig)> {
     let resolved = resolve_provider_config(config, profile, provider_name, provider_config).await?;
     let provider =
         get_provider_from_resolved_with_context(config, profile, provider_name, &resolved)?;
     provider.prepare().await?;
-    Ok(provider)
+    Ok((provider, resolved))
 }
 
 pub(crate) fn get_provider_from_resolved_with_context(
