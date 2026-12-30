@@ -173,64 +173,6 @@ checksum = "sha256:f1c36d7472641ed713f757c5eff031b5995bc28aa4e81f7be82dc4bed6b04
 url = "https://github.com/aubepkg/aube/releases/download/v2.14.0/aube-v2.14.0-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
-[[tools.bitwarden-secrets-manager]]
-version = "2.1.0"
-backend = "aqua:bitwarden/sdk-sm"
-specifiers = ["latest"]
-
-[tools.bitwarden-secrets-manager."platforms.linux-arm64"]
-checksum = "sha256:18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-aarch64-unknown-linux-gnu-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507287"
-
-[tools.bitwarden-secrets-manager."platforms.linux-arm64-musl"]
-checksum = "sha256:18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-aarch64-unknown-linux-gnu-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507287"
-
-[tools.bitwarden-secrets-manager."platforms.linux-x64"]
-checksum = "sha256:ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-unknown-linux-gnu-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507282"
-
-[tools.bitwarden-secrets-manager."platforms.linux-x64-baseline"]
-checksum = "sha256:ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860"
-checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-unknown-linux-gnu-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507282"
-
-[tools.bitwarden-secrets-manager."platforms.linux-x64-musl"]
-checksum = "sha256:ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-unknown-linux-gnu-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507282"
-
-[tools.bitwarden-secrets-manager."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860"
-checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-unknown-linux-gnu-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507282"
-
-[tools.bitwarden-secrets-manager."platforms.macos-arm64"]
-checksum = "sha256:9cb1c1c6e6164d83b2e339883ba02b4cbb37188ce9a484b1ce8249443163e066"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-aarch64-apple-darwin-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507211"
-
-[tools.bitwarden-secrets-manager."platforms.macos-x64"]
-checksum = "sha256:6f626b3971368902af1b9847c02791a1b4666969d7561e2047681cded7997537"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-apple-darwin-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507196"
-
-[tools.bitwarden-secrets-manager."platforms.windows-x64"]
-checksum = "sha256:8d6f2b51beb6f992b5b1de8b85a98bdf18de74096b724d17fa06219fc23f2bd5"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-pc-windows-msvc-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507247"
-
-[tools.bitwarden-secrets-manager."platforms.windows-x64-baseline"]
-checksum = "sha256:8d6f2b51beb6f992b5b1de8b85a98bdf18de74096b724d17fa06219fc23f2bd5"
-checksum_source = "mise-versions"
-url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-pc-windows-msvc-2.1.0.zip"
-url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/426507247"
-
 [[tools.cargo-deny]]
 version = "0.22.3"
 backend = "aqua:EmbarkStudios/cargo-deny"

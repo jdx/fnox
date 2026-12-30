@@ -37,7 +37,8 @@ Provider tests skip when required credentials or services are unavailable. A ski
 - Azure Key Vault, GCP Secret Manager and GCP KMS: no Bats tests. Unit tests in `crates/fnox-core/src/providers/` run the real SDK clients against in-process fakes. Run them with `mise run test:cargo`.
 - Infisical: `INFISICAL_TOKEN` or the credentials required by the test setup.
 - KeePass: tests create temporary databases and use test passwords.
-- Passwordstate: `PASSWORDSTATE_BASE_URL`, `PASSWORDSTATE_API_KEY`, and `PASSWORDSTATE_LIST_ID`.
+- Bitwarden Secrets Manager and Proton Pass: nothing to set up. Tests put a stub `bws` or `pass-cli` on `PATH`, so they do not validate the real CLIs or services.
+- Passwordstate: nothing to set up. Tests run against a local mock server, so they do not validate a real server.
 
 See the individual `.bats` file for the exact setup and skip conditions before running a provider test.
 

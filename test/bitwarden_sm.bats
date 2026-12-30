@@ -2,382 +2,318 @@
 #
 # Bitwarden Secrets Manager Provider Tests
 #
-# These tests verify the Bitwarden Secrets Manager provider integration with fnox.
-#
-# Prerequisites:
-#   1. Install bws CLI: brew install bws
-#   2. Set access token: export BWS_ACCESS_TOKEN=<token>
-#   3. Set project ID: export BWS_PROJECT_ID=<project-id>
-#   4. Run tests: mise run test:bats -- test/bitwarden_sm.bats
-#
-# Note: Tests will automatically skip if bws is not installed or BWS_ACCESS_TOKEN is not set.
-#       These tests create and delete temporary secrets in your BSM project.
-#
-
-# Serialize tests within this file to prevent concurrent bws CLI state corruption
-export BATS_NO_PARALLELIZE_WITHIN_FILE=true
+# Uses a stub `bws` that keeps a project in a JSON file, so these run without
+# the real CLI or an account and never contact Bitwarden. They cover how fnox
+# calls `bws` and handles its output, not the behavior of the real CLI.
 
 setup() {
 	load 'test_helper/common_setup'
 	_common_setup
-	_bsm_secrets_to_cleanup=()
 
-	# Check if bws CLI is installed
-	if ! command -v bws >/dev/null 2>&1; then
-		skip "bws CLI not installed"
-	fi
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	cat >"$TEST_TEMP_DIR/bin/bws" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$BWS_STUB_LOG"
 
-	# Some tests don't need BWS_ACCESS_TOKEN (like 'fnox list')
-	if [[ $BATS_TEST_DESCRIPTION != *"list"* ]]; then
-		if [ -z "$BWS_ACCESS_TOKEN" ]; then
-			skip "BWS_ACCESS_TOKEN not available. Set it to a valid Bitwarden Secrets Manager access token."
-		fi
+fail() {
+	echo "Error: $*" >&2
+	exit 1
+}
 
-		if [ -z "$BWS_PROJECT_ID" ]; then
-			skip "BWS_PROJECT_ID not available. Set it to a BSM project ID for testing."
-		fi
-	fi
+save() {
+	local json
+	json=$(jq "$@" "$BWS_STUB_PROJECT") || fail "could not update the project"
+	printf '%s\n' "$json" >"$BWS_STUB_PROJECT"
+}
+
+if [ "$1" = "--profile" ]; then
+	[ "$2" = "$BWS_STUB_PROFILE" ] || fail "unknown profile: $2"
+	shift 2
+fi
+[ "$BWS_ACCESS_TOKEN" = "stub-token" ] || fail "Access token is not in a valid format"
+
+# Check the argument count, as the real CLI does.
+case "$1 $2 $#" in
+"secret list 5")
+	[ "$4 $5" = "--output json" ] || fail "unexpected arguments: $*"
+	[ "$3" = "$BWS_STUB_PROJECT_ID" ] || fail "Resource not found."
+	cat "$BWS_STUB_PROJECT"
+	;;
+"secret create 5")
+	[ "$5" = "$BWS_STUB_PROJECT_ID" ] || fail "Resource not found."
+	save --arg key "$3" --arg value "$4" \
+		'. + [{id: "id-\(length + 1)", key: $key, value: $value, note: ""}]'
+	;;
+"secret edit 5")
+	case "$4" in
+	--value | --note) field="${4#--}" ;;
+	*) fail "unexpected flag: $4" ;;
+	esac
+	jq -e --arg id "$3" 'any(.id == $id)' "$BWS_STUB_PROJECT" >/dev/null || fail "Resource not found."
+	save --arg id "$3" --arg field "$field" --arg value "$5" \
+		'map(if .id == $id then .[$field] = $value else . end)'
+	;;
+*) fail "unexpected bws call: $*" ;;
+esac
+STUB
+	chmod +x "$TEST_TEMP_DIR/bin/bws"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	export BWS_STUB_LOG="$TEST_TEMP_DIR/bws.log"
+	export BWS_STUB_PROJECT="$TEST_TEMP_DIR/project.json"
+	export BWS_STUB_PROJECT_ID="stub-project"
+	export BWS_STUB_PROFILE="work"
+	: >"$BWS_STUB_LOG"
+	cat >"$BWS_STUB_PROJECT" <<'JSON'
+[
+  {"id": "id-1", "key": "database-password", "value": "db-value", "note": "db-note"},
+  {"id": "id-2", "key": "api-key", "value": "api-value", "note": ""}
+]
+JSON
+
+	unset FNOX_BWS_ACCESS_TOKEN BWS_PROJECT_ID
+	export BWS_ACCESS_TOKEN="stub-token"
 }
 
 teardown() {
-	# Clean up any test secrets created during this test
-	if [ ${#_bsm_secrets_to_cleanup[@]} -gt 0 ]; then
-		for secret_name in "${_bsm_secrets_to_cleanup[@]}"; do
-			delete_test_bsm_secret "$secret_name"
-		done
-	fi
 	_common_teardown
 }
 
-# Helper function to create a BSM test config
-create_bsm_config() {
-	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+# Write a config with a provider; extra provider lines come from $1.
+write_config() {
+	cat >"$FNOX_CONFIG_FILE" <<TOML
 root = true
 
 [providers.bws]
 type = "bitwarden-sm"
-project_id = "${BWS_PROJECT_ID:-test-project-id}"
-
-[secrets]
-EOF
+${1-project_id = \"stub-project\"}
+TOML
 }
 
-# Helper function to create a test secret in BSM
-# Returns the secret name (key)
-create_test_bsm_secret() {
-	local secret_name
-	secret_name="fnox-test-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}"
-	local secret_value
-	secret_value="test-secret-value-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}"
+# Add secret $1 with the reference $2.
+add_secret() {
+	cat >>"$FNOX_CONFIG_FILE" <<TOML
 
-	bws secret create "$secret_name" "$secret_value" "$BWS_PROJECT_ID" >/dev/null 2>&1
-
-	echo "$secret_name"
+[secrets.$1]
+provider = "bws"
+value = "$2"
+TOML
 }
 
-# Helper function to create a test secret with a note
-# Returns the secret name (key)
-create_test_bsm_secret_with_note() {
-	local secret_name
-	secret_name="fnox-test-note-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}"
-	local secret_value="test-value"
-	local secret_note="test-note-content"
-
-	bws secret create "$secret_name" "$secret_value" "$BWS_PROJECT_ID" --note "$secret_note" >/dev/null 2>&1
-
-	echo "$secret_name"
-}
-
-# Helper function to delete a test secret from BSM by name
-delete_test_bsm_secret() {
-	local secret_name="${1}"
-	local json_output
-	json_output=$(bws secret list "$BWS_PROJECT_ID" --output json 2>/dev/null) || return 0
-	local secret_id
-	secret_id=$(echo "$json_output" | jq -r --arg name "$secret_name" '.[] | select(.key == $name) | .id' 2>/dev/null)
-	if [ -n "$secret_id" ]; then
-		bws secret delete "$secret_id" >/dev/null 2>&1 || true
-	fi
+# Print field $2 of the project's secret named $1.
+stored() {
+	jq -r --arg key "$1" --arg field "$2" '.[] | select(.key == $key) | .[$field]' "$BWS_STUB_PROJECT"
 }
 
 @test "fnox get retrieves secret from Bitwarden Secrets Manager" {
-	create_bsm_config
+	write_config
+	add_secret DB_PASSWORD "database-password"
 
-	# Create a test secret
-	local secret_name
-	secret_name=$(create_test_bsm_secret)
-	_bsm_secrets_to_cleanup+=("$secret_name")
-
-	# Add secret reference to config (by name)
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_BSM_SECRET]
-provider = "bws"
-value = "$secret_name"
-EOF
-
-	# Get the secret
-	run "$FNOX_BIN" get TEST_BSM_SECRET
+	run "$FNOX_BIN" get DB_PASSWORD
 	assert_success
-	assert_output --partial "test-secret-value-"
+	assert_output "db-value"
+
+	run cat "$BWS_STUB_LOG"
+	assert_output "secret list stub-project --output json"
 }
 
 @test "fnox get retrieves note field from BSM secret" {
-	create_bsm_config
+	write_config
+	add_secret DB_NOTE "database-password/note"
 
-	# Create a test secret with a note
-	local secret_name
-	secret_name=$(create_test_bsm_secret_with_note)
-	_bsm_secrets_to_cleanup+=("$secret_name")
-
-	# Add secret reference to config (fetch note field)
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_BSM_NOTE]
-provider = "bws"
-value = "$secret_name/note"
-EOF
-
-	# Get the secret note
-	run "$FNOX_BIN" get TEST_BSM_NOTE
+	run "$FNOX_BIN" get DB_NOTE
 	assert_success
-	assert_output "test-note-content"
+	assert_output "db-note"
 }
 
 @test "fnox get fails with nonexistent secret name" {
-	create_bsm_config
+	write_config
+	add_secret MISSING "this-secret-does-not-exist"
 
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.NONEXISTENT_SECRET]
-provider = "bws"
-value = "this-secret-does-not-exist"
-EOF
-
-	# Try to get non-existent secret
-	run "$FNOX_BIN" get NONEXISTENT_SECRET
+	run "$FNOX_BIN" get MISSING
 	assert_failure
+	assert_output --partial "this-secret-does-not-exist"
+	assert_output --partial "Check that the secret name exists in the project"
 }
 
 @test "fnox get handles unknown field name" {
-	create_bsm_config
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.INVALID_FIELD]
-provider = "bws"
-value = "some-secret/badfield"
-EOF
+	write_config
+	add_secret INVALID_FIELD "database-password/badfield"
 
 	run "$FNOX_BIN" get INVALID_FIELD
 	assert_failure
 	assert_output --partial "Unknown field"
 }
 
-@test "fnox list shows BSM secrets" {
-	# This test doesn't need BWS_ACCESS_TOKEN since list just reads the config file
-	create_bsm_config
+@test "fnox get reports a project that bws cannot find" {
+	write_config 'project_id = "other-project"'
+	add_secret DB_PASSWORD "database-password"
 
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_failure
+	assert_output --partial "Resource not found."
+}
 
-[secrets.BSM_SECRET_1]
-description = "First BSM secret"
-provider = "bws"
-value = "my-database-password"
-
-[secrets.BSM_SECRET_2]
-description = "Second BSM secret"
-provider = "bws"
-value = "my-api-key/note"
-EOF
+@test "fnox list shows BSM secrets without calling bws" {
+	write_config
+	add_secret BSM_SECRET_1 "database-password"
+	add_secret BSM_SECRET_2 "api-key/note"
 
 	run "$FNOX_BIN" list
 	assert_success
 	assert_output --partial "BSM_SECRET_1"
 	assert_output --partial "BSM_SECRET_2"
-	assert_output --partial "First BSM secret"
+
+	run cat "$BWS_STUB_LOG"
+	assert_output ""
 }
 
-@test "BSM provider works with token from environment" {
-	create_bsm_config
+@test "BSM provider prefers FNOX_BWS_ACCESS_TOKEN" {
+	write_config
+	add_secret DB_PASSWORD "database-password"
+	export BWS_ACCESS_TOKEN="other-token"
+	export FNOX_BWS_ACCESS_TOKEN="stub-token"
 
-	local secret_name
-	secret_name=$(create_test_bsm_secret)
-	_bsm_secrets_to_cleanup+=("$secret_name")
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_WITH_ENV_TOKEN]
-provider = "bws"
-value = "$secret_name"
-EOF
-
-	# BWS_ACCESS_TOKEN should be set by setup()
-	run "$FNOX_BIN" get TEST_WITH_ENV_TOKEN
+	run "$FNOX_BIN" get DB_PASSWORD
 	assert_success
-	assert_output --partial "test-secret-value-"
+	assert_output "db-value"
+}
+
+@test "BSM provider reports a missing token without calling bws" {
+	write_config
+	add_secret DB_PASSWORD "database-password"
+	unset BWS_ACCESS_TOKEN
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_failure
+	assert_output --partial "Access token not found"
+
+	run cat "$BWS_STUB_LOG"
+	assert_output ""
+}
+
+@test "BSM provider reports a token that bws rejects" {
+	write_config
+	add_secret DB_PASSWORD "database-password"
+	export BWS_ACCESS_TOKEN="other-token"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_failure
+	assert_output --partial "Check your BWS_ACCESS_TOKEN is valid"
+}
+
+@test "BSM provider takes the project ID from the environment" {
+	write_config ""
+	add_secret DB_PASSWORD "database-password"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_failure
+	assert_output --partial "Project ID not configured"
+
+	export BWS_PROJECT_ID="stub-project"
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_success
+	assert_output "db-value"
+}
+
+@test "BSM provider passes the profile to bws" {
+	write_config 'project_id = "stub-project"
+profile = "work"'
+	add_secret DB_PASSWORD "database-password"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_success
+	assert_output "db-value"
+
+	run cat "$BWS_STUB_LOG"
+	assert_output "--profile work secret list stub-project --output json"
 }
 
 @test "fnox set creates a new secret in BSM" {
-	create_bsm_config
+	write_config
 
-	local test_secret_name
-	test_secret_name="fnox-set-test-$(date +%s)-$$"
-	_bsm_secrets_to_cleanup+=("$test_secret_name")
-
-	# Use fnox set to create a new secret
-	run "$FNOX_BIN" set TEST_NEW_SECRET "my-new-secret-value" --provider bws --key-name "$test_secret_name"
+	run "$FNOX_BIN" set NEW_SECRET "my-new-secret-value" --provider bws --key-name new-secret
 	assert_success
+	assert_equal "$(stored new-secret value)" "my-new-secret-value"
 
-	# Verify we can retrieve it
-	run "$FNOX_BIN" get TEST_NEW_SECRET
+	run "$FNOX_BIN" get NEW_SECRET
 	assert_success
 	assert_output "my-new-secret-value"
 }
 
 @test "fnox set updates an existing secret in BSM" {
-	create_bsm_config
+	write_config
+	add_secret DB_PASSWORD "database-password"
 
-	local test_secret_name
-	test_secret_name="fnox-update-test-$(date +%s)-$$"
-	_bsm_secrets_to_cleanup+=("$test_secret_name")
-
-	# Create an initial secret directly
-	bws secret create "$test_secret_name" "initial-value" "$BWS_PROJECT_ID" >/dev/null 2>&1
-
-	# Add to config
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_UPDATE_SECRET]
-provider = "bws"
-value = "$test_secret_name"
-EOF
-
-	# Verify initial value
-	run "$FNOX_BIN" get TEST_UPDATE_SECRET
-	assert_success
-	assert_output "initial-value"
-
-	# Use fnox set to update the secret
-	run "$FNOX_BIN" set TEST_UPDATE_SECRET "updated-value"
+	run "$FNOX_BIN" set DB_PASSWORD "updated-value"
 	assert_success
 
-	# Verify it was updated
-	run "$FNOX_BIN" get TEST_UPDATE_SECRET
+	run "$FNOX_BIN" get DB_PASSWORD
 	assert_success
 	assert_output "updated-value"
+
+	# The same secret was edited, not a second one created
+	assert_equal "$(jq length "$BWS_STUB_PROJECT")" 2
+	assert_equal "$(stored database-password note)" "db-note"
 }
 
 @test "fnox set writes the value a name/value reference names" {
-	create_bsm_config
+	write_config
+	add_secret DB_PASSWORD "database-password/value"
 
-	local test_secret_name
-	test_secret_name="fnox-value-ref-test-$(date +%s)-$$"
-	_bsm_secrets_to_cleanup+=("$test_secret_name" "$test_secret_name/value")
-
-	bws secret create "$test_secret_name" "initial-value" "$BWS_PROJECT_ID" >/dev/null 2>&1
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_VALUE_REF]
-provider = "bws"
-value = "$test_secret_name/value"
-EOF
-
-	run "$FNOX_BIN" set TEST_VALUE_REF "updated-value"
+	run "$FNOX_BIN" set DB_PASSWORD "updated-value"
 	assert_success
 
 	# The read goes through the same reference, so it must see the write
-	run "$FNOX_BIN" get TEST_VALUE_REF
+	run "$FNOX_BIN" get DB_PASSWORD
 	assert_success
 	assert_output "updated-value"
 
 	# The config still names the same secret and field
-	run grep -F "value = \"$test_secret_name/value\"" "${FNOX_CONFIG_FILE}"
+	run grep -F 'value = "database-password/value"' "$FNOX_CONFIG_FILE"
 	assert_success
 
 	# No secret literally keyed "<name>/value" was created
-	run bws secret list "$BWS_PROJECT_ID" --output json
-	assert_success
-	assert_output --partial "\"$test_secret_name\""
-	refute_output --partial "$test_secret_name/value"
+	assert_equal "$(jq length "$BWS_STUB_PROJECT")" 2
 }
 
 @test "fnox set writes the note a name/note reference names" {
-	create_bsm_config
+	write_config
+	add_secret DB_NOTE "database-password/note"
 
-	local test_secret_name
-	test_secret_name="fnox-note-ref-test-$(date +%s)-$$"
-	_bsm_secrets_to_cleanup+=("$test_secret_name" "$test_secret_name/note")
-
-	bws secret create "$test_secret_name" "kept-value" "$BWS_PROJECT_ID" --note "initial-note" >/dev/null 2>&1
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_NOTE_REF]
-provider = "bws"
-value = "$test_secret_name/note"
-
-[secrets.TEST_NOTE_REF_VALUE]
-provider = "bws"
-value = "$test_secret_name"
-EOF
-
-	run "$FNOX_BIN" set TEST_NOTE_REF "updated-note"
+	run "$FNOX_BIN" set DB_NOTE "updated-note"
 	assert_success
 
-	run "$FNOX_BIN" get TEST_NOTE_REF
+	run "$FNOX_BIN" get DB_NOTE
 	assert_success
 	assert_output "updated-note"
 
 	# Only the note changed
-	run "$FNOX_BIN" get TEST_NOTE_REF_VALUE
-	assert_success
-	assert_output "kept-value"
+	assert_equal "$(stored database-password value)" "db-value"
 }
 
 @test "fnox set refuses to write a name/key reference" {
-	create_bsm_config
+	write_config
+	add_secret DB_KEY "database-password/key"
 
-	local test_secret_name
-	test_secret_name="fnox-key-ref-test-$(date +%s)-$$"
-	_bsm_secrets_to_cleanup+=("$test_secret_name" "$test_secret_name/key" "renamed-$test_secret_name")
-
-	bws secret create "$test_secret_name" "kept-value" "$BWS_PROJECT_ID" >/dev/null 2>&1
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_KEY_REF]
-provider = "bws"
-value = "$test_secret_name/key"
-EOF
-
-	run "$FNOX_BIN" set TEST_KEY_REF "renamed-$test_secret_name"
+	run "$FNOX_BIN" set DB_KEY "renamed"
 	assert_failure
 	assert_output --partial "Cannot write the 'key' field"
 
 	# The secret keeps its name
-	run "$FNOX_BIN" get TEST_KEY_REF
+	run "$FNOX_BIN" get DB_KEY
 	assert_success
-	assert_output "$test_secret_name"
+	assert_output "database-password"
 }
 
-@test "fnox exec loads BSM secrets into environment" {
-	create_bsm_config
+@test "fnox exec loads BSM secrets with one bws call" {
+	write_config
+	add_secret DB_PASSWORD "database-password"
+	add_secret API_KEY "api-key"
 
-	local secret_name
-	secret_name=$(create_test_bsm_secret)
-	_bsm_secrets_to_cleanup+=("$secret_name")
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_BSM_EXEC]
-provider = "bws"
-value = "$secret_name"
-EOF
-
-	# Use fnox exec to load secrets into environment
-	run "$FNOX_BIN" exec -- sh -c 'echo "$TEST_BSM_EXEC"'
+	run "$FNOX_BIN" exec --no-redact -- sh -c 'echo "$DB_PASSWORD $API_KEY"'
 	assert_success
-	assert_output --partial "test-secret-value-"
+	assert_output "db-value api-value"
+
+	run cat "$BWS_STUB_LOG"
+	assert_output "secret list stub-project --output json"
 }
