@@ -1612,3 +1612,49 @@ EOT
 	assert_output --partial "example.test"
 	assert_edit_leaves_file_unchanged
 }
+
+@test "edit decrypts and keeps secrets under quoted TOML names" {
+	for profile in demo demo-prod demo.prod; do
+		echo "value-$profile" | fnox -P "$profile" set TOKEN --provider age
+	done
+	# Quote every name, including those that TOML allows bare
+	sed -e 's/^\[profiles\.demo\.secrets\]/[profiles."demo".secrets]/' \
+		-e 's/^\[profiles\.demo-prod\.secrets\]/[profiles."demo-prod".secrets]/' \
+		-e 's/^TEST_SECRET *=/"TEST_SECRET" =/' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	run grep -cE '^(\[profiles\."(demo|demo-prod|demo\.prod)"\.secrets\]|"TEST_SECRET" =)' fnox.toml
+	assert_output "4"
+	cp fnox.toml before.toml
+	cat >"$TEST_DIR/user-editor.sh" <<SH
+#!/usr/bin/env bash
+cp "\$1" "$TEST_DIR/shown.toml"
+SH
+	chmod +x "$TEST_DIR/user-editor.sh"
+
+	EDITOR="$TEST_DIR/user-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run cat shown.toml
+	for value in value-demo value-demo-prod value-demo.prod secret123; do
+		assert_output --partial "\"$value\""
+	done
+	run diff before.toml fnox.toml
+	assert_success
+}
+
+@test "edit saves a changed secret in a quoted TOML profile name" {
+	echo "old-value" | fnox -P demo.prod set TOKEN --provider age
+	echo "kept-value" | fnox -P demo.prod set OTHER --provider age
+	other="$(grep '^OTHER' fnox.toml)"
+	cat >"$TEST_DIR/user-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed -e 's/old-value/new-value/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/user-editor.sh"
+
+	EDITOR="$TEST_DIR/user-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox -P demo.prod get TOKEN
+	assert_output "new-value"
+	run grep '^OTHER' fnox.toml
+	assert_output "$other"
+}
