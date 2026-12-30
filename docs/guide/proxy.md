@@ -507,12 +507,12 @@ Like `bwrap`, it fails before any secret is resolved if the kernel can't run it.
 You can edit `fnox.toml` and other hidden files while a sandboxed command runs. Programs that write to the existing file, as `fnox set` does with `fnox.toml`, never expose it. Many programs, such as `sed -i`, `git checkout` and some editors, put a new file in its place instead. What that does depends on the sandbox:
 
 - **Linux `bwrap`** hides a file by mounting over it, and Linux drops that mount when the file is replaced. fnox watches for this and hides the new file, usually within a few milliseconds. It also makes a replaced `.git` read-only again, and if a hidden file is removed from a directory the command can write, puts an empty placeholder there after a second. If fnox can't protect a path again, such as when a symlink replaced the file or the kernel is older than Linux 5.12, it stops the command. It also does that when the file's whole directory is removed for more than a second, as the command could otherwise create both, so switch to a branch without that directory only between runs.
-- **Linux `landlock`** doesn't let the command read a file created after it started, so the new file is never exposed.
+- **Linux `landlock`** never gives the command access to a new file that takes a hidden file's place. A file that the command could already read stays readable if you rename it over a hidden one.
 - **macOS** blocks the path, whatever file is there.
 
 With `bwrap`, a command that keeps trying to open the file can succeed in the moment before fnox hides it again. It can then read the new contents, or change them, and a file it managed to open stays open to it. The temporary and backup copies that some programs write next to a file, under another name, aren't hidden at all, with `bwrap` or on macOS. If you don't trust the command that far, change `fnox.toml` with `fnox set`, stop the command before you edit the files, or use the `landlock` backend. For a secret with a [`source` file](/guide/config-files#source-files), `fnox set` replaces that file, so its new contents are exposed for that moment too; they are ciphertext if the secret's provider encrypts.
 
-Files that didn't exist when the command started are hidden only where the command could have created them. On `bwrap`, a new `~/.netrc`, for example, is readable until the next run.
+Files that didn't exist when the command started are hidden only where the command could have created them. Elsewhere on Linux, a new one can be readable until the next run: with `bwrap`, for example, a new `~/.netrc`, and with `landlock`, a file in a directory that held nothing hidden when the command started.
 
 ### Isolating an agent without the sandbox
 
