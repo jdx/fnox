@@ -128,4 +128,5 @@ toml_edit = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+google-cloud-auth = { workspace = true }
 tempfile = { workspace = true }
