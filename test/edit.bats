@@ -1691,3 +1691,34 @@ EOT
 	assert_output "password"
 	assert_edit_leaves_file_unchanged
 }
+
+@test "edit opens a json_path entry whose provider reads a json_path credential" {
+	write_plain_config <<'EOT'
+KEEPASS_PASSWORD = { json_path = "pw" }
+
+[providers.kp]
+type = "keepass"
+database = "dev.kdbx"
+
+[profiles.dev.secrets]
+EOT
+	unset FNOX_KEEPASS_PASSWORD
+	for name in ENTRY OTHER; do
+		printf '{"user":"alice","id":"%s"}' "$name" | KEEPASS_PASSWORD=password fnox -P dev set "$name" --provider kp --json-path user
+	done
+	export KEEPASS_PASSWORD='{"pw":"password"}'
+	cat >"$TEST_DIR/show-editor.sh" <<SH
+#!/usr/bin/env bash
+cp "\$1" "$TEST_DIR/shown.toml"
+SH
+	chmod +x "$TEST_DIR/show-editor.sh"
+
+	run fnox -P dev get ENTRY
+	assert_success
+	assert_output "alice"
+	EDITOR="$TEST_DIR/show-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run cat shown.toml
+	assert_output --partial '{"user":"alice","id":"ENTRY"}'
+	assert_output --partial '{"user":"alice","id":"OTHER"}'
+}

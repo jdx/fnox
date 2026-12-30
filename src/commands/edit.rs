@@ -172,8 +172,8 @@ struct Credentials {
 
 impl Credentials {
     /// Put back the variables of `secrets` that were set before anything was
-    /// resolved. A secret can read its own variable, which resolving it for another
-    /// profile replaced, say with a `json_path` selection of it.
+    /// resolved. A secret can read its own variable, which an earlier
+    /// resolver run replaced, say with a `json_path` selection of it.
     fn restore_initial(&self, secrets: &IndexMap<String, SecretConfig>) {
         for key in secrets.keys() {
             if let Some(Some(value)) = self.initial.get(key) {
@@ -893,6 +893,7 @@ impl EditCommand {
     /// for the secrets in `entries`.
     async fn resolve_profile(
         config: &Config,
+        credentials: &Credentials,
         profile: &[String],
         mut batch: IndexMap<String, SecretConfig>,
         entries: &[&SecretEntry],
@@ -925,6 +926,7 @@ impl EditCommand {
                 &all,
                 std::slice::from_ref(&entry.key),
             )?;
+            credentials.restore_initial(&closure);
             let value = Self::resolve_full_value(config, profile, &closure, &entry.key).await?;
             // A provider may take its credentials from the selection. One that fails is
             // left unset, as the user may be here to repair it.
@@ -940,6 +942,7 @@ impl EditCommand {
             full_values.push((entry.key.clone(), value));
         }
         batch.retain(|key, _| !selections.contains_key(key));
+        credentials.restore_initial(&batch);
         let mut resolved = secret_resolver::resolve_secrets_batch_with_pre_resolved(
             config,
             profile,
@@ -1025,15 +1028,16 @@ impl EditCommand {
                 .iter()
                 .filter(|entry| entry.profile == profile_name)
                 .collect();
-            credentials.restore_initial(&batch);
-            let mut result = Self::resolve_profile(config, &profile_stack, batch, &entries).await;
+            let mut result =
+                Self::resolve_profile(config, &credentials, &profile_stack, batch, &entries).await;
             for attempt in attempts {
                 let Err(e) = &result else {
                     break;
                 };
                 tracing::debug!("Resolving again with fewer fallbacks: {e}");
-                credentials.restore_initial(&attempt);
-                result = Self::resolve_profile(config, &profile_stack, attempt, &entries).await;
+                result =
+                    Self::resolve_profile(config, &credentials, &profile_stack, attempt, &entries)
+                        .await;
             }
             let (values, resolved) = result?;
             credentials
