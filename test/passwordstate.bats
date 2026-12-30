@@ -11,7 +11,7 @@ setup() {
 	_common_setup
 	load 'test_helper/mock_server'
 
-	unset FNOX_PASSWORDSTATE_API_KEY
+	unset FNOX_PASSWORDSTATE_API_KEY PS_TEST_BASE_URL MOCK_PORT
 	export PASSWORDSTATE_API_KEY="stub-key"
 }
 
@@ -50,7 +50,7 @@ root = true
 
 [providers.ps]
 type = "passwordstate"
-base_url = "${BASE_URL:-http://127.0.0.1:${MOCK_PORT:-9}/}"
+base_url = "${PS_TEST_BASE_URL:-http://127.0.0.1:${MOCK_PORT:-9}/}"
 password_list_id = "${1:-123}"
 ${2:-}
 TOML
@@ -241,8 +241,8 @@ PY
 		[ -s "$TEST_TEMP_DIR/tls_port" ] && break
 		sleep 0.1
 	done
-	local BASE_URL
-	BASE_URL="https://127.0.0.1:$(cat "$TEST_TEMP_DIR/tls_port")"
+	local PS_TEST_BASE_URL
+	PS_TEST_BASE_URL="https://127.0.0.1:$(cat "$TEST_TEMP_DIR/tls_port")"
 
 	write_config
 	add_secret DB_PASSWORD "Database Server"
