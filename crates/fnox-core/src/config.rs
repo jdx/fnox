@@ -3781,16 +3781,11 @@ impl SecretConfig {
     }
 
     /// Whether this entry reads its value from where `other` does. The
-    /// `default` counts only when there is no `value` to read first. A `value`
-    /// without a `provider` matches any, since `fnox set` writes the default
-    /// provider into the copy it makes.
+    /// `default` counts only when there is no `value` to read first.
     fn has_same_source(&self, other: &Self) -> bool {
-        let same_provider = self.provider() == other.provider();
-        if self.value().is_none() {
-            return same_provider && other.value().is_none() && self.default == other.default;
-        }
-        self.value() == other.value()
-            && (same_provider || self.provider().is_none() || other.provider().is_none())
+        self.provider() == other.provider()
+            && self.value() == other.value()
+            && (self.value().is_some() || self.default == other.default)
     }
 
     /// Return a copy that will resolve to the original provider value,
@@ -5972,9 +5967,8 @@ HIDDEN = { provider = "plain", value = "c", env = false }
                 r#"provider = "op", value = "ref", env = true"#,
                 Shell,
             ),
-            // One side names the provider and the other relies on the default
-            ("true", r#"value = "ref""#, Exec),
             // The project's own secret of that name
+            ("true", r#"value = "ref""#, Shell),
             ("true", r#"provider = "op", value = "other""#, Shell),
             ("true", r#"provider = "age", value = "ref""#, Shell),
         ] {
