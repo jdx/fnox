@@ -537,7 +537,7 @@ The paths the sandbox hides stay hidden if they don't exist yet when the command
 
 A hidden path can also be a symlink when the command starts, such as `~/.npmrc` linking to `~/dotfiles/npmrc`, or be reached through one, such as `~/.config` linking to `~/dotfiles/config`. The sandbox hides the file it leads to, and if something replaces the link with a file or directory, that is hidden as well. With `bwrap`, fnox stops the command if the link is changed to lead to something the sandbox doesn't hide, so switch dotfile generations between runs. To read a linked file in the sandbox, list either the link or its target in `sandbox_allow_read`.
 
-If the link is in a directory that the command can write, such as a `fnox.toml` in the project that links to a shared one, the command can replace the link itself with `bwrap` and `landlock`. `bwrap` still hides what takes the link's place, but `landlock` can't hide anything inside a `sandbox_allow_write` directory. macOS doesn't let the command change the link.
+If the link is in a directory that the command can write, such as a `fnox.toml` in the project that links to a shared one, the command can replace the link itself with `bwrap` and `landlock`. `bwrap` still hides what takes the link's place, but `landlock` can't hide anything inside a `sandbox_allow_write` directory. On macOS, the command can't change a link that is itself a hidden path. It can replace a link to a directory on the way to one, but the hidden file, and any file put at the hidden path, stays blocked.
 
 ### Isolating an agent without the sandbox
 
