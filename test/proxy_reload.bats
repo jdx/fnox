@@ -144,7 +144,7 @@ EOT
 }
 
 @test "a rejected config doesn't supply a pending secret's value" {
-	sed -i 's|^LATER = .*|LATER = { provider = "plain", if_missing = "ignore" }|' "$CONFIG"
+	sed -i.bak 's|^LATER = .*|LATER = { provider = "plain", if_missing = "ignore" }|' "$CONFIG"
 	cat >>"$CONFIG" <<'EOT'
 
 [[proxy.rules]]
@@ -153,7 +153,7 @@ domain = "127.0.0.1"
 paths = ["/later/**"]
 EOT
 	sed 's|^LATER = .*|LATER = { provider = "plain", value = "set-later" }|' "$CONFIG" >valid.toml
-	sed 's|^allow_private|max_body_bytes = 0\nallow_private|' valid.toml >rejected.toml
+	awk '/^allow_private/ { print "max_body_bytes = 0" } { print }' valid.toml >rejected.toml
 	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
 		echo "unset $(sh "$REQUEST" "$LATER" /later/x)"
 		cat rejected.toml >"$CONFIG"
