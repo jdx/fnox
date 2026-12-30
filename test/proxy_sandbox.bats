@@ -463,8 +463,11 @@ _wait_for() {
 	"$FNOX_BIN" proxy run --sandbox -- sh -c '
 		touch started
 		while [ ! -e replaced ]; do sleep 0.1; done
-		# Time for fnox to notice, far more than it needs.
-		sleep 2
+		# fnox needs a moment to notice.
+		for _ in $(seq 100); do
+			cat fnox.toml decoy.txt denied/key 2>/dev/null | grep -q . || break
+			sleep 0.1
+		done
 		for file in fnox.toml decoy.txt denied/key; do
 			cat "$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
 			# A hidden directory may be an empty one that takes writes, so
@@ -507,7 +510,11 @@ _wait_for() {
 	"$FNOX_BIN" proxy run --sandbox -- sh -c '
 		touch started
 		while [ ! -e replaced ]; do sleep 0.1; done
-		sleep 3
+		# Until the hooks are read-only and the placeholder is mounted over.
+		for _ in $(seq 100); do
+			[ -d nested/.git/hooks ] && [ ! -w nested/.git/hooks ] && [ -c decoy.txt ] && break
+			sleep 0.1
+		done
 		(echo hook >nested/.git/hooks/pre-commit) 2>/dev/null && echo hook-created || echo hook-blocked
 		(echo config >decoy.txt) 2>/dev/null && echo decoy-created || echo decoy-blocked
 	' >out 2>&1 3>&- &
@@ -536,7 +543,25 @@ _wait_for() {
 	wait "$pid" || code=$?
 	run cat out
 	assert_equal "$code" 1
-	assert_output --partial "fnox.toml was replaced while the command ran"
+	assert_output --partial "fnox.toml was replaced or removed while the command ran"
 	refute_line "finished"
 	assert_file_not_exists fnox.local.toml
+}
+
+@test "bwrap stops the command when the directory of a hidden file is removed" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	mkdir keys
+	echo hidden >keys/key.txt
+	sed 's|"decoy.txt"|"keys/key.txt"|' fnox.toml >new.toml && mv new.toml fnox.toml
+	"$FNOX_BIN" proxy run --sandbox -- sh -c 'touch started; sleep 30; echo finished' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	mv keys moved
+	local code=0
+	wait "$pid" || code=$?
+	run cat out
+	assert_equal "$code" 1
+	assert_output --partial "its directory was removed"
+	refute_line "finished"
 }

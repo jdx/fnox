@@ -192,7 +192,7 @@ impl Watcher {
                 let path = &protection.path;
                 let failed = |error: io::Error| {
                     io::Error::other(format!(
-                        "{} was replaced while the command ran, and fnox could not protect it in \
+                        "{} was replaced or removed while the command ran, and fnox could not protect it in \
                          the sandbox again, so it stopped the command: {error}",
                         path.display()
                     ))
@@ -223,6 +223,16 @@ impl Watcher {
                                 Ok(point) => self.placeholders.extend(point),
                                 // Something else just created it.
                                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                                // Waiting for the directory to come back would
+                                // let the command create both, and fnox would
+                                // read that file outside the sandbox later. A
+                                // placeholder for the directory would block
+                                // whatever wants to make it again.
+                                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                                    return Err(failed(io::Error::other(
+                                        "its directory was removed, so the command could create it",
+                                    )));
+                                }
                                 Err(error) => return Err(failed(error)),
                             }
                             changed = true;
@@ -351,8 +361,8 @@ impl View {
         };
         let root = mount_point::open_path(Path::new(&format!("/proc/{pid}/root")), 0)?;
         // `bwrap` switches to the new root only when everything is mounted.
-        let ready = look(&root, &Path::new(SANDBOX_DIR).join("fnox"));
-        if !matches!(ready, Ok(Seen::Protected)) {
+        let ready = look(&root, &Path::new(SANDBOX_DIR).join("fnox"))?;
+        if !matches!(ready, Seen::Protected) {
             return Ok(None);
         }
         let mounts = File::open(format!("/proc/{pid}/ns/mnt"))?;
