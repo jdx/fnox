@@ -135,3 +135,35 @@ EOF
 	run grep -c unused/path "$PASS_CALLS"
 	assert_output 0
 }
+
+@test "a project env default does not loosen the global one for global secrets" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+
+[secrets]
+GLOBAL_EXAMPLE = { default = "global-value" }
+GLOBAL_OPEN = { default = "open-value", env = true }
+EOF
+	cat >fnox.toml <<'EOF'
+root = true
+env = true
+
+[secrets]
+PROJECT_EXAMPLE = { default = "project-value" }
+EOF
+
+	for args in "hook-env -s bash" "export" "-c ./fnox.toml export"; do
+		# shellcheck disable=SC2086
+		run "$FNOX_BIN" $args
+		assert_success
+		assert_output --partial "project-value"
+		assert_output --partial "open-value"
+		refute_output --partial "global-value"
+	done
+
+	run "$FNOX_BIN" exec -- sh -c 'echo "${GLOBAL_EXAMPLE}:${PROJECT_EXAMPLE}"'
+	assert_success
+	assert_output "global-value:project-value"
+}

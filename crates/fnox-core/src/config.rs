@@ -416,7 +416,9 @@ pub struct Config {
     /// Default env injection mode for all secrets in this config.
     /// Set `env = "exec"` to keep every secret out of the interactive shell
     /// (secrets are still injected into `fnox exec` subprocesses) unless a
-    /// secret explicitly opts back in with `env = true`.
+    /// secret explicitly opts back in with `env = true`. A project can restrict
+    /// secrets from the global config further, but not loosen the default that
+    /// the global config sets for them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvMode>,
 
@@ -650,6 +652,11 @@ pub struct SecretConfig {
     #[serde(skip)]
     inherited_env: bool,
 
+    /// The global config's top-level `env`, for a secret it declares without
+    /// an `env` of its own. A project's default can only be stricter.
+    #[serde(skip)]
+    env_limit: Option<EnvMode>,
+
     /// Save an inherited `env` anyway, see [`SecretConfig::carry_inherited_env`]
     #[serde(skip)]
     carry_inherited_env: bool,
@@ -787,6 +794,11 @@ pub struct ForwardConfig {
     /// enabled on the serving host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_daemon: Option<bool>,
+
+    /// `env_limit` for the names in `secrets` that this host doesn't define,
+    /// when the global config lists them
+    #[serde(skip)]
+    env_limit: Option<EnvMode>,
 }
 
 impl ForwardConfig {
@@ -1198,7 +1210,8 @@ pub enum IfMissing {
 /// Controls where a secret's value is injected as an environment variable.
 ///
 /// Serialized in TOML as `true` (Shell), `"exec"` (Exec), or `false` (Never).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Ordered from least to most restrictive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EnvMode {
     /// Injected by shell integration (hook-env) and `fnox exec` (TOML: `true`)
     #[default]
@@ -1842,11 +1855,28 @@ impl Config {
                 global_config_path.display()
             );
             let dir = global_config_path.parent().unwrap_or_else(|| Path::new(""));
-            let config = Self::load(&global_config_path)?.with_imports(dir)?;
+            let mut config = Self::load(&global_config_path)?.with_imports(dir)?;
+            config.limit_env_to_default();
 
             Ok((config, true))
         } else {
             Ok((Self::new(), false))
+        }
+    }
+
+    /// Keep configs merged on top of this one from loosening its top-level
+    /// `env` for the secrets it declares.
+    fn limit_env_to_default(&mut self) {
+        let limit = self.env.filter(|env| !env.in_shell());
+        let profile_secrets = self
+            .profiles
+            .values_mut()
+            .flat_map(|profile| profile.secrets.values_mut());
+        for secret in self.secrets.values_mut().chain(profile_secrets) {
+            secret.env_limit = limit;
+        }
+        if let Some(forward) = &mut self.forward {
+            forward.env_limit = limit;
         }
     }
 
@@ -1947,6 +1977,7 @@ impl Config {
             let base_forward = merged.forward.get_or_insert_with(ForwardConfig::default);
             if overlay_forward.secrets.is_some() {
                 base_forward.secrets = overlay_forward.secrets;
+                base_forward.env_limit = overlay_forward.env_limit;
             }
             if overlay_forward.use_daemon.is_some() {
                 base_forward.use_daemon = overlay_forward.use_daemon;
@@ -2950,6 +2981,7 @@ impl Config {
         for name in crate::forward::undefined_forwarded(self, &secrets) {
             let mut secret = SecretConfig {
                 forward_only: true,
+                env_limit: self.forward.as_ref().and_then(|f| f.env_limit),
                 ..SecretConfig::new()
             };
             self.apply_env_default(&mut secret);
@@ -2959,13 +2991,14 @@ impl Config {
         Ok(secrets)
     }
 
-    /// Give a secret that doesn't set `env` itself the top-level `env` default.
+    /// Give a secret that doesn't set `env` itself the top-level `env` default,
+    /// or the global config's if the secret comes from there and that is stricter.
     ///
     /// [`Self::get_secret`] returns the raw config entry (callers such as `set`
     /// write it back), so code that needs the effective secret must call this.
     pub fn apply_env_default(&self, secret: &mut SecretConfig) {
         if secret.env.is_none() {
-            secret.env = self.env;
+            secret.env = self.env.max(secret.env_limit);
             secret.inherited_env = secret.env.is_some();
         }
     }
@@ -3690,6 +3723,7 @@ impl SecretConfig {
             read_only: None,
             inherited_read_only: false,
             inherited_env: false,
+            env_limit: None,
             carry_inherited_env: false,
             sync: None,
             push: Vec::new(),
@@ -3724,6 +3758,12 @@ impl SecretConfig {
     /// loads under other defaults. An `env` the target entry has is still kept.
     pub fn carry_inherited_env(&mut self) {
         self.carry_inherited_env = true;
+    }
+
+    /// Whether the global config's `env` default limits this secret, which a
+    /// copy in a project file would lose.
+    pub fn has_env_limit(&self) -> bool {
+        self.inherited_env && self.env_limit.is_some()
     }
 
     /// Return a copy that will resolve to the original provider value,
@@ -5833,6 +5873,50 @@ HIDDEN = { provider = "plain", value = "c", env = false }
                 serde_json::to_string(&all[key]).unwrap(),
                 "{key}"
             );
+        }
+    }
+
+    #[test]
+    fn test_project_env_default_only_restricts_global_secrets() {
+        use EnvMode::{Exec, Never, Shell};
+        let profiles = ["dev".to_string()];
+        for (global_env, project_env, expected) in [
+            ("env = \"exec\"", "env = true", Exec),
+            ("env = \"exec\"", "", Exec),
+            ("env = \"exec\"", "env = false", Never),
+            ("env = false", "env = \"exec\"", Never),
+            ("env = true", "env = \"exec\"", Exec),
+            ("", "env = \"exec\"", Exec),
+            ("", "", Shell),
+        ] {
+            let mut global: Config = toml_edit::de::from_str(&format!(
+                "{global_env}\n[secrets]\nG = {{ default = \"g\" }}\n\
+                 OPEN = {{ default = \"o\", env = true }}\n\
+                 REDECLARED = {{ default = \"r\" }}\n\
+                 [profiles.dev.secrets]\nGP = {{ default = \"gp\" }}"
+            ))
+            .unwrap();
+            global.limit_env_to_default();
+            let project: Config = toml_edit::de::from_str(&format!(
+                "{project_env}\n[secrets]\nP = {{ default = \"p\" }}\n\
+                 REDECLARED = {{ default = \"r2\" }}"
+            ))
+            .unwrap();
+            let merged = Config::merge_configs(global, project).unwrap();
+            let secrets = merged
+                .get_secrets_with_no_defaults(&profiles, false)
+                .unwrap();
+            let case = format!("global `{global_env}`, project `{project_env}`");
+            assert_eq!(secrets["G"].env_mode(), expected, "{case}");
+            assert_eq!(secrets["GP"].env_mode(), expected, "{case}");
+            assert_eq!(secrets["OPEN"].env_mode(), Shell, "{case}");
+            for key in ["P", "REDECLARED"] {
+                assert_eq!(
+                    secrets[key].env_mode(),
+                    merged.env.unwrap_or_default(),
+                    "{case}: {key}"
+                );
+            }
         }
     }
 

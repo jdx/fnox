@@ -48,7 +48,7 @@ FNOX_CONFIG_DIR=/nonexistent fnox -c ./ci.toml get MY_SECRET
 | `providers.<name>`                                                                         | Replaces the earlier entry of that name as a whole, unless [`merge`](#provider-merge) is set.   |
 | `secrets.<name>`, `leases.<name>`, `plugins.<name>`                                        | Replaces the earlier entry of that name as a whole. A secret stays [`read_only`](#read-only).   |
 | `profiles.<name>`                                                                          | Merged: its providers, secrets, and leases by name; `inherits` and `default_provider` replaced. |
-| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec`, `expires_warn_days` | Replaced.                                                                                       |
+| `default_provider`, `if_missing`, `env`, `prompt_auth`, `redact_exec`, `expires_warn_days` | Replaced. [`env`](#env) cannot loosen the global default for global secrets.                    |
 | `daemon`, `mcp`                                                                            | Merged field by field. `mcp.secrets` is replaced as a whole.                                    |
 | `proxy`                                                                                    | Replaced as a whole, including every rule.                                                      |
 
@@ -127,6 +127,8 @@ env = "exec"
 DATABASE_URL = { provider = "age", value = "YWdl..." } # exec only, inherited
 GITHUB_TOKEN = { provider = "age", value = "YWdl...", env = true } # also in the shell
 ```
+
+A project's `env` applies to secrets from the [global config](/guide/config-files#global-config) only where it is stricter than the `env` set there. With `env = "exec"` in the global config and `env = true` in a project, the project's own secrets enter the shell and your global ones stay exec-only. To load a global secret into the shell, set `env = true` on that secret. A secret that the project declares again under the same name follows the project's `env`.
 
 This limits what other programs in your shell can read from the environment. It is not an access boundary: anything that can run commands in your shell can still run `fnox get`.
 

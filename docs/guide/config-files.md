@@ -139,6 +139,8 @@ fnox provider add sync-age age --global  # writes a placeholder recipient
 fnox set GITHUB_TOKEN --global --provider sync-age
 ```
 
+To keep global secrets out of your interactive shell in every project, set `env = "exec"` at the top of this file. A project's own `env = true` [does not loosen it](/reference/configuration#env).
+
 ## Imports
 
 `import` pulls other files into a config explicitly, regardless of directory. Paths are relative to the importing file, and the importing file's own settings win:
