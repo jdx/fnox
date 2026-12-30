@@ -51,7 +51,19 @@ impl FnoxMcpServer {
                 "No proxy rule uses '{name}', so nothing in this session can use it until a [[proxy.rules]] entry names it."
             );
         }
-        let Some(Some(value)) = self.session.cached(name).await else {
+        let value = match self.session.cached(name).await {
+            Some(value) => value,
+            // The reload dropped it, because the config it came from changed
+            None => match self.session.load_config() {
+                Ok(config) => self
+                    .session
+                    .load_value(&config, name)
+                    .await
+                    .unwrap_or_default(),
+                Err(_) => None,
+            },
+        };
+        let Some(value) = value else {
             return format!("fnox couldn't read '{name}' back, so the proxy doesn't have it yet.");
         };
         match proxy.set_value(name, value) {

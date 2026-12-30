@@ -87,6 +87,15 @@ EOT
 	refute_output --partial second-value
 }
 
+@test "proxy run --reload says nothing about a config that didn't change" {
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		echo "same $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+	'
+	assert_success
+	assert_line "same 502"
+	refute_output --partial "the config changed"
+}
+
 @test "proxy run without --reload keeps the rules it started with" {
 	run "$FNOX_BIN" -c "$CONFIG" proxy run -- sh -c '
 		sed "s|/v1/|/v2/|" "$CONFIG" >"$CONFIG.new"
@@ -111,6 +120,27 @@ SH
 	assert_output --partial "No proxy rule uses 'LATER'"
 	assert_output --regexp 'Its placeholder is fnox_proxy_[0-9a-f]+ \(added after this session started'
 	refute_output --partial later-value
+}
+
+@test "a config fixed through a file that only it names is used" {
+	cp "$CONFIG" fixed.toml
+	cat >>fixed.toml <<'EOT'
+
+[secrets.FROM_FILE]
+provider = "plain"
+source = "token.txt"
+EOT
+	sed 's|/v1/|/v2/|' fixed.toml >edited.toml
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		cat edited.toml >"$CONFIG"
+		echo "missing $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+		echo value >trusted/token.txt
+		sleep 3
+		echo "fixed $(sh "$REQUEST" "$API_TOKEN" /v1/x) $(sh "$REQUEST" "$API_TOKEN" /v2/x)"
+	'
+	assert_success
+	assert_line "missing 502"
+	assert_line "fixed 403 502"
 }
 
 @test "proxy run --reload refuses a config the sandboxed command can write" {

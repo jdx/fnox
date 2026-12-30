@@ -6,6 +6,11 @@ use crate::proxy::{ReloadSource, Reloaded};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How often a config that can't be used is read again. What is wrong may be
+/// in a file that only the unusable config names, so it isn't watched.
+const REJECTED_RETRY: Duration = Duration::from_secs(3);
 
 /// Refuses a changed config that the sandboxed command could have written, or
 /// that names files its sandbox doesn't hide
@@ -36,6 +41,8 @@ struct State {
     /// The files when a config was last read, usable or not. Unset at first,
     /// so an edit made while the proxy started is noticed too.
     seen: Option<Contents>,
+    /// Why the config last read can't be used, and when it was read
+    rejected: Option<(String, Instant)>,
 }
 
 impl ConfigReload {
@@ -47,6 +54,7 @@ impl ConfigReload {
             state: Mutex::new(State {
                 config: Arc::new(config.clone()),
                 seen: None,
+                rejected: None,
             }),
         }
     }
@@ -152,8 +160,33 @@ fn secret_references(value: &serde_json::Value, found: &mut Vec<String>) {
 impl ReloadSource for ConfigReload {
     fn reload(&self, apply: &mut dyn FnMut(Reloaded) -> Result<()>) -> Result<bool> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = state.rejected.clone();
+        let result = self.reload_changed(&mut state, apply);
+        match &result {
+            Err(error) => {
+                let reason = error.to_string();
+                let known = previous.is_some_and(|(previous, _)| previous == reason);
+                state.rejected = Some((reason, Instant::now()));
+                // Reported already
+                if known { Ok(false) } else { result }
+            }
+            Ok(_) => result,
+        }
+    }
+}
+
+impl ConfigReload {
+    fn reload_changed(
+        &self,
+        state: &mut State,
+        apply: &mut dyn FnMut(Reloaded) -> Result<()>,
+    ) -> Result<bool> {
         let before = self.contents(&state.config)?;
-        if state.seen.as_ref() == Some(&before) {
+        let retry = state
+            .rejected
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= REJECTED_RETRY);
+        if state.seen.as_ref() == Some(&before) && !retry {
             return Ok(false);
         }
         let loaded = self.session.load_config();
@@ -176,6 +209,13 @@ impl ReloadSource for ConfigReload {
             }
         }
         let changed = self.changed(&state.config, &config);
+        // The first look, which only makes sure that nothing was edited while
+        // the proxy started, or an edit that was undone
+        if changed.is_empty() && to_json(&*config)? == to_json(&*state.config)? {
+            state.seen = Some(seen);
+            state.rejected = None;
+            return Ok(false);
+        }
         // The MCP tools would otherwise hand the proxy the old value again
         self.session.forget_blocking(&changed);
         apply(Reloaded {
@@ -185,6 +225,7 @@ impl ReloadSource for ConfigReload {
         })?;
         state.seen = Some(seen);
         state.config = config;
+        state.rejected = None;
         Ok(true)
     }
 }
