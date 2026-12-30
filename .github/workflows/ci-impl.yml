@@ -64,7 +64,7 @@ jobs:
       - name: Install Rust components
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
       # After rustup, so the GitHub cache key sees the rustc the build uses.
-      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-build-v3
@@ -225,7 +225,7 @@ jobs:
           # Wait for Vault to be ready
           sleep 2
       - name: Run bats tests - tranche ${{ matrix.tranche }}
-        uses: jdx/workflows/retry@6134812fbb052ed02b9c46731bf032985d99c0ef # v1.4.0
+        uses: jdx/workflows/retry@70c416727cc1ecd495dfc01330b7c7a120ea0e03 # v1.5.0
         env:
           TRANCHE: ${{ matrix.tranche }}
           TRANCHE_COUNT: 2
@@ -251,7 +251,7 @@ jobs:
           fetch_from_github: false
       # Saves only on pushes to main; pull requests restore only, so they
       # cannot poison the cache.
-      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           cache-generation: ci-v3
       - name: Check Windows build
@@ -310,7 +310,7 @@ jobs:
             ~/.cargo/git
             ~/.cargo/.global-cache
             ${{ runner.os == 'macOS' && '~/Library/Caches/mbx' || '~/.cache/mbx' }}
-      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-other-v3
@@ -344,7 +344,7 @@ jobs:
             exit 1
           fi
       - name: Check formatting
-        uses: jdx/workflows/retry@6134812fbb052ed02b9c46731bf032985d99c0ef # v1.4.0
+        uses: jdx/workflows/retry@70c416727cc1ecd495dfc01330b7c7a120ea0e03 # v1.5.0
         with:
           # hk's clippy step compiles from nothing on a cold untrusted run.
           timeout_minutes: ${{ inputs.trusted && 5 || 15 }}
@@ -417,7 +417,7 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       # Its own cache key: a build without default features shares little with
       # the other jobs.
-      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           backend: ${{ inputs.trusted && 'local' || 'github' }}
           cache-generation: ci-no-default-features-v3
