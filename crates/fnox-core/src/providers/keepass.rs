@@ -1,6 +1,6 @@
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::providers::ProviderCapability;
+use crate::providers::{ProviderCapability, WriteTarget};
 use async_trait::async_trait;
 use keepass::DatabaseKey;
 use keepass::db::{Database, EntryId, GroupId, GroupRef};
@@ -534,15 +534,7 @@ impl KeePassProvider {
             });
         }
 
-        // Reject writing to Title field as it's used for entry lookups
-        if field == "Title" {
-            return Err(FnoxError::ProviderInvalidResponse {
-                provider: "KeePass".to_string(),
-                details: "Cannot write to 'Title' field".to_string(),
-                hint: "The 'Title' field is used for entry identification. Use a different field name.".to_string(),
-                url: "https://fnox.jdx.dev/providers/keepass".to_string(),
-            });
-        }
+        check_writable_field(field)?;
 
         let entry_name = path[path.len() - 1];
         let group_path = &path[..path.len() - 1];
@@ -610,6 +602,17 @@ impl crate::providers::Provider for KeePassProvider {
                 (key.clone(), result)
             })
             .collect()
+    }
+
+    async fn write_target(&self, key: &str) -> Result<WriteTarget> {
+        let (entry_path, field) = Self::parse_reference(key);
+        check_writable_field(field)?;
+        let database = resolve_path(&self.database_path);
+        Ok(WriteTarget {
+            entry: format!("{:?}", (database, entry_path)),
+            field: Some(field.to_string()),
+            names_store: true,
+        })
     }
 
     async fn put_secret(&self, key: &str, value: &str) -> Result<String> {
@@ -700,6 +703,39 @@ fn keepass_password() -> Option<String> {
     std::env::var("FNOX_KEEPASS_PASSWORD")
         .or_else(|_| std::env::var("KEEPASS_PASSWORD"))
         .ok()
+}
+
+/// `path` without `..` and links. Unlike `canonicalize`, this accepts a path whose end does not
+/// exist yet, as a write creates a missing database and its directory.
+fn resolve_path(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            component => resolved.push(component),
+        }
+        if let Ok(real) = std::fs::canonicalize(&resolved) {
+            resolved = real;
+        }
+    }
+    resolved
+}
+
+fn check_writable_field(field: &str) -> Result<()> {
+    // Reject writing to Title field as it's used for entry lookups
+    if field == "Title" {
+        return Err(FnoxError::ProviderInvalidResponse {
+            provider: "KeePass".to_string(),
+            details: "Cannot write to 'Title' field".to_string(),
+            hint: "The 'Title' field is used for entry identification. Use a different field name."
+                .to_string(),
+            url: "https://fnox.jdx.dev/providers/keepass".to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -852,6 +888,47 @@ mod tests {
         let (path, field) = KeePassProvider::parse_reference("my-entry/notes");
         assert_eq!(path, vec!["my-entry"]);
         assert_eq!(field, "Notes");
+    }
+
+    #[tokio::test]
+    async fn write_target_is_the_entry_and_field() {
+        use crate::providers::Provider;
+        let provider = KeePassProvider::new("/tmp/a.kdbx".to_string(), None, None).unwrap();
+        let password = provider.write_target("db").await.unwrap();
+        assert_eq!(
+            password,
+            provider.write_target("db/password").await.unwrap()
+        );
+        assert!(!password.overlaps(&provider.write_target("db/username").await.unwrap()));
+        assert!(provider.write_target("db/title").await.is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("a.kdbx"), "").unwrap();
+        let target = async |path: &str| {
+            let path = dir.path().join(path).display().to_string();
+            let provider = KeePassProvider::new(path, None, None).unwrap();
+            provider.write_target("db").await.unwrap()
+        };
+        assert_eq!(target("a.kdbx").await, target("sub/../a.kdbx").await);
+        assert_eq!(target("new.kdbx").await, target("sub/../new.kdbx").await);
+        assert_ne!(target("new.kdbx").await, target("sub/new.kdbx").await);
+        assert_eq!(
+            target("new/a.kdbx").await,
+            target("sub/../new/b/../a.kdbx").await
+        );
+        assert_ne!(
+            resolve_path(Path::new("../new.kdbx")),
+            resolve_path(Path::new("new.kdbx"))
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("link")).unwrap();
+            assert_eq!(
+                target("link/new/a.kdbx").await,
+                target("sub/new/a.kdbx").await
+            );
+        }
     }
 
     #[test]

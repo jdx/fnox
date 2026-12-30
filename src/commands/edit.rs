@@ -1,8 +1,8 @@
 use fnox_core::config::SourceBackup;
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::io::Write as _;
+use std::mem::discriminant;
 use std::path::Path;
 use std::process::Command;
 
@@ -12,11 +12,15 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::commands::Cli;
 use crate::commands::set::SetCommand;
-use crate::config::{Config, SecretConfig};
+use crate::config::{Config, ProviderConfig, SecretConfig};
+use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
-use crate::providers::{ProviderCapability, WriteOptions, get_provider_resolved};
+use crate::providers::{
+    ProviderCapability, WriteOptions, WriteTarget, get_provider_and_settings, get_provider_resolved,
+};
 use crate::secret_resolver;
+use crate::settings::Settings;
 use crate::suggest::{find_similar, format_suggestions};
 
 /// Header added to temporary edit file for user reference
@@ -136,10 +140,58 @@ struct EditConfigs<'a> {
     opened: &'a Config,
     /// The edited file and its imports, with the providers needed to re-encrypt
     edited: &'a Config,
+    /// The same as `edited`, from the file as it was before the edit
+    before: &'a Config,
     /// As loading would give it once saved, for read-only checks
     saved: &'a Config,
     /// The profile the edited file's root secrets belong to
     root_profile: &'a str,
+    /// What opening the editor left in the environment for each profile
+    credentials: &'a Credentials,
+}
+
+/// A value that an edit stores in a remote store
+struct Destination {
+    /// The provider's settings and credentials
+    store: String,
+    target: WriteTarget,
+    /// The secret it is for
+    key: String,
+    plaintext: String,
+}
+
+/// The values of secrets that providers may read from the environment. Opening the
+/// editor resolves one profile after another, so the last one's stay set.
+#[derive(Default)]
+struct Credentials {
+    /// Each secret's variable as it was before anything was resolved
+    initial: HashMap<String, Option<std::ffi::OsString>>,
+    /// What each secret resolved to, by profile
+    resolved: HashMap<String, IndexMap<String, Option<String>>>,
+}
+
+impl Credentials {
+    /// Set the environment as it would be with only `profile` resolved
+    fn apply(&self, config: &Config, profile: &[String]) {
+        let mut profiles = config
+            .resolve_profiles(profile)
+            .unwrap_or_else(|_| profile.to_vec());
+        profiles.retain(|p| p != "default");
+        if profiles.is_empty() || !Settings::get().no_defaults {
+            profiles.insert(0, "default".to_string());
+        }
+        for (key, initial) in &self.initial {
+            let value = profiles
+                .iter()
+                .rev()
+                .find_map(|p| self.resolved.get(p)?.get(key))
+                .and_then(|value| value.as_ref().map(std::ffi::OsString::from));
+            match value.as_ref().or(initial.as_ref()) {
+                Some(value) => env::set_var(key, value),
+                None => env::remove_var(key),
+            }
+        }
+    }
 }
 
 impl EditCommand {
@@ -192,7 +244,7 @@ impl EditCommand {
         }
 
         // Step 3: Decrypt/fetch the secrets
-        self.resolve_file_secrets(&config, &mut all_secrets).await?;
+        let credentials = self.resolve_file_secrets(&config, &mut all_secrets).await?;
 
         // The root secrets of a profile file such as `fnox.prod.toml` belong to
         // that profile
@@ -222,35 +274,36 @@ impl EditCommand {
         // Parse a fresh config from the modified content to recognize new providers
         // Strip the temp header first as it's not valid TOML
         let modified_toml = Self::strip_temp_header(&modified_content);
-        let mut edited_config: Config = toml_edit::de::from_str(&modified_toml)
-            .map_err(|e| FnoxError::Config(format!("Invalid configuration after edit: {}", e)))?;
-        let edited_path = std::path::absolute(&cli.config).unwrap_or_else(|_| cli.config.clone());
-        edited_config.record_provider_layers(&edited_path, &modified_toml)?;
-        // Resolve the edited file's imports so providers defined there are available
-        // for encryption, without keeping settings the user removed in the editor
-        let config_dir = std::path::absolute(&cli.config)
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_default();
-        let mut modified_config = edited_config.with_imports(&config_dir)?;
-        // Providers that other files declare or add fields to are still needed to
-        // re-encrypt secrets, so take them from the config as it will be saved
-        // The config as saved also shows what the edit makes read-only, such as
-        // through new imports or inherited profiles
-        let saved = modified_config.adopt_saved_providers(&cli.config, &modified_toml)?;
+        let (modified_config, saved) = Self::config_for_saving(&cli.config, &modified_toml)?;
+        let (before, _) = Self::config_for_saving(&cli.config, &toml_content)?;
 
+        let configs = EditConfigs {
+            opened: &config,
+            saved: &saved,
+            edited: &modified_config,
+            before: &before,
+            root_profile: &root_profile,
+            credentials: &credentials,
+        };
+        // Find what can't be saved before anything is written to a remote store,
+        // which would stay changed
+        self.reencrypt_secrets(
+            configs,
+            &doc,
+            &mut modified_doc.clone(),
+            &all_secrets,
+            &mut Vec::new(),
+            Some(&mut Vec::new()),
+        )
+        .await?;
         let mut pending_sources = Vec::new();
         self.reencrypt_secrets(
-            EditConfigs {
-                opened: &config,
-                saved: &saved,
-                edited: &modified_config,
-                root_profile: &root_profile,
-            },
+            configs,
             &doc,
             &mut modified_doc,
             &all_secrets,
             &mut pending_sources,
+            None,
         )
         .await?;
 
@@ -650,6 +703,62 @@ impl EditCommand {
         Ok(())
     }
 
+    /// The config that re-encrypts the secrets of `content`, the text of the
+    /// file at `path`, and the config as loading would give it once saved
+    fn config_for_saving(path: &Path, content: &str) -> Result<(Config, Config)> {
+        let mut file_config: Config = toml_edit::de::from_str(content)
+            .map_err(|e| FnoxError::Config(format!("Invalid configuration after edit: {}", e)))?;
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        file_config.record_provider_layers(&absolute, content)?;
+        // Resolve the edited file's imports so providers defined there are available
+        // for encryption, without keeping settings the user removed in the editor
+        let config_dir = std::path::absolute(path)
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        let mut config = file_config.with_imports(&config_dir)?;
+        // Providers that other files declare or add fields to are still needed to
+        // re-encrypt secrets, so take them from the config as it will be saved
+        // The config as saved also shows what the edit makes read-only, such as
+        // through new imports or inherited profiles
+        let saved = config.adopt_saved_providers(path, content)?;
+        Ok((config, saved))
+    }
+
+    /// Whether the value stored for `secret` before the edit names an entry in
+    /// `provider`, as the edited file has it now. It doesn't if it was ciphertext
+    /// or plain text, or if the secret or the provider was pointed elsewhere.
+    async fn names_entry_in(
+        before: &Config,
+        profile: &[String],
+        secret: &SecretConfig,
+        provider_name: &str,
+        provider: &ProviderConfig,
+    ) -> bool {
+        // The edit may be what repairs the old settings, so nothing here fails
+        let old_name = match secret.provider() {
+            Some(name) => Some(name.to_string()),
+            None => before.get_default_provider(profile).ok().flatten(),
+        };
+        if old_name.as_deref() != Some(provider_name) {
+            return false;
+        }
+        let Ok(providers) = before.get_providers(profile) else {
+            return false;
+        };
+        let Some(old) = providers.get(provider_name) else {
+            return false;
+        };
+        if discriminant(old) != discriminant(provider) {
+            return false;
+        }
+        match get_provider_resolved(before, profile, provider_name, old).await {
+            Ok(old) => !old.capabilities().contains(&ProviderCapability::Encryption),
+            // The same type as now. A provider that encrypts ignores the name.
+            Err(_) => true,
+        }
+    }
+
     /// Whether another file's entry stands in the loaded config for the one
     /// `path` writes
     fn is_overridden(config: &Config, path: &Path, profile: &str, key: &str) -> bool {
@@ -664,6 +773,83 @@ impl EditCommand {
             .is_some_and(|p| fs::canonicalize(p).is_ok_and(|p| p == path))
     }
 
+    /// Resolve `key` as part of `batch`, which holds it without its `json_path` or
+    /// `line`. The resolver puts what it reads in the environment, where a provider
+    /// would take the whole value for its credentials, so that is undone for `key`.
+    async fn resolve_full_value(
+        config: &Config,
+        profile: &[String],
+        batch: &IndexMap<String, SecretConfig>,
+        key: &str,
+    ) -> Result<Option<String>> {
+        let env_value = env::var_os(key);
+        let resolved = secret_resolver::resolve_secrets_batch(config, profile, batch).await;
+        match env_value {
+            Some(value) => env::set_var(key, value),
+            None => env::remove_var(key),
+        }
+        Ok(resolved?.swap_remove(key).flatten())
+    }
+
+    /// Fail if `shown`, the value the editor showed for `key`, came from a
+    /// `fnox sync` cache that no longer matches the secret it caches. Saving a
+    /// change to it would bring back old values of whatever the user left alone.
+    async fn check_sync_cache(
+        configs: EditConfigs<'_>,
+        profile: &[String],
+        key: &str,
+        secret: &SecretConfig,
+        shown: Option<&str>,
+    ) -> Result<()> {
+        let (Some(_), Some(reference), Some(shown)) = (&secret.sync, secret.value(), shown) else {
+            return Ok(());
+        };
+        // The file's own settings come first. If they are what the edit repairs, the
+        // repaired ones or those that another file overrides them with can still work.
+        let mut error = None;
+        for config in [configs.before, configs.edited, configs.opened] {
+            match Self::read_source(config, profile, secret, reference).await {
+                Ok(current) if current == shown => return Ok(()),
+                Ok(_) => {
+                    return Err(FnoxError::Config(format!(
+                        "Cannot save secret '{key}': its `fnox sync` cache, which the editor showed, is out of date. Run `fnox sync` first, or use `fnox edit {key}` to edit the current value"
+                    )));
+                }
+                Err(e) => {
+                    tracing::debug!("Cannot read the source of secret '{key}': {e}");
+                    error.get_or_insert(e);
+                }
+            }
+        }
+        let error = error.map(|e| e.to_string()).unwrap_or_default();
+        Err(FnoxError::Config(format!(
+            "Cannot save secret '{key}': the editor showed its `fnox sync` cache, and checking that against the source failed: {error}"
+        )))
+    }
+
+    /// Read what `reference` names now, past any cache. This asks the provider itself,
+    /// as the resolver would fall back to the environment variable.
+    async fn read_source(
+        config: &Config,
+        profile: &[String],
+        secret: &SecretConfig,
+        reference: &str,
+    ) -> Result<String> {
+        let name = match secret.provider() {
+            Some(name) => name.to_string(),
+            None => config
+                .get_default_provider(profile)?
+                .ok_or_else(|| FnoxError::Config("No provider is set".to_string()))?,
+        };
+        let providers = config.get_providers(profile)?;
+        let provider_config = providers
+            .get(&name)
+            .ok_or_else(|| FnoxError::Config(format!("Provider '{name}' not found")))?;
+        let provider = get_provider_resolved(config, profile, &name, provider_config).await?;
+        provider.refresh().await?;
+        provider.get_secret(reference).await
+    }
+
     /// Set the plaintext of every secret that stores a value in the edited
     /// file and is not overridden. One that stores none, say only a `default`,
     /// has nothing to show: writing its resolved value into the entry would
@@ -672,7 +858,12 @@ impl EditCommand {
         &self,
         config: &Config,
         all_secrets: &mut [SecretEntry],
-    ) -> Result<()> {
+    ) -> Result<Credentials> {
+        let mut credentials = Credentials::default();
+        let names = config.profiles.values().flat_map(|p| p.secrets.keys());
+        for key in config.secrets.keys().chain(names) {
+            credentials.initial.insert(key.clone(), env::var_os(key));
+        }
         // Everything the loaded config holds, which also sets the environment
         // variables that providers read their credentials from
         let tables = std::iter::once(("default", &config.secrets)).chain(
@@ -688,7 +879,7 @@ impl EditCommand {
             }
             tracing::debug!("Decrypting {} secrets", secrets.len());
             // In edit mode, override if_missing to "error" to get the actual error
-            let secrets = secrets
+            let mut batch: IndexMap<String, SecretConfig> = secrets
                 .iter()
                 .map(|(key, secret)| {
                     let mut secret = secret.clone();
@@ -697,8 +888,63 @@ impl EditCommand {
                 })
                 .collect();
             let profile_stack = vec![profile_name.to_string()];
-            let resolved =
-                secret_resolver::resolve_secrets_batch(config, &profile_stack, &secrets).await?;
+            // Saving replaces the full stored value, so that is what to show, not a
+            // `json_path`/`line` selection of it
+            let mut full_values = Vec::new();
+            let mut selections = IndexMap::new();
+            for entry in all_secrets.iter() {
+                if entry.profile != profile_name
+                    || entry.is_overridden
+                    || entry.original_config.value().is_none()
+                {
+                    continue;
+                }
+                let Some(secret) = batch
+                    .get(&entry.key)
+                    .filter(|secret| secret.json_path.is_some() || secret.line.is_some())
+                else {
+                    continue;
+                };
+                let mut full = secret.clone();
+                full.json_path = None;
+                full.line = None;
+                let mut all = batch.clone();
+                all.insert(entry.key.clone(), full);
+                let closure = secret_resolver::dependency_closure(
+                    config,
+                    &profile_stack,
+                    &all,
+                    std::slice::from_ref(&entry.key),
+                )?;
+                let value =
+                    Self::resolve_full_value(config, &profile_stack, &closure, &entry.key).await?;
+                // A provider may take its credentials from the selection. One that fails is
+                // left unset, as the user may be here to repair it.
+                let selection = value.clone().and_then(|value| {
+                    secret_resolver::apply_post_processing(value, secret)
+                        .inspect_err(|e| tracing::debug!("Secret '{}': {e}", entry.key))
+                        .ok()
+                });
+                if let Some(selection) = &selection {
+                    env::set_var(&entry.key, selection);
+                }
+                selections.insert(entry.key.clone(), selection);
+                full_values.push((entry.key.clone(), value));
+            }
+            batch.retain(|key, _| !selections.contains_key(key));
+            let mut resolved = secret_resolver::resolve_secrets_batch_with_pre_resolved(
+                config,
+                &profile_stack,
+                &batch,
+                &selections,
+            )
+            .await?;
+            let mut values = resolved.clone();
+            values.extend(selections);
+            credentials
+                .resolved
+                .insert(profile_name.to_string(), values);
+            resolved.extend(full_values);
             loaded.insert(profile_name, resolved);
         }
 
@@ -712,7 +958,7 @@ impl EditCommand {
                 .cloned()
                 .flatten();
         }
-        Ok(())
+        Ok(credentials)
     }
 
     /// Create a temporary file with decrypted secrets
@@ -823,6 +1069,8 @@ impl EditCommand {
 
     /// Re-encrypt secrets in the modified document
     /// This preserves all user edits (comments, formatting, non-secret config)
+    ///
+    /// With `checks`, only check that the changes can be saved, and store nothing.
     async fn reencrypt_secrets(
         &self,
         configs: EditConfigs<'_>,
@@ -830,6 +1078,7 @@ impl EditCommand {
         modified_doc: &mut DocumentMut,
         all_secrets: &[SecretEntry],
         pending_sources: &mut Vec<(String, SecretConfig)>,
+        mut checks: Option<&mut Vec<Destination>>,
     ) -> Result<()> {
         // Create a map of secrets by (profile, key) to avoid collisions
         let secrets_map: HashMap<_, _> = all_secrets
@@ -849,6 +1098,7 @@ impl EditCommand {
                 configs.root_profile,
                 &secrets_map,
                 pending_sources,
+                checks.as_deref_mut(),
             )
             .await?;
         }
@@ -880,6 +1130,7 @@ impl EditCommand {
                         &profile_name,
                         &secrets_map,
                         pending_sources,
+                        checks.as_deref_mut(),
                     )
                     .await?;
                 }
@@ -889,7 +1140,57 @@ impl EditCommand {
         Ok(())
     }
 
+    /// Fail if the provider can't store `key` under `remote_key`, or if that would undo
+    /// another change, as when two secrets select different parts of one entry
+    async fn check_destination(
+        destinations: &mut Vec<Destination>,
+        config: &Config,
+        profile: &[String],
+        (provider_name, provider_config): (&str, &ProviderConfig),
+        remote_key: &str,
+        (key, plaintext): (&str, &str),
+    ) -> Result<()> {
+        let (provider, settings) =
+            get_provider_and_settings(config, profile, provider_name, provider_config).await?;
+        let capabilities = provider.capabilities();
+        if capabilities.contains(&ProviderCapability::Encryption) {
+            return Ok(());
+        }
+        if !capabilities.contains(&ProviderCapability::RemoteStorage) {
+            return Err(FnoxError::Config(format!(
+                "Cannot save secret '{key}': provider '{provider_name}' is read-only"
+            )));
+        }
+        let target = provider.write_target(remote_key).await?;
+        // Other credentials can mean another account, with entries of its own
+        let credentials: Vec<_> = provider_config
+            .env_dependencies()
+            .iter()
+            .map(env::var_os)
+            .collect();
+        let new = Destination {
+            store: format!("{settings:?} {credentials:?}"),
+            target,
+            key: key.to_string(),
+            plaintext: plaintext.to_string(),
+        };
+        let conflict = destinations.iter().find(|other| {
+            (other.store == new.store || other.target.names_store && new.target.names_store)
+                && other.target.overlaps(&new.target)
+                && (other.target != new.target || other.plaintext != new.plaintext)
+        });
+        if let Some(other) = conflict {
+            return Err(FnoxError::Config(format!(
+                "Cannot save secrets '{}' and '{key}': both change '{}' in provider '{provider_name}', and one would undo the other. Change only one of them",
+                other.key, remote_key
+            )));
+        }
+        destinations.push(new);
+        Ok(())
+    }
+
     /// Re-encrypt secrets in a specific secrets table
+    #[allow(clippy::too_many_arguments)]
     async fn reencrypt_secrets_table(
         &self,
         configs: EditConfigs<'_>,
@@ -898,9 +1199,12 @@ impl EditCommand {
         secret_profile: &str,
         secrets_map: &HashMap<(String, String), &SecretEntry>,
         pending_sources: &mut Vec<(String, SecretConfig)>,
+        mut checks: Option<&mut Vec<Destination>>,
     ) -> Result<()> {
         let config = configs.edited;
         let profile_stack = vec![secret_profile.to_string()];
+        // The edit may change which profiles this one inherits
+        configs.credentials.apply(configs.saved, &profile_stack);
         // Collect keys first to avoid borrow issues when mutating
         let keys: Vec<_> = secrets_table.iter().map(|(k, _)| k.to_string()).collect();
 
@@ -1155,6 +1459,18 @@ impl EditCommand {
                 // Value or provider changed - re-encrypt
                 // If explicit provider is set, use it; otherwise use default provider for this secret's profile
                 tracing::debug!("Secret '{}' changed, re-encrypting", key_str);
+                if checks.is_some() && secret_entry.original_config.sync.is_some() {
+                    configs.credentials.apply(configs.opened, &profile_stack);
+                    Self::check_sync_cache(
+                        configs,
+                        &profile_stack,
+                        &key_str,
+                        &secret_entry.original_config,
+                        secret_entry.plaintext_value.as_deref(),
+                    )
+                    .await?;
+                    configs.credentials.apply(configs.saved, &profile_stack);
+                }
                 let provider_to_use = if let Some(ref prov) = explicit_provider {
                     Some(prov.clone())
                 } else {
@@ -1163,6 +1479,33 @@ impl EditCommand {
                 let encrypted_value = if let Some(provider_name) = provider_to_use {
                     let providers = config.get_providers(&profile_stack)?;
                     if let Some(provider_config) = providers.get(&provider_name) {
+                        // The stored value of a remote secret names the entry that holds it.
+                        // Another provider has its own entries, so there the name starts over.
+                        let keeps_entry = Self::names_entry_in(
+                            configs.before,
+                            &profile_stack,
+                            &secret_entry.original_config,
+                            &provider_name,
+                            provider_config,
+                        )
+                        .await;
+                        let remote_key = secret_entry
+                            .original_config
+                            .value()
+                            .filter(|_| keeps_entry)
+                            .unwrap_or(&key_str);
+                        if let Some(destinations) = checks.as_deref_mut() {
+                            Self::check_destination(
+                                destinations,
+                                config,
+                                &profile_stack,
+                                (&provider_name, provider_config),
+                                remote_key,
+                                (&key_str, plaintext),
+                            )
+                            .await?;
+                            continue;
+                        }
                         let provider = get_provider_resolved(
                             config,
                             &profile_stack,
@@ -1171,7 +1514,7 @@ impl EditCommand {
                         )
                         .await?;
                         provider
-                            .put_secret_with_options(&key_str, plaintext, options)
+                            .put_secret_with_options(remote_key, plaintext, options)
                             .await?
                     } else {
                         return Err(FnoxError::Config(format!(
@@ -1182,6 +1525,11 @@ impl EditCommand {
                 } else {
                     plaintext.to_string()
                 };
+
+                // The cache would keep hiding the new value, as in `fnox set`
+                if let Some(table) = value.as_table_like_mut() {
+                    table.remove("sync");
+                }
 
                 if from_source {
                     // The ciphertext goes to the secret's source file, not the config
@@ -1208,10 +1556,12 @@ impl EditCommand {
                     default_prov
                 } else {
                     // No provider - keep as plaintext
-                    tracing::warn!(
-                        "No provider specified for new secret '{}', storing as plaintext",
-                        key_str
-                    );
+                    if checks.is_none() {
+                        tracing::warn!(
+                            "No provider specified for new secret '{}', storing as plaintext",
+                            key_str
+                        );
+                    }
                     continue;
                 };
 
@@ -1224,6 +1574,18 @@ impl EditCommand {
                     )));
                 };
 
+                if let Some(destinations) = checks.as_deref_mut() {
+                    Self::check_destination(
+                        destinations,
+                        config,
+                        &profile_stack,
+                        (&provider_name, provider_config),
+                        &key_str,
+                        (&key_str, plaintext),
+                    )
+                    .await?;
+                    continue;
+                }
                 let provider =
                     get_provider_resolved(config, &profile_stack, &provider_name, provider_config)
                         .await?;

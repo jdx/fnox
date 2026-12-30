@@ -1,4 +1,4 @@
-# Bitwarden provider - retrieves secrets from Bitwarden
+# Bitwarden provider - retrieves secrets from Bitwarden, and stores them there with writable = true
 display_name = "Bitwarden"
 serde_rename = "bitwarden"
 rust_variant = "Bitwarden"
@@ -43,3 +43,10 @@ wizard = true
 [fields.backend]
 type = "backend_enum"
 wizard = false
+
+# Lets fnox set create and edit vault items. Off by default: fnox set then records its argument as
+# the reference, and never touches the vault.
+[fields.writable]
+type = "bool"
+label = "Let fnox set create and edit items (bw only):"
+wizard = true

@@ -1054,6 +1054,9 @@
                 }
               ]
             },
+            "writable": {
+              "type": "boolean"
+            },
             "auth_command": {
               "type": ["string", "null"]
             },

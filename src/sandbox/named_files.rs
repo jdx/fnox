@@ -193,7 +193,7 @@ mod tests {
         provider.azure-ac: auth endpoint label managed_identity_client_id prefix tenant_id
         provider.azure-kms: auth key_name managed_identity_client_id tenant_id vault_url
         provider.azure-sm: auth managed_identity_client_id prefix tenant_id vault_url
-        provider.bitwarden: backend collection folder organization_id profile
+        provider.bitwarden: backend collection folder organization_id profile writable
         provider.bitwarden-sm: profile project_id
         provider.doppler: config project token
         provider.enpass: password

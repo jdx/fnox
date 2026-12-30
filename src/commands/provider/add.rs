@@ -268,6 +268,7 @@ impl AddCommand {
                 profile: OptionStringOrSecretRef::none(),
                 folder: OptionStringOrSecretRef::none(),
                 backend: None,
+                writable: false,
                 auth_command: None,
                 daemon_cache: None,
                 merge: None,
