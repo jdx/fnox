@@ -595,11 +595,8 @@ impl SyncCommand {
 
             let mut secret_config = secrets_to_sync[key].clone();
             // The global config loads under every project, so a copy there
-            // can't rely on the top-level `env` of the file it came from. A
-            // copy in a project would lose the limit the global `env` sets.
-            if (self.global || secret_config.has_env_limit())
-                && !is_same_file(secret_config.source_path.as_deref(), &target_path)
-            {
+            // can't rely on the top-level `env` of the file it came from
+            if self.global && !is_same_file(secret_config.source_path.as_deref(), &target_path) {
                 secret_config.carry_inherited_env();
             }
 

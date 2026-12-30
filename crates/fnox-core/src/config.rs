@@ -664,7 +664,8 @@ pub struct SecretConfig {
 
 /// Replace entries of `secrets` with those of a higher-precedence layer. Each
 /// entry is replaced whole, except that it stays read-only if the replaced one
-/// was.
+/// was, and that a copy of a global secret, such as a sync cache, keeps the
+/// limit the global `env` sets.
 fn overlay_secrets(
     secrets: &mut IndexMap<String, SecretConfig>,
     overlay: IndexMap<String, SecretConfig>,
@@ -672,6 +673,9 @@ fn overlay_secrets(
     for (name, mut secret) in overlay {
         if let Some(replaced) = secrets.get(&name) {
             secret.inherited_read_only |= replaced.is_read_only();
+            if secret.has_same_source(replaced) {
+                secret.env_limit = secret.env_limit.max(replaced.env_limit);
+            }
         }
         secrets.insert(name, secret);
     }
@@ -1873,7 +1877,7 @@ impl Config {
             .values_mut()
             .flat_map(|profile| profile.secrets.values_mut());
         for secret in self.secrets.values_mut().chain(profile_secrets) {
-            secret.env_limit = limit;
+            secret.env_limit = limit.filter(|_| secret.env.is_none());
         }
         if let Some(forward) = &mut self.forward {
             forward.env_limit = limit;
@@ -3760,10 +3764,12 @@ impl SecretConfig {
         self.carry_inherited_env = true;
     }
 
-    /// Whether the global config's `env` default limits this secret, which a
-    /// copy in a project file would lose.
-    pub fn has_env_limit(&self) -> bool {
-        self.inherited_env && self.env_limit.is_some()
+    /// Whether this entry reads its value from where `other` does. The
+    /// `default` counts only when there is no `value` to read first.
+    fn has_same_source(&self, other: &Self) -> bool {
+        self.provider() == other.provider()
+            && self.value() == other.value()
+            && (self.value().is_some() || self.default == other.default)
     }
 
     /// Return a copy that will resolve to the original provider value,
@@ -5915,6 +5921,58 @@ HIDDEN = { provider = "plain", value = "c", env = false }
                     secrets[key].env_mode(),
                     merged.env.unwrap_or_default(),
                     "{case}: {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_copies_of_global_secrets_keep_the_global_env_limit() {
+        use EnvMode::{Exec, Never, Shell};
+        for (project_env, copy, expected) in [
+            // A sync cache, a metadata-only override, and one with its own `env`
+            (
+                "true",
+                r#"provider = "op", value = "ref", sync = { provider = "age", value = "x" }"#,
+                Exec,
+            ),
+            (
+                "false",
+                r#"provider = "op", value = "ref", sync = { provider = "age", value = "x" }"#,
+                Never,
+            ),
+            (
+                "true",
+                r#"provider = "op", value = "ref", description = "d""#,
+                Exec,
+            ),
+            (
+                "true",
+                r#"provider = "op", value = "ref", env = true"#,
+                Shell,
+            ),
+            // The project's own secret of that name
+            ("true", r#"provider = "op", value = "other""#, Shell),
+            ("true", r#"provider = "age", value = "ref""#, Shell),
+        ] {
+            for table in ["secrets", "profiles.dev.secrets"] {
+                let mut global: Config = toml_edit::de::from_str(
+                    "env = \"exec\"\n[secrets]\nG = { provider = \"op\", value = \"ref\" }",
+                )
+                .unwrap();
+                global.limit_env_to_default();
+                let project: Config = toml_edit::de::from_str(&format!(
+                    "env = {project_env}\n[{table}]\nG = {{ {copy} }}"
+                ))
+                .unwrap();
+                let secrets = Config::merge_configs(global, project)
+                    .unwrap()
+                    .get_secrets_with_no_defaults(&["dev".to_string()], false)
+                    .unwrap();
+                assert_eq!(
+                    secrets["G"].env_mode(),
+                    expected,
+                    "project `{project_env}`, [{table}] {copy}"
                 );
             }
         }

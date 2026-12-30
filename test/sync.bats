@@ -1093,12 +1093,16 @@ EOF
 
 	assert_fnox_success sync GLOBAL_SECRET MY_SECRET -p age --local-file --force
 
-	run grep -E '^GLOBAL_SECRET[[:space:]]*=.*env = "exec"' fnox.local.toml
+	run grep -E '^GLOBAL_SECRET[[:space:]]*=.*sync = ' fnox.local.toml
 	assert_success
-	run grep -E '^MY_SECRET[[:space:]]*=.*env = ' fnox.local.toml
-	assert_failure
 	assert_fnox_success export
 	refute_output --partial "global-value"
+	assert_fnox_success exec -- printenv GLOBAL_SECRET
+	assert_output "global-value"
+
+	# The copy follows a project default that becomes stricter
+	sed 's/^env = true/env = false/' fnox.toml >fnox.tmp && mv fnox.tmp fnox.toml
+	assert_fnox_failure exec -- printenv GLOBAL_SECRET
 	assert_fnox_success get GLOBAL_SECRET
 	assert_output "global-value"
 }

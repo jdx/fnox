@@ -128,7 +128,7 @@ DATABASE_URL = { provider = "age", value = "YWdl..." } # exec only, inherited
 GITHUB_TOKEN = { provider = "age", value = "YWdl...", env = true } # also in the shell
 ```
 
-A project's `env` applies to secrets from the [global config](/guide/config-files#global-config) only where it is stricter than the `env` set there. With `env = "exec"` in the global config and `env = true` in a project, the project's own secrets enter the shell and your global ones stay exec-only. To load a global secret into the shell, set `env = true` on that secret. A secret that the project declares again under the same name follows the project's `env`.
+A project's `env` applies to secrets from the [global config](/guide/config-files#global-config) only where it is stricter than the `env` set there. With `env = "exec"` in the global config and `env = true` in a project, the project's own secrets enter the shell and your global ones stay exec-only. To load a global secret into the shell, set `env = true` on that secret. A project entry of the same name follows the project's `env` if it reads a different `provider` or `value`; a copy of the global entry, such as one that `fnox sync` writes, stays limited.
 
 This limits what other programs in your shell can read from the environment. It is not an access boundary: anything that can run commands in your shell can still run `fnox get`.
 
