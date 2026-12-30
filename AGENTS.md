@@ -63,7 +63,7 @@ mise run lint-fix       # Auto-fix lint issues
 - Bitwarden: `BW_SESSION` env var (use `source ./test/setup-bitwarden-test.sh` for local vaultwarden)
 - Infisical: `INFISICAL_TOKEN` env var
 - KeePass: `KEEPASS_PASSWORD` env var (self-contained, no external services)
-- Passwordstate: `PASSWORDSTATE_BASE_URL`, `PASSWORDSTATE_API_KEY`, `PASSWORDSTATE_LIST_ID` env vars
+- Bitwarden SM, Proton Pass, Passwordstate: none; tests use stub CLIs or a local mock server
 
 ## Code Style
 

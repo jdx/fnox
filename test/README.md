@@ -36,7 +36,8 @@ Provider tests skip when required credentials or services are unavailable. A ski
 - 1Password: nothing to set up. Tests put a stub `op` on `PATH` and never contact 1Password, so they do not validate the real CLI or service.
 - Infisical: `INFISICAL_TOKEN` or the credentials required by the test setup.
 - KeePass: tests create temporary databases and use test passwords.
-- Passwordstate: `PASSWORDSTATE_BASE_URL`, `PASSWORDSTATE_API_KEY`, and `PASSWORDSTATE_LIST_ID`.
+- Bitwarden Secrets Manager and Proton Pass: nothing to set up. Tests put a stub `bws` or `pass-cli` on `PATH`, so they do not validate the real CLIs or services.
+- Passwordstate: nothing to set up. Tests run against a local mock server, so they do not validate a real server.
 
 See the individual `.bats` file for the exact setup and skip conditions before running a provider test.
 

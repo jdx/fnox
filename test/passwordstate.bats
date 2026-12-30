@@ -2,241 +2,259 @@
 #
 # Passwordstate Provider Tests
 #
-# These tests verify the Click Studios Passwordstate provider integration with fnox.
-#
-# Prerequisites:
-#   1. Access to a Passwordstate server
-#   2. API key for a specific password list
-#   3. Export PASSWORDSTATE_BASE_URL: export PASSWORDSTATE_BASE_URL="https://passwordstate.example.com"
-#   4. Export PASSWORDSTATE_API_KEY: export PASSWORDSTATE_API_KEY="your-api-key"
-#   5. Export PASSWORDSTATE_LIST_ID: export PASSWORDSTATE_LIST_ID="123"
-#   6. Run tests: mise run test:bats -- test/passwordstate.bats
-#
-# Note: Passwordstate is an on-premise enterprise password manager.
-# Each password list has its own API key - create one provider per list.
-#
+# Uses a local mock server, so these run without a Passwordstate server or an
+# API key. They cover the requests fnox sends and how it handles the responses,
+# not the behavior of a real server.
 
 setup() {
 	load 'test_helper/common_setup'
 	_common_setup
+	load 'test_helper/mock_server'
 
-	# Some tests don't need credentials (like 'fnox list')
-	if [[ $BATS_TEST_DESCRIPTION != *"list"* ]]; then
-		# Check for Passwordstate credentials
-		if [ -z "$PASSWORDSTATE_BASE_URL" ]; then
-			skip "PASSWORDSTATE_BASE_URL not set"
-		fi
-
-		if [ -z "$PASSWORDSTATE_API_KEY" ]; then
-			skip "PASSWORDSTATE_API_KEY not set"
-		fi
-
-		if [ -z "$PASSWORDSTATE_LIST_ID" ]; then
-			skip "PASSWORDSTATE_LIST_ID not set"
-		fi
-	fi
+	unset FNOX_PASSWORDSTATE_API_KEY
+	export PASSWORDSTATE_API_KEY="stub-key"
 }
 
 teardown() {
+	stop_mock_server
 	_common_teardown
 }
 
-# Helper function to create a Passwordstate test config
-create_passwordstate_config() {
-	local base_url="${1:-${PASSWORDSTATE_BASE_URL:-https://passwordstate.example.com}}"
-	local api_key="${2:-${PASSWORDSTATE_API_KEY:-}}"
-	local password_list_id="${3:-${PASSWORDSTATE_LIST_ID:-123}}"
+# Serve one password list (ID 123). As on a real server, a title search also
+# returns entries that only contain the title.
+start_passwordstate() {
+	# shellcheck disable=SC2016
+	start_mock_server '
+ENTRIES = [
+    {"PasswordID": 8, "Title": "Database Server (old)", "UserName": "old-user", "Password": "old-pass"},
+    {"PasswordID": 7, "Title": "Database Server", "UserName": "db-user", "Password": "db-pass", "URL": None},
+]
 
-	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
-[providers.ps]
-type = "passwordstate"
-base_url = "$base_url"
-password_list_id = "$password_list_id"
-EOF
-
-	if [ -n "$api_key" ]; then
-		echo "api_key = \"$api_key\"" >>"${FNOX_CONFIG_FILE:-fnox.toml}"
-	fi
-
-	cat >>"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
-
-[secrets]
-EOF
+def respond(method, path, body):
+    if path == "/api/searchpasswords/123":
+        return 200, ENTRIES
+    if path == "/api/passwords/7":
+        return 200, ENTRIES[1:]
+    if path == "/api/passwords/123":
+        return 200, ENTRIES
+    if path == "/api/searchpasswords/401":
+        return 401, [{"errors": [{"message": "Unauthorized"}]}]
+    return 404, [{"errors": [{"message": "Not Found"}]}]
+'
 }
 
-@test "fnox list shows Passwordstate secrets" {
-	# This test doesn't need real credentials since list just reads the config file
-	create_passwordstate_config "https://passwordstate.example.com" "fake-api-key" "123"
+# Write a config with a provider for list $1; extra provider lines come from $2.
+write_config() {
+	cat >"$FNOX_CONFIG_FILE" <<TOML
+root = true
 
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+[providers.ps]
+type = "passwordstate"
+base_url = "${BASE_URL:-http://127.0.0.1:${MOCK_PORT:-9}/}"
+password_list_id = "${1:-123}"
+${2:-}
+TOML
+}
 
-[secrets.DB_PASSWORD]
-description = "Database password"
+# Add secret $1 with the reference $2.
+add_secret() {
+	cat >>"$FNOX_CONFIG_FILE" <<TOML
+
+[secrets.$1]
 provider = "ps"
-value = "Database Server"
+value = "$2"
+TOML
+}
 
-[secrets.DB_USER]
-description = "Database username"
-provider = "ps"
-value = "Database Server/username"
-EOF
+@test "fnox list shows Passwordstate secrets without contacting the server" {
+	start_passwordstate
+	write_config
+	add_secret DB_PASSWORD "Database Server"
+	add_secret DB_USER "Database Server/username"
 
 	run "$FNOX_BIN" list
 	assert_success
 	assert_output --partial "DB_PASSWORD"
 	assert_output --partial "DB_USER"
-	assert_output --partial "Database password"
+
+	run mock_requests
+	assert_output ""
 }
 
 @test "fnox get retrieves secret by title" {
-	# Skip if required env vars not set or test title not configured
-	if [ -z "$PASSWORDSTATE_TEST_TITLE" ]; then
-		skip "PASSWORDSTATE_TEST_TITLE not set - set to a valid password title for testing"
-	fi
+	start_passwordstate
+	write_config
+	add_secret DB_PASSWORD "database server"
 
-	create_passwordstate_config
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_SECRET]
-provider = "ps"
-value = "$PASSWORDSTATE_TEST_TITLE"
-EOF
-
-	run "$FNOX_BIN" get TEST_SECRET
+	run "$FNOX_BIN" get DB_PASSWORD
 	assert_success
-	# Should return some value (not empty)
-	[ -n "$output" ]
+	assert_output "db-pass"
+
+	run mock_requests
+	assert_output --partial '"path": "/api/searchpasswords/123?Title=database%20server"'
+	assert_output --partial '"api_key": "stub-key"'
 }
 
 @test "fnox get retrieves specific field from password" {
-	# Skip if required env vars not set
-	if [ -z "$PASSWORDSTATE_TEST_TITLE" ]; then
-		skip "PASSWORDSTATE_TEST_TITLE not set"
-	fi
+	start_passwordstate
+	write_config
+	add_secret DB_USER "Database Server/username"
 
-	create_passwordstate_config
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_USERNAME]
-provider = "ps"
-value = "$PASSWORDSTATE_TEST_TITLE/username"
-EOF
-
-	run "$FNOX_BIN" get TEST_USERNAME
-	# May fail if username field is empty, but should at least not error on format
-	# Success or specific field error is acceptable
-	if [ "$status" -ne 0 ]; then
-		assert_output --partial "not found or empty"
-	fi
-}
-
-@test "fnox get fails with invalid title" {
-	create_passwordstate_config
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.INVALID_SECRET]
-provider = "ps"
-value = "THIS_TITLE_SHOULD_NOT_EXIST_$(date +%s)"
-if_missing = "error"
-EOF
-
-	run "$FNOX_BIN" get INVALID_SECRET
-	assert_failure
-	# Should contain error message about not found or API error
-	assert_output --partial "not found"
-}
-
-@test "Passwordstate provider uses API key from environment" {
-	# Skip if required env vars not set
-	if [ -z "$PASSWORDSTATE_TEST_TITLE" ]; then
-		skip "PASSWORDSTATE_TEST_TITLE not set"
-	fi
-
-	# Create config without explicit api_key - should use env var
-	cat >"${FNOX_CONFIG_FILE}" <<EOF
-[providers.ps]
-type = "passwordstate"
-base_url = "$PASSWORDSTATE_BASE_URL"
-password_list_id = "$PASSWORDSTATE_LIST_ID"
-
-[secrets.TEST_FROM_ENV]
-provider = "ps"
-value = "$PASSWORDSTATE_TEST_TITLE"
-EOF
-
-	run "$FNOX_BIN" get TEST_FROM_ENV
+	run "$FNOX_BIN" get DB_USER
 	assert_success
-	[ -n "$output" ]
+	assert_output "db-user"
+}
+
+@test "fnox get retrieves secret by password ID" {
+	start_passwordstate
+	write_config
+	add_secret DB_PASSWORD "7"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_success
+	assert_output "db-pass"
+
+	run mock_requests
+	assert_output --partial '"path": "/api/passwords/7"'
+}
+
+@test "fnox get fails when the field is empty" {
+	start_passwordstate
+	write_config
+	add_secret DB_URL "Database Server/url"
+
+	run "$FNOX_BIN" get DB_URL
+	assert_failure
+	assert_output --partial "Field 'url' not found or empty"
+}
+
+@test "fnox get fails when no title matches exactly" {
+	start_passwordstate
+	write_config
+	add_secret DB_PASSWORD "Database"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_failure
+	assert_output --partial "Database (in list 123)"
+}
+
+@test "fnox get reports a rejected API key as an auth failure" {
+	start_passwordstate
+	write_config 401
+	add_secret DB_PASSWORD "Database Server"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_failure
+	assert_output --partial "auth_failed"
+	assert_output --partial "Check your API key"
+}
+
+@test "Passwordstate provider prefers the configured API key" {
+	start_passwordstate
+	write_config 123 'api_key = "config-key"'
+	add_secret DB_PASSWORD "Database Server"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_success
+
+	run mock_requests
+	assert_output --partial '"api_key": "config-key"'
+}
+
+@test "Passwordstate provider prefers FNOX_PASSWORDSTATE_API_KEY" {
+	start_passwordstate
+	write_config
+	add_secret DB_PASSWORD "Database Server"
+	export FNOX_PASSWORDSTATE_API_KEY="fnox-key"
+
+	run "$FNOX_BIN" get DB_PASSWORD
+	assert_success
+
+	run mock_requests
+	assert_output --partial '"api_key": "fnox-key"'
 }
 
 @test "fnox exec loads Passwordstate secrets into environment" {
-	# Skip if required env vars not set
-	if [ -z "$PASSWORDSTATE_TEST_TITLE" ]; then
-		skip "PASSWORDSTATE_TEST_TITLE not set"
-	fi
+	start_passwordstate
+	write_config
+	add_secret DB_USER "Database Server/username"
+	add_secret DB_PASSWORD "7"
 
-	create_passwordstate_config
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_EXEC_SECRET]
-provider = "ps"
-value = "$PASSWORDSTATE_TEST_TITLE"
-EOF
-
-	# Run a command that prints the environment variable
-	# shellcheck disable=SC2016 # Single quotes intentional - variable should expand in subshell
-	run "$FNOX_BIN" exec -- sh -c 'echo "$TEST_EXEC_SECRET"'
+	run "$FNOX_BIN" exec --no-redact -- sh -c 'echo "$DB_USER $DB_PASSWORD"'
 	assert_success
-	[ -n "$output" ]
+	assert_output "db-user db-pass"
 }
 
-@test "Passwordstate provider fails gracefully without credentials" {
-	# Create config without credentials
-	cat >"${FNOX_CONFIG_FILE}" <<EOF
-[providers.ps]
-type = "passwordstate"
-base_url = "https://passwordstate.example.com"
-password_list_id = "123"
+@test "fnox provider test checks the password list" {
+	start_passwordstate
+	write_config
 
-[secrets.TEST_SECRET]
-provider = "ps"
-value = "Some Title"
-EOF
+	run "$FNOX_BIN" provider test ps
+	assert_success
 
-	# Temporarily unset credentials
-	local original_api_key="$PASSWORDSTATE_API_KEY"
-	unset PASSWORDSTATE_API_KEY
-	unset FNOX_PASSWORDSTATE_API_KEY
+	run mock_requests
+	assert_output --partial '"path": "/api/passwords/123"'
+}
 
-	run "$FNOX_BIN" get TEST_SECRET
-	# Should fail with connection error or auth error
+@test "Passwordstate provider reports a server it cannot reach" {
+	write_config
+	add_secret DB_PASSWORD "Database Server"
+
+	run "$FNOX_BIN" get DB_PASSWORD
 	assert_failure
-
-	# Restore credentials
-	export PASSWORDSTATE_API_KEY="$original_api_key"
+	assert_output --partial "Check network connectivity to the Passwordstate server"
 }
 
-@test "Passwordstate provider handles SSL verification option" {
-	# This test verifies the verify_ssl configuration is accepted
-	cat >"${FNOX_CONFIG_FILE}" <<EOF
-[providers.ps]
-type = "passwordstate"
-base_url = "https://passwordstate.example.com"
-api_key = "test-key"
-password_list_id = "123"
-verify_ssl = "false"
+@test "verify_ssl controls whether a self-signed certificate is accepted" {
+	openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
+		-addext "subjectAltName=IP:127.0.0.1" \
+		-keyout "$TEST_TEMP_DIR/key.pem" -out "$TEST_TEMP_DIR/cert.pem" 2>/dev/null
+	start_passwordstate
+	# Terminate TLS in front of the mock server.
+	cat >"$TEST_TEMP_DIR/tls.py" <<'PY'
+import http.server, os, socketserver, ssl, urllib.request
 
-[secrets.TEST_SSL]
-provider = "ps"
-value = "Some Title"
-EOF
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = urllib.request.urlopen("http://127.0.0.1:" + os.environ["MOCK_PORT"] + self.path).read()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
-	# Just verify config is parsed correctly
-	run "$FNOX_BIN" list
+    def log_message(self, format, *args):
+        pass
+
+# Not HTTPServer: it looks up the host name, which is slow on macOS runners.
+server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("cert.pem", "key.pem")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+with open("tls_port.tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename("tls_port.tmp", "tls_port")
+server.serve_forever()
+PY
+	python3 "$TEST_TEMP_DIR/tls.py" >"$TEST_TEMP_DIR/tls.log" 2>&1 3>&- &
+	local tls_pid=$!
+	for _ in $(seq 1 100); do
+		[ -s "$TEST_TEMP_DIR/tls_port" ] && break
+		sleep 0.1
+	done
+	local BASE_URL
+	BASE_URL="https://127.0.0.1:$(cat "$TEST_TEMP_DIR/tls_port")"
+
+	write_config
+	add_secret DB_PASSWORD "Database Server"
+	run "$FNOX_BIN" get DB_PASSWORD
+	local strict_status=$status
+
+	write_config 123 'verify_ssl = "false"'
+	add_secret DB_PASSWORD "Database Server"
+	run "$FNOX_BIN" get DB_PASSWORD
+	kill "$tls_pid"
+
 	assert_success
-	assert_output --partial "TEST_SSL"
+	assert_output "db-pass"
+	assert_not_equal "$strict_status" 0
 }

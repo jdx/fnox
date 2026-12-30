@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Minimal JSON HTTP mock server for lease backend tests.
+# Minimal JSON HTTP mock server for provider and lease backend tests.
 #
 # Usage:
 #   start_mock_server 'def respond(method, path, body): return 200, {"ok": True}'
@@ -12,8 +12,8 @@
 # returns (status, payload) or (status, payload, headers), where payload is None,
 # a raw string, or JSON-serializable data. Every request
 # is appended to "$TEST_TEMP_DIR/mock_requests.log" as a JSON line with
-# method, path, authorization, private_token and body, so tests can assert on
-# what fnox actually sent.
+# method, path, authorization, private_token, api_key and body, so tests can
+# assert on what fnox actually sent.
 
 start_mock_server() {
 	local respond_src="$1"
@@ -36,6 +36,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "path": self.path,
                 "authorization": self.headers.get("Authorization", ""),
                 "private_token": self.headers.get("PRIVATE-TOKEN", ""),
+                "api_key": self.headers.get("APIKey", ""),
                 "body": body,
             }) + "\n")
         result = respond(self.command, self.path.split("?")[0], body)
