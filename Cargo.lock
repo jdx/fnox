@@ -2452,6 +2452,7 @@ dependencies = [
  "fnox-client",
  "futures",
  "gcp_auth",
+ "google-cloud-auth",
  "google-cloud-kms-v1",
  "google-cloud-secretmanager-v1",
  "hex",

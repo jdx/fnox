@@ -17,6 +17,8 @@ mod aws_shared;
 pub mod aws_sm;
 #[cfg(feature = "azure")]
 pub mod azure_ac;
+#[cfg(all(test, feature = "azure"))]
+mod azure_fake;
 #[cfg(feature = "azure")]
 pub mod azure_kms;
 pub(crate) mod azure_shared;
@@ -31,6 +33,8 @@ pub mod enpass;
 #[cfg(all(feature = "fido2", not(target_env = "musl")))]
 pub mod fido2;
 pub mod foks;
+#[cfg(all(test, feature = "gcp"))]
+pub(crate) mod gcp_fake;
 #[cfg(feature = "gcp")]
 pub mod gcp_kms;
 #[cfg(feature = "gcp")]
