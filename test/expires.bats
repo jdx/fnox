@@ -143,6 +143,21 @@ EOF
 	assert_output --partial "Configuration is healthy"
 }
 
+@test "fnox check asks a profile for a provider only when its secrets need one" {
+	cat >"$FNOX_CONFIG_FILE" <<EOF
+[profiles.dev.secrets]
+API_KEY = { url = "https://example.com/keys", expires = 2099-01-01 }
+EOF
+
+	assert_fnox_success -c "$FNOX_CONFIG_FILE" -P dev check --strict
+	assert_output --partial "Configuration is healthy"
+
+	# A top-level secret that the profile inherits needs one too
+	printf '[secrets]\nOTHER = { value = "x" }\n' >>"$FNOX_CONFIG_FILE"
+	assert_fnox_failure -c "$FNOX_CONFIG_FILE" -P dev check
+	assert_output --partial "Profile 'dev' has no providers configured"
+}
+
 @test "fnox check still asks for a provider when a secret has a value" {
 	cat >"$FNOX_CONFIG_FILE" <<EOF
 [secrets]

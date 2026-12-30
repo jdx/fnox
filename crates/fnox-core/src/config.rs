@@ -3603,8 +3603,15 @@ impl Config {
                 }
             }
 
-            // Each profile must have at least one provider (inherited or its own), unless root=true
-            if providers.is_empty() && !self.root {
+            // Each profile whose secrets (inherited or its own) are read from a
+            // provider must have at least one (likewise), unless root=true
+            if providers.is_empty()
+                && !self.root
+                && self
+                    .get_secrets(std::slice::from_ref(profile_name))?
+                    .values()
+                    .any(SecretConfig::needs_provider)
+            {
                 issues.push(ValidationIssue::with_help(
                     format!("Profile '{}' has no providers configured", profile_name),
                     format!(
