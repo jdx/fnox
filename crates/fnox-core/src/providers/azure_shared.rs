@@ -156,6 +156,18 @@ impl AzureAuth {
     }
 }
 
+/// Whether the service refused the request. The status decides, because an error's
+/// text is only the server's message, which need not say "Forbidden".
+#[cfg(feature = "azure")]
+pub fn is_denied(error: &azure_core::Error) -> bool {
+    use azure_core::http::StatusCode;
+    if let azure_core::error::ErrorKind::HttpResponse { status, .. } = error.kind() {
+        return matches!(status, StatusCode::Unauthorized | StatusCode::Forbidden);
+    }
+    let message = error.to_string();
+    message.contains("Forbidden") || message.contains("Unauthorized")
+}
+
 /// The Azure CLI, then the Azure Developer CLI, both requesting tokens from
 /// `tenant_id`. Like `DeveloperToolsCredential`, which takes no tenant, it
 /// keeps using the first tool that returns a token.
