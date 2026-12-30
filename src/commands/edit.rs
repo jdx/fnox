@@ -1012,13 +1012,12 @@ impl EditCommand {
             .and_then(|item| item.as_table_mut())
         {
             for (profile_name, profile_item) in profiles_table.iter_mut() {
-                let profile_name_str = profile_name.to_string();
                 if let Some(profile_table) = profile_item.as_table_mut()
                     && let Some(secrets_table) = profile_table
                         .get_mut("secrets")
                         .and_then(|item| item.as_table_mut())
                 {
-                    self.replace_secrets_in_table(secrets_table, &profile_name_str, &secrets_map)?;
+                    self.replace_secrets_in_table(secrets_table, profile_name.get(), &secrets_map)?;
                 }
             }
         }
@@ -1045,8 +1044,8 @@ impl EditCommand {
         secrets_map: &HashMap<(String, String), &SecretEntry>,
     ) -> Result<()> {
         for (key, value) in secrets_table.iter_mut() {
-            let key_string = key.to_string();
-            let lookup_key = (profile.to_string(), key_string.clone());
+            // `get()` is the bare name; `to_string()` would keep the quotes of a quoted key
+            let lookup_key = (profile.to_string(), key.get().to_string());
             if let Some(secret_entry) = secrets_map.get(&lookup_key) {
                 // Try inline table first (KEY = { provider = "...", value = "..." })
                 if let Some(inline_table) = value.as_inline_table_mut() {
