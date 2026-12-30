@@ -4006,6 +4006,17 @@
                 "global": false
               },
               {
+                "name": "reload",
+                "usage": "--reload",
+                "help": "Use changes to the config while the command runs",
+                "help_long": "Use changes to the config while the command runs\n\nBefore each request, fnox checks whether its config files changed. If they did, it uses their secrets and rules from then on, without restarting the command: a rotated value replaces the old one behind the same placeholder, and a removed or narrowed rule stops applying. A config with an error is ignored until it is fixed.\n\nWith `--sandbox`, the config must be outside the directories the command can write; name it with `--config`. Without a sandbox the command can edit the config itself, and so change where credentials go.",
+                "help_first_line": "Use changes to the config while the command runs",
+                "short": [],
+                "long": ["reload"],
+                "hide": false,
+                "global": false
+              },
+              {
                 "name": "sandbox",
                 "usage": "--sandbox",
                 "help": "Run the command in an OS sandbox whose only way out is the proxy",
@@ -4074,6 +4085,12 @@
               {
                 "code": "fnox proxy run -- node agent.js",
                 "header": "Run an agent behind the proxy",
+                "help": null,
+                "lang": ""
+              },
+              {
+                "code": "fnox -c ~/.config/fnox/agent.toml proxy run --reload --sandbox -- node agent.js",
+                "header": "Use later changes to the config without a restart",
                 "help": null,
                 "lang": ""
               }

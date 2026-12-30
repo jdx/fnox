@@ -203,6 +203,45 @@ pub struct HiddenPath {
     pub is_dir: bool,
 }
 
+/// The command-line options that decide which config files apply.
+#[derive(Debug, Clone)]
+pub struct ConfigSource {
+    config: PathBuf,
+    /// The requested profiles
+    profiles: Vec<String>,
+    age_key_file: Option<PathBuf>,
+}
+
+impl From<&Cli> for ConfigSource {
+    fn from(cli: &Cli) -> Self {
+        Self {
+            config: cli.config.clone(),
+            profiles: Config::get_profiles(&cli.profile),
+            age_key_file: cli.age_key_file.clone(),
+        }
+    }
+}
+
+impl ConfigSource {
+    /// The requested profiles and the ones they inherit in `config`, which
+    /// have files of their own.
+    fn profiles_of(&self, config: &Config) -> Vec<String> {
+        config
+            .resolve_profiles(&self.profiles)
+            .unwrap_or_else(|_| self.profiles.clone())
+    }
+
+    /// The files `config` is read from, including ones that don't exist yet.
+    pub fn files(&self, config: &Config) -> Result<Vec<PathBuf>> {
+        let profiles = self.profiles_of(config);
+        Ok(SandboxPolicy::config_files(
+            self,
+            &profiles,
+            &working_dir()?,
+        ))
+    }
+}
+
 /// Everything the policy is derived from, so tests can supply their own.
 pub struct PolicyInputs<'a> {
     pub cwd: PathBuf,
@@ -418,19 +457,75 @@ impl SandboxPolicy {
 
     /// Gathers the inputs from the running process and the loaded config.
     pub fn from_environment(
-        cli: &Cli,
+        source: &ConfigSource,
         config: &Config,
         proxy: &ProxyConfig,
         backend: SandboxBackend,
     ) -> Result<Self> {
-        let requested = Config::get_profiles(&cli.profile);
-        // Profiles that the requested ones inherit have files of their own.
-        let profile = config
-            .resolve_profiles(&requested)
-            .unwrap_or_else(|_| requested.clone());
+        let profile = source.profiles_of(config);
         let cwd = working_dir()?;
-        let files = Self::fnox_files(cli, config, &profile, &cwd)?;
+        let files = Self::fnox_files(source, config, &profile, &cwd)?;
         Self::hiding(files, proxy, backend, cwd)
+    }
+
+    /// Whether `config`, read while a command runs in this sandbox, can be
+    /// trusted and used. The command must not be able to change its files, or
+    /// it could send a credential elsewhere, and this sandbox must hide what
+    /// it names, because it can't hide more paths once the command runs.
+    /// `proxy` and `backend` are what this sandbox was made with.
+    pub fn check_reload(
+        &self,
+        source: &ConfigSource,
+        config: &Config,
+        proxy: &ProxyConfig,
+        backend: SandboxBackend,
+    ) -> Result<()> {
+        let mut writable = self.writable.clone();
+        if cfg!(target_os = "macos") {
+            // Where the profile lets the command write too
+            writable.extend(["/private/tmp", "/private/var/folders"].map(PathBuf::from));
+        }
+        for file in source.files(config)? {
+            // A link the command can replace is as good as the file
+            let named = match (file.parent(), file.file_name()) {
+                (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
+                _ => file.clone(),
+            };
+            let links = symlinks_along(&file).into_iter().map(|(link, _)| link);
+            let changeable = links
+                .chain([named, canonicalize_lossy(&file)])
+                .any(|path| writable.iter().any(|root| path.starts_with(root)));
+            if changeable {
+                return Err(FnoxError::Config(format!(
+                    "--reload can't trust {}, because the sandboxed command can write to a \
+                     directory on its path; keep the config outside the directories the command \
+                     can write, such as in {}, and name it with `--config`",
+                    file.display(),
+                    env::FNOX_CONFIG_DIR.display()
+                )));
+            }
+        }
+        let new = Self::from_environment(source, config, proxy, backend)?;
+        let covered = |path: &Path, by: &[PathBuf]| by.iter().any(|root| path.starts_with(root));
+        let hidden: Vec<PathBuf> = self.hide.iter().map(|hidden| hidden.path.clone()).collect();
+        let exposed = new
+            .hide
+            .iter()
+            .map(|hidden| &hidden.path)
+            .find(|path| self.exposes(path) && !covered(path, &hidden))
+            .or_else(|| {
+                new.read_only
+                    .iter()
+                    .find(|path| !covered(path, &self.read_only) && !covered(path, &hidden))
+            });
+        match exposed {
+            Some(path) => Err(FnoxError::Config(format!(
+                "the config now names {}, which the running sandbox does not protect; restart the \
+                 command to use it",
+                path.display()
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// For a command whose rules come from another machine, where `own` is
@@ -447,30 +542,30 @@ impl SandboxPolicy {
     /// The config files of `profile`, which includes the inherited ones, and
     /// the files with credentials or secrets that they name.
     fn fnox_files(
-        cli: &Cli,
+        source: &ConfigSource,
         config: &Config,
         profile: &[String],
         cwd: &Path,
     ) -> Result<Vec<PathBuf>> {
-        let mut fnox_files = Self::config_files(cli, profile, cwd);
-        fnox_files.extend(cli.age_key_file.clone());
+        let mut fnox_files = Self::config_files(source, profile, cwd);
+        fnox_files.extend(source.age_key_file.clone());
         fnox_files.extend(named_files::of_profile(config, profile, cwd)?);
         fnox_files.extend(env::var_os("FNOX_AGE_KEY_FILE").map(PathBuf::from));
         Ok(fnox_files)
     }
 
-    fn config_files(cli: &Cli, profile: &[String], cwd: &Path) -> Vec<PathBuf> {
+    fn config_files(source: &ConfigSource, profile: &[String], cwd: &Path) -> Vec<PathBuf> {
         let mut fnox_files = Vec::new();
-        if uses_config_discovery(&cli.config) {
+        if uses_config_discovery(&source.config) {
             let names = all_config_filenames(profile);
             for dir in cwd.ancestors() {
                 fnox_files.extend(names.iter().map(|name| dir.join(name)));
             }
         } else {
-            fnox_files.push(if cli.config.is_relative() {
-                cwd.join(&cli.config)
+            fnox_files.push(if source.config.is_relative() {
+                cwd.join(&source.config)
             } else {
-                cli.config.clone()
+                source.config.clone()
             });
         }
         fnox_files.push(Config::global_config_path());
@@ -561,6 +656,7 @@ impl OwnConfig {
     /// read, since what it names could then reach the command.
     pub fn of_every_profile(cli: &Cli, profiles: &[String]) -> Result<Self> {
         let cwd = working_dir()?;
+        let source = ConfigSource::from(cli);
         let mut files = Vec::new();
         let mut env = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -589,8 +685,8 @@ impl OwnConfig {
             };
             env.extend(credential_env(&config, &profile).map_err(unreadable)?);
             let found =
-                SandboxPolicy::fnox_files(cli, &config, &profile, &cwd).map_err(unreadable)?;
-            let configs = SandboxPolicy::config_files(cli, &profile, &cwd);
+                SandboxPolicy::fnox_files(&source, &config, &profile, &cwd).map_err(unreadable)?;
+            let configs = SandboxPolicy::config_files(&source, &profile, &cwd);
             // A missing file is hidden by making an empty one for the session,
             // which is not worth it for the config files of every profile.
             files.extend(

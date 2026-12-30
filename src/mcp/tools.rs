@@ -78,7 +78,7 @@ impl FnoxMcpServer {
             ));
         }
         if let Some(proxy) = &self.proxy {
-            return self.placeholder_result(proxy, &params.name);
+            return self.placeholder_result(proxy, &params.name).await;
         }
 
         self.reject_as_file(&params.name)?;

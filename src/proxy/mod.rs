@@ -51,6 +51,9 @@ mod redirects;
 mod relay;
 #[cfg(all(test, unix))]
 mod relay_tests;
+mod reload;
+#[cfg(test)]
+mod reload_tests;
 mod remote;
 #[cfg(unix)]
 mod serve;
@@ -69,6 +72,7 @@ use destination::*;
 use handle::*;
 use leases::*;
 use policy::*;
+use reload::*;
 use values::*;
 
 pub use ca::write_trust_bundle;
@@ -83,6 +87,7 @@ pub use plan::{ProxyPlan, deny_inspection, validate_config};
 pub use policy::target_label;
 #[cfg(unix)]
 pub use relay::ProxyRelay;
+pub use reload::{ReloadSource, Reloaded};
 #[cfg(unix)]
 pub use remote::RemoteLink;
 pub use remote::{LINK_HOST, RemoteSandbox, RemoteSession, RemoteStart};

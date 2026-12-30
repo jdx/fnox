@@ -88,7 +88,14 @@ impl FnoxMcpServer {
         let name = params.name;
         config::validate_secret_name(&name)
             .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        if let Some(allowlist) = &self.mcp_config.secrets
+        let allowlist = match &self.proxy {
+            Some(proxy) => {
+                proxy.reload().await;
+                proxy.mcp_secrets(&self.mcp_config.secrets)
+            }
+            None => self.mcp_config.secrets.clone(),
+        };
+        if let Some(allowlist) = allowlist
             && !allowlist.contains(&name)
         {
             return Err(McpError::invalid_request(
