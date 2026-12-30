@@ -68,13 +68,13 @@ impl Stored {
 fn expires_reminder(key: &str, expires: Expires, write_profile: &str, target: &Path) -> String {
     format!(
         "{key} still records expires = {expires} from the old value; record the new value's date with `{}`",
-        set_command(key, write_profile, target)
+        set_command(key, write_profile, target, "<date>")
     )
 }
 
-/// `fnox set KEY --expires <date>` with the flags that write `write_profile`'s
+/// `fnox set KEY --expires DATE` with the flags that write `write_profile`'s
 /// entry in `target`, run from the current directory
-fn set_command(key: &str, write_profile: &str, target: &Path) -> String {
+pub(crate) fn set_command(key: &str, write_profile: &str, target: &Path, date: &str) -> String {
     use crate::shell::posix_quote;
     let mut command = "fnox".to_string();
     // A bare command writes the default profile only when FNOX_PROFILE selects
@@ -100,7 +100,7 @@ fn set_command(key: &str, write_profile: &str, target: &Path) -> String {
         }
         command.push_str(" set");
     }
-    command.push_str(&format!(" {} --expires <date>", posix_quote(key)));
+    command.push_str(&format!(" {} --expires {date}", posix_quote(key)));
     command
 }
 

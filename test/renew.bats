@@ -326,3 +326,30 @@ SKIPPED = { expires = $(days_from_today 7), push = [\"gh\"] }"
 	assert_failure
 	assert_output --partial "run \`fnox -P production renew API_KEY\` again"
 }
+
+@test "renew hints work for the default profile while FNOX_PROFILE names another" {
+	write_config 'API_KEY = { push = ["gh"] }
+
+[profiles.production]'
+
+	FNOX_PROFILE=production STUB_FAIL=API_KEY run "$FNOX_BIN" -P default renew API_KEY --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "run \`fnox -P default renew API_KEY\` again"
+}
+
+@test "renew suggests recording a date where the secret is defined" {
+	write_config 'GPG_KEY = { url = "https://example.com" }
+
+[profiles.production]
+
+[profiles.staging]'
+
+	# Defined in the default profile, whichever profiles are active
+	run "$FNOX_BIN" -P production -P staging renew GPG_KEY --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "record its new date with \`fnox set GPG_KEY --expires 2099-01-01\`"
+
+	assert_fnox_success set GPG_KEY --expires 2099-01-01 </dev/null
+	run grep GPG_KEY fnox.toml
+	assert_output --partial "2099-01-01"
+}

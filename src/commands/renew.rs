@@ -1,7 +1,7 @@
 use crate::commands::Cli;
 use crate::commands::edit::EditCommand;
 use crate::commands::push::{print_plan, push_values, unknown_target, validate_plan};
-use crate::commands::set::SetCommand;
+use crate::commands::set::{SetCommand, set_command};
 use crate::config::{Config, SecretConfig};
 use crate::error::{FnoxError, Result};
 use crate::push_targets::PushTargetConfig;
@@ -302,9 +302,9 @@ impl RenewCommand {
         }
         if item.targets.is_empty() && !item.stored() {
             return Err(FnoxError::Config(format!(
-                "'{}' has no provider and no push targets, so there is nowhere to put a value; record its new date with `{} --expires {expires}`",
+                "'{}' has no provider and no push targets, so there is nowhere to put a value; record its new date with `{}`",
                 item.key,
-                command(cli, "set", &item.key)
+                set_command(&item.key, &item.profile, &item.file, &expires.to_string())
             )));
         }
         let mut value = String::new();
@@ -508,15 +508,29 @@ fn record_at(
     Config::new().save_secret_to_source(key, &secret, profile, file)
 }
 
-/// `fnox <name> <key>` for the profiles that are active now, which decide the
-/// entry and the push targets
+/// `fnox <name> <key>` with the flags that select the same secrets and push
+/// targets as this run
 fn command(cli: &Cli, name: &str, key: &str) -> String {
-    let profiles: String = Config::get_profiles(cli.profile.as_slice())
-        .iter()
-        .filter(|profile| *profile != "default")
-        .map(|profile| format!(" -P {profile}"))
-        .collect();
-    format!("fnox{profiles} {name} {key}")
+    use crate::shell::posix_quote;
+    let mut command = "fnox".to_string();
+    if cli.config != std::path::Path::new(crate::config::DEFAULT_CONFIG_FILENAME) {
+        let config = cli.config.to_string_lossy();
+        command.push_str(&format!(" -c {}", posix_quote(&config)));
+    }
+    let profiles = Config::get_profiles(cli.profile.as_slice());
+    // Without `-P`, FNOX_PROFILE would decide
+    let bare = &*crate::env::FNOX_PROFILE;
+    let selects_default = bare.is_empty() || *bare == ["default"];
+    if profiles != ["default"] || !selects_default {
+        for profile in &profiles {
+            command.push_str(&format!(" -P {}", posix_quote(profile)));
+        }
+    }
+    if cli.no_defaults {
+        command.push_str(" --no-defaults");
+    }
+    command.push_str(&format!(" {name} {}", posix_quote(key)));
+    command
 }
 
 /// Ask for the new value; `None` skips the secret
