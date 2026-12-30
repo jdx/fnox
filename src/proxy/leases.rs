@@ -199,6 +199,32 @@ impl ProxyLeases {
         })
     }
 
+    /// Check that these leases can serve the rules of a reloaded config:
+    /// their backends and parent credentials were set up when the proxy
+    /// started. `credentials` lists the variables rules inject from each.
+    pub(super) fn check_reload(
+        &self,
+        leases: &IndexMap<String, LeaseBackendConfig>,
+        credentials: &IndexMap<String, Vec<String>>,
+    ) -> Result<()> {
+        for (name, credentials) in credentials {
+            let same = self.slots.get(name).is_some_and(|slot| {
+                leases
+                    .get(name)
+                    .is_some_and(|config| config.config_hash() == slot.config_hash)
+                    && credentials
+                        .iter()
+                        .all(|credential| slot.credentials.contains(credential))
+            });
+            if !same {
+                return Err(proxy_error(format!(
+                    "lease '{name}' or its credential is new or changed, which needs a restart"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Mint `name`'s leases with `backend` instead
     #[cfg(test)]
     pub(super) fn set_backend(&mut self, name: &str, backend: Arc<dyn LeaseBackend>) {

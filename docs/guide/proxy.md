@@ -218,6 +218,27 @@ domain = "api.stripe.com"
 
 An agent can also ask you for a pending secret itself: with `request_secret` enabled, the agent's `fnox mcp` relays to the proxy, which shows you a page to enter the value (see [MCP inside `fnox proxy run`](/guide/mcp#inside-fnox-proxy-run)).
 
+### Changing the config during a run
+
+By default, `fnox proxy run` keeps the secrets and rules it started with. With `--reload`, it uses changes to the config while the command keeps running:
+
+```sh
+fnox -c ~/.config/fnox/agent.toml proxy run --reload --sandbox -- your-agent
+```
+
+Before each request, fnox checks whether its config files changed. After an edit:
+
+- **A rotated secret** replaces the old value behind the same placeholder. The old value stays redacted from responses. fnox resolves again only the secrets whose value the edit may have changed, when a request next needs them. These lookups don't use the [daemon](/guide/daemon), so a provider may ask you to sign in again.
+- **A removed or narrowed rule** stops applying. Deleting every rule withdraws every credential. Requests already sent to the server finish.
+- **A new rule** works at once, but its placeholder isn't in the running command's environment. An agent can get it from the [`get_secret` MCP tool](/guide/mcp#inside-fnox-proxy-run) and pass it to the commands that need it.
+- **A config with an error** is ignored with a warning, and the previous rules stay in effect until you fix it. After revoking access, check that no warning appeared.
+
+The proxy URL and its certificate don't change.
+
+**Only reload a config the command can't edit.** Otherwise it could send your credentials to another host. With `--sandbox`, fnox refuses to start if the command can write to a directory on the path of any config file. The `bwrap` and macOS sandboxes let the command write the working directory, so a project's `fnox.toml` can't be used there. Keep the config in `~/.config/fnox`, which the sandbox hides completely, and name it with `-c`. fnox also ignores an edit that names an import, key file, or other credential file the running sandbox doesn't hide, until you restart. Without `--sandbox`, nothing stops a command running as your user from editing the config, so use `--reload` there only if you isolate the command some other way.
+
+These still need a restart: new or changed leases and their parent credentials, `sandbox_*` settings, `mcp.tools`, and `[audit]`. A connection that fnox tunnels without inspecting it, to a host in `allow_domains` or with permissive egress, keeps working as it did until it closes: removing the host doesn't end it, and a new rule for the host applies only to new connections. fnox checks only its config files and the `source` files of secrets, so it doesn't notice a value changed in a remote provider. `fnox proxy ssh` and `fnox proxy serve` don't have `--reload`.
+
 Check the effective rules without resolving any secrets:
 
 ```sh

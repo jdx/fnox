@@ -80,6 +80,17 @@ mcp_client_under_proxy() {
 	assert_output --partial "Tool 'exec' is not enabled"
 }
 
+@test "request_secret hands the value to a proxy that reloads the config" {
+	run "$FNOX_BIN" proxy run --reload -- \
+		"${PYTHON3:-python3}" "$BATS_TEST_DIRNAME/mcp_client.py" "$FNOX_BIN" \
+		url save:entered-on-page '[["request_secret", {"name": "API_TOKEN"}]]'
+	assert_success
+	assert_output --partial "The user entered 'API_TOKEN'"
+	assert_output --partial "Its placeholder is fnox_proxy_"
+	refute_output --partial "doesn't have it yet"
+	refute_output --partial entered-on-page
+}
+
 @test "request_secret under proxy run stores the value and the proxy injects it" {
 	if ! command -v curl >/dev/null 2>&1; then
 		skip "curl not installed"

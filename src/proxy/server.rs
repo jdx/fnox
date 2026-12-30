@@ -337,6 +337,8 @@ where
         challenged = Some(head);
     };
 
+    let reloaded = policy.reloaded().await;
+    let policy = reloaded.unwrap_or(policy);
     let mut stream = reader.into_inner();
     if head.method != "CONNECT" {
         let reason = "HTTPS CONNECT is required";
@@ -479,6 +481,10 @@ where
         Ok(request) => request,
         Err(error) => return write_error(stream, error.status(), &error.to_string()).await,
     };
+    // The client may have connected long before it sent this request
+    let connected_with = policy;
+    let reloaded = policy.reloaded().await;
+    let policy = reloaded.as_deref().unwrap_or(policy);
     let framing = request.framing;
     // Such a client sends its body only once it is told to
     let waits = framing != BodyFraming::Length(0)
@@ -511,6 +517,13 @@ where
         let reason = "request URL changed the approved destination";
         return refuse(stream, body, &path, reason).await;
     }
+    if !std::ptr::eq(policy, connected_with)
+        && policy.has_domain(domain)
+        && let Err(error @ DestinationError::Refused) =
+            policy.destinations.resolve(domain, 443).await
+    {
+        return refuse(stream, body, &path, &error.to_string()).await;
+    }
     let mut headers = request.headers.clone();
     let original_url = url.clone();
     policy
@@ -521,7 +534,14 @@ where
     {
         Vec::new()
     } else {
-        match policy.authorize(domain, &request.method, &mut url, &mut headers) {
+        let authorized = policy
+            .while_current(|| policy.authorize(domain, &request.method, &mut url, &mut headers));
+        let Some(authorized) = authorized else {
+            let reason = "the proxy's rules changed while this request waited; retry it";
+            policy.audit_refused(&request.method, domain, Some(&path), reason, served);
+            return reject(stream, (!waits).then_some(body), 503, reason).await;
+        };
+        match authorized {
             Ok(injected) => injected,
             Err(error) => return refuse(stream, body, &path, &error.to_string()).await,
         }

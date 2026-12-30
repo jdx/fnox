@@ -3,12 +3,13 @@ use crate::config::{Config, ProxyConfig, SecretConfig};
 use crate::error::{FnoxError, Result};
 use crate::lease_backends::LeaseBackendConfig;
 use crate::proxy::{ProxyListener, ProxyPlan, RunningProxy};
-use crate::sandbox::{Sandbox, SandboxBackend, SandboxPolicy};
+use crate::sandbox::{ConfigSource, Sandbox, SandboxBackend, SandboxPolicy};
 use crate::secret_session::SecretSession;
 use indexmap::IndexMap;
 use std::process::Stdio;
 
 mod relay;
+mod reload;
 mod serve;
 #[cfg(unix)]
 mod socket;
@@ -187,12 +188,30 @@ enum ProxySubcommand {
         "fnox proxy run -- node agent.js",
         header = "Run an agent behind the proxy"
     ),
+    example(
+        "fnox -c ~/.config/fnox/agent.toml proxy run --reload --sandbox -- node agent.js",
+        header = "Use later changes to the config without a restart"
+    ),
     after_long_help = "See also:\n- Credential proxy: https://fnox.jdx.dev/guide/proxy"
 )]
 struct ProxyRunCommand {
     /// Run the command without the sandbox, even if `[proxy]` enables it
     #[usage(long)]
     no_sandbox: bool,
+
+    /// Use changes to the config while the command runs
+    ///
+    /// Before each request, fnox checks whether its config files changed. If
+    /// they did, it uses their secrets and rules from then on, without
+    /// restarting the command: a rotated value replaces the old one behind the
+    /// same placeholder, and a removed or narrowed rule stops applying. A
+    /// config with an error is ignored until it is fixed.
+    ///
+    /// With `--sandbox`, the config must be outside the directories the
+    /// command can write; name it with `--config`. Without a sandbox the
+    /// command can edit the config itself, and so change where credentials go.
+    #[usage(long)]
+    reload: bool,
 
     /// Run the command in an OS sandbox whose only way out is the proxy
     ///
@@ -634,6 +653,7 @@ impl ProxyRunCommand {
             .as_ref()
             .ok_or_else(|| FnoxError::Config("No [proxy] configuration found".to_string()))?;
         crate::proxy::validate_config(proxy_config)?;
+        let mut config_check = None;
         // Checked before any secret is resolved, so a machine that cannot
         // sandbox fails without having fetched anything.
         let sandbox = if self.sandbox_enabled(proxy_config) {
@@ -641,7 +661,13 @@ impl ProxyRunCommand {
                 .sandbox_backend
                 .or(proxy_config.sandbox_backend)
                 .unwrap_or_default();
-            let policy = SandboxPolicy::from_environment(cli, &config, proxy_config, backend)?;
+            let source = ConfigSource::from(cli);
+            let policy = SandboxPolicy::from_environment(&source, &config, proxy_config, backend)?;
+            if self.reload {
+                let check = reload::sandbox_check(cli, policy.clone(), proxy_config, backend);
+                check(&config)?;
+                config_check = Some(check);
+            }
             Some(Sandbox::prepare(policy, backend)?)
         } else {
             None
@@ -656,6 +682,15 @@ impl ProxyRunCommand {
             guards: _guards,
         } = prepare(cli, &config, proxy_config, [proxy_config]).await?;
         let plan = plans.remove(0);
+        if self.reload {
+            if let Some(check) = config_check {
+                session.set_config_check(check);
+            }
+            plan.set_reload(
+                std::sync::Arc::new(reload::ConfigReload::new(cli, &config, session.clone())),
+                std::sync::Arc::new(config.clone()),
+            );
+        }
         plan.set_mcp_service(mcp_service(
             session,
             config.mcp.clone().unwrap_or_default(),
@@ -691,6 +726,11 @@ impl ProxyRunCommand {
                 tracing::warn!(
                     "fnox proxy is not sandboxing the command; same-user code may bypass the proxy (see --sandbox)"
                 );
+                if self.reload {
+                    tracing::warn!(
+                        "with --reload and no sandbox, the command can edit the fnox config to change where credentials are sent"
+                    );
+                }
                 (
                     self.command[0].clone().into(),
                     self.command[1..].iter().map(Into::into).collect(),
