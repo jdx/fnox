@@ -31,6 +31,12 @@ The command's HTTP client must honor those proxy and CA settings. fnox exits wit
 ## Flags
 
 - **`--no-sandbox`** — Run the command without the sandbox, even if `[proxy]` enables it
+- **`--reload`** — Use changes to the config while the command runs
+
+  Before each request, fnox checks whether its config files changed. If they did, it uses their secrets and rules from then on, without restarting the command: a rotated value replaces the old one behind the same placeholder, and a removed or narrowed rule stops applying. A config with an error is ignored until it is fixed.
+
+  With `--sandbox`, the config must be outside the directories the command can write; name it with `--config`. Without a sandbox the command can edit the config itself, and so change where credentials go.
+
 - **`--sandbox`** — Run the command in an OS sandbox whose only way out is the proxy
 
   Also enabled by `sandbox = true` in `[proxy]`. Needs `bwrap` (or, with `--sandbox-backend landlock`, Linux 6.12 or later) on Linux, or `sandbox-exec` on macOS, and fails instead of running unsandboxed.
@@ -49,6 +55,12 @@ The command's HTTP client must honor those proxy and CA settings. fnox exits wit
 
 ```sh
 fnox proxy run -- node agent.js
+```
+
+**Use later changes to the config without a restart**
+
+```sh
+fnox -c ~/.config/fnox/agent.toml proxy run --reload --sandbox -- node agent.js
 ```
 
 ## See also

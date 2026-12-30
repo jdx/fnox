@@ -6,7 +6,17 @@ use crate::lease_backends::LeaseBackendConfig;
 pub struct ProxyPlan {
     pub(super) policy: Arc<ProxyPolicy>,
     pub child_env: IndexMap<String, String>,
-    pub(super) rules: Arc<Vec<RuleInfo>>,
+}
+
+/// The rules of a config, checked and ready to use
+pub(super) struct RuleSet {
+    pub(super) rules: Vec<PreparedRule>,
+    pub(super) infos: Vec<RuleInfo>,
+    pub(super) child_env: IndexMap<String, String>,
+    pub(super) redactions: Vec<RuleRedaction>,
+    /// The variables rules inject from each lease
+    pub(super) lease_credentials: IndexMap<String, Vec<String>>,
+    pub(super) placeholders: HashMap<Source, String>,
 }
 
 /// Stops other processes of the same user, including the proxied command,
@@ -39,6 +49,11 @@ pub fn validate_config(config: &ProxyConfig) -> Result<()> {
     if config.rules.is_empty() {
         return Err(proxy_error("no rules are configured"));
     }
+    validate_settings(config)
+}
+
+/// The checks of [`validate_config`] for a config that may have no rules
+pub(super) fn validate_settings(config: &ProxyConfig) -> Result<()> {
     for rule in &config.rules {
         validate_rule(rule)?;
     }
@@ -115,8 +130,14 @@ impl ProxyPlan {
     pub fn handle(&self) -> ProxyHandle {
         ProxyHandle {
             policy: self.policy.clone(),
-            rules: self.rules.clone(),
         }
+    }
+
+    /// Ask `source` before each request whether the config changed, and use
+    /// the rules it has then
+    pub fn set_reload(&self, source: Arc<dyn ReloadSource>) {
+        let live = Live::new(self.policy.clone(), source, self.child_env.clone());
+        let _ = self.policy.live.set(Arc::new(live));
     }
 
     /// A plan for rules that name only secrets
@@ -133,159 +154,21 @@ impl ProxyPlan {
         setup: LeaseSetup,
     ) -> Result<Self> {
         validate_config(config)?;
-
-        let mut placeholders = HashMap::<Source, String>::new();
-        let mut env_values = IndexMap::new();
-        let mut prepared = Vec::new();
-        let mut seen_placeholders = HashSet::new();
-        let mut rule_infos = Vec::new();
-        let mut lease_credentials = IndexMap::<String, Vec<String>>::new();
-
-        for rule in &config.rules {
-            let (source, default_env) = match (&rule.secret, &rule.lease) {
-                (Some(secret), _) => (Source::secret(secret), secret.clone()),
-                (None, Some(lease)) => {
-                    let lease_config = leases.get(lease).ok_or_else(|| {
-                        proxy_error(format!("rule references unknown lease '{lease}'"))
-                    })?;
-                    let credential = lease_credential(rule, lease, lease_config)?;
-                    let credentials = lease_credentials.entry(lease.clone()).or_default();
-                    if !credentials.contains(&credential) {
-                        credentials.push(credential.clone());
-                    }
-                    let source = Source::Lease {
-                        lease: lease.clone(),
-                        credential: credential.clone(),
-                    };
-                    (source, credential)
-                }
-                (None, None) => unreachable!("validate_rule requires a secret or a lease"),
-            };
-            // A secret without a value is pending: see `values.rs`. A lease
-            // has no value until a request needs it: see `leases.rs`.
-            let value = match &source {
-                Source::Secret(secret) => values.get(secret),
-                Source::Lease { .. } => None,
-            };
-            if value.is_some_and(|value| value.is_empty()) {
-                return Err(proxy_error(format!("{source} resolved to an empty value")));
-            }
-            let placeholder = match placeholders.get(&source) {
-                Some(existing) => {
-                    if let Some(configured) = &rule.placeholder
-                        && configured != existing
-                    {
-                        return Err(proxy_error(format!(
-                            "rules for '{}' use different placeholders",
-                            source.name()
-                        )));
-                    }
-                    existing.clone()
-                }
-                None => {
-                    let placeholder = rule.placeholder.clone().unwrap_or_else(|| {
-                        generated_placeholder(&match &source {
-                            Source::Secret(secret) => secret.clone(),
-                            Source::Lease { lease, credential } => {
-                                format!("lease:{lease}:{credential}")
-                            }
-                        })
-                    });
-                    if placeholder.is_empty() {
-                        return Err(proxy_error(format!(
-                            "placeholder for '{}' cannot be empty",
-                            source.name()
-                        )));
-                    }
-                    if value.is_some_and(|value| *value == placeholder) {
-                        return Err(proxy_error(format!(
-                            "placeholder for '{}' must differ from the real value",
-                            source.name()
-                        )));
-                    }
-                    if !seen_placeholders.insert(placeholder.clone()) {
-                        return Err(proxy_error("placeholders must be unique across secrets"));
-                    }
-                    placeholders.insert(source.clone(), placeholder.clone());
-                    placeholder
-                }
-            };
-
-            let env_name = rule.env.as_deref().unwrap_or(&default_env);
-            check_env_name(rule, env_name)?;
-            if let Some(existing) = env_values.get(env_name)
-                && existing != &placeholder
-            {
-                return Err(proxy_error(format!(
-                    "environment variable '{env_name}' maps to multiple secrets"
-                )));
-            }
-            env_values.insert(env_name.to_string(), placeholder.clone());
-            rule_infos.push(RuleInfo {
-                secret: rule.secret.clone(),
-                lease: rule.lease.clone(),
-                env: env_name.to_string(),
-                domain: rule.domain.to_ascii_lowercase(),
-                placeholder: placeholder.clone(),
-            });
-
-            prepared.push(PreparedRule {
-                source,
-                domain: rule.domain.to_ascii_lowercase(),
-                target: Target::for_rule(rule),
-                methods: rule
-                    .methods
-                    .iter()
-                    .map(|method| method.to_ascii_uppercase())
-                    .collect(),
-                paths: compile_paths(&rule.paths)?,
-                allow_encoded_slashes: rule.allow_encoded_slashes,
-                placeholder,
-            });
-        }
-
-        let placeholder_values: Vec<_> = placeholders.values().collect();
-        for (index, placeholder) in placeholder_values.iter().enumerate() {
-            for other in placeholder_values.iter().skip(index + 1) {
-                if placeholder.contains(other.as_str()) || other.contains(placeholder.as_str()) {
-                    return Err(proxy_error(
-                        "one secret placeholder cannot contain another placeholder",
-                    ));
-                }
-            }
-            if values
-                .values()
-                .any(|value| value.contains(placeholder.as_str()))
-            {
-                return Err(proxy_error(
-                    "a real secret value cannot contain a configured placeholder",
-                ));
-            }
-        }
-
-        let rule_redactions = prepared
-            .iter()
-            .map(|rule| RuleRedaction {
-                source: rule.source.clone(),
-                placeholder: rule.placeholder.clone(),
-                lenient: matches!(rule.target, Target::Query(_)),
-                header: matches!(rule.target, Target::Header(_)),
-            })
-            .collect();
+        let RuleSet {
+            rules,
+            infos,
+            child_env,
+            redactions,
+            lease_credentials,
+            placeholders: _,
+        } = prepare_rules(config, values, leases, &HashMap::new())?;
         let known = values
             .iter()
             .map(|(secret, value)| (Source::secret(secret), value.clone()))
-            .filter(|(source, _)| prepared.iter().any(|rule| rule.source == *source))
+            .filter(|(source, _)| rules.iter().any(|rule| rule.source == *source))
             .collect();
         let leases = ProxyLeases::new(leases, &lease_credentials, setup)?;
-
-        let destinations = Arc::new(DestinationPolicy {
-            allowed: config
-                .allow_private
-                .iter()
-                .map(|entry| parse_allowed(entry))
-                .collect::<Result<_>>()?,
-        });
+        let (destinations, client) = upstream_client(config)?;
 
         Ok(Self {
             policy: Arc::new(ProxyPolicy {
@@ -293,32 +176,212 @@ impl ProxyPlan {
                 audit: config.audit,
                 audit_log: std::sync::OnceLock::new(),
                 max_body_bytes: config.max_body_bytes,
-                rules: prepared,
-                allow_domains: config
-                    .allow_domains
-                    .iter()
-                    .map(|domain| domain.to_ascii_lowercase())
-                    .collect(),
-                destinations: destinations.clone(),
+                rules,
+                infos,
+                allow_domains: lowercase(&config.allow_domains),
+                destinations,
                 token: data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>()),
-                values: Arc::new(SecretValues::new(rule_redactions, known)),
-                leases,
+                values: Arc::new(SecretValues::new(redactions, known)),
+                leases: Arc::new(leases),
                 mcp: std::sync::OnceLock::new(),
+                mcp_secrets: None,
                 remote: std::sync::OnceLock::new(),
-                client: reqwest::Client::builder()
-                    .http1_only()
-                    .no_proxy()
-                    .dns_resolver(Arc::new(DestinationResolver(destinations)))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(|error| {
-                        proxy_error(format!("failed to build upstream client: {error}"))
-                    })?,
+                live: std::sync::OnceLock::new(),
+                client,
             }),
-            child_env: env_values,
-            rules: Arc::new(rule_infos),
+            child_env,
         })
     }
+}
+
+/// Checks the rules of `config` and prepares them. `values` holds the rule
+/// secrets that have a value. `issued` holds the placeholders the command may
+/// already have, which their secrets keep unless a rule sets another one.
+pub(super) fn prepare_rules(
+    config: &ProxyConfig,
+    values: &IndexMap<String, String>,
+    leases: &IndexMap<String, LeaseBackendConfig>,
+    issued: &HashMap<Source, String>,
+) -> Result<RuleSet> {
+    let mut placeholders = HashMap::<Source, String>::new();
+    let mut env_values = IndexMap::new();
+    let mut prepared = Vec::new();
+    let mut seen_placeholders = HashSet::new();
+    let mut rule_infos = Vec::new();
+    let mut lease_credentials = IndexMap::<String, Vec<String>>::new();
+
+    for rule in &config.rules {
+        let (source, default_env) = match (&rule.secret, &rule.lease) {
+            (Some(secret), _) => (Source::secret(secret), secret.clone()),
+            (None, Some(lease)) => {
+                let lease_config = leases.get(lease).ok_or_else(|| {
+                    proxy_error(format!("rule references unknown lease '{lease}'"))
+                })?;
+                let credential = lease_credential(rule, lease, lease_config)?;
+                let credentials = lease_credentials.entry(lease.clone()).or_default();
+                if !credentials.contains(&credential) {
+                    credentials.push(credential.clone());
+                }
+                let source = Source::Lease {
+                    lease: lease.clone(),
+                    credential: credential.clone(),
+                };
+                (source, credential)
+            }
+            (None, None) => unreachable!("validate_rule requires a secret or a lease"),
+        };
+        // A secret without a value is pending: see `values.rs`. A lease
+        // has no value until a request needs it: see `leases.rs`.
+        let value = match &source {
+            Source::Secret(secret) => values.get(secret),
+            Source::Lease { .. } => None,
+        };
+        if value.is_some_and(|value| value.is_empty()) {
+            return Err(proxy_error(format!("{source} resolved to an empty value")));
+        }
+        let placeholder = match placeholders.get(&source) {
+            Some(existing) => {
+                if let Some(configured) = &rule.placeholder
+                    && configured != existing
+                {
+                    return Err(proxy_error(format!(
+                        "rules for '{}' use different placeholders",
+                        source.name()
+                    )));
+                }
+                existing.clone()
+            }
+            None => {
+                let placeholder = rule
+                    .placeholder
+                    .clone()
+                    .or_else(|| issued.get(&source).cloned())
+                    .unwrap_or_else(|| {
+                        generated_placeholder(&match &source {
+                            Source::Secret(secret) => secret.clone(),
+                            Source::Lease { lease, credential } => {
+                                format!("lease:{lease}:{credential}")
+                            }
+                        })
+                    });
+                if placeholder.is_empty() {
+                    return Err(proxy_error(format!(
+                        "placeholder for '{}' cannot be empty",
+                        source.name()
+                    )));
+                }
+                if value.is_some_and(|value| *value == placeholder) {
+                    return Err(proxy_error(format!(
+                        "placeholder for '{}' must differ from the real value",
+                        source.name()
+                    )));
+                }
+                if !seen_placeholders.insert(placeholder.clone()) {
+                    return Err(proxy_error("placeholders must be unique across secrets"));
+                }
+                placeholders.insert(source.clone(), placeholder.clone());
+                placeholder
+            }
+        };
+
+        let env_name = rule.env.as_deref().unwrap_or(&default_env);
+        check_env_name(rule, env_name)?;
+        if let Some(existing) = env_values.get(env_name)
+            && existing != &placeholder
+        {
+            return Err(proxy_error(format!(
+                "environment variable '{env_name}' maps to multiple secrets"
+            )));
+        }
+        env_values.insert(env_name.to_string(), placeholder.clone());
+        rule_infos.push(RuleInfo {
+            secret: rule.secret.clone(),
+            lease: rule.lease.clone(),
+            env: env_name.to_string(),
+            domain: rule.domain.to_ascii_lowercase(),
+            placeholder: placeholder.clone(),
+            in_child_env: true,
+        });
+
+        prepared.push(PreparedRule {
+            source,
+            domain: rule.domain.to_ascii_lowercase(),
+            target: Target::for_rule(rule),
+            methods: rule
+                .methods
+                .iter()
+                .map(|method| method.to_ascii_uppercase())
+                .collect(),
+            paths: compile_paths(&rule.paths)?,
+            allow_encoded_slashes: rule.allow_encoded_slashes,
+            placeholder,
+        });
+    }
+
+    let placeholder_values: Vec<_> = placeholders.values().collect();
+    for (index, placeholder) in placeholder_values.iter().enumerate() {
+        for other in placeholder_values.iter().skip(index + 1) {
+            if placeholder.contains(other.as_str()) || other.contains(placeholder.as_str()) {
+                return Err(proxy_error(
+                    "one secret placeholder cannot contain another placeholder",
+                ));
+            }
+        }
+        if values
+            .values()
+            .any(|value| value.contains(placeholder.as_str()))
+        {
+            return Err(proxy_error(
+                "a real secret value cannot contain a configured placeholder",
+            ));
+        }
+    }
+
+    let redactions = prepared
+        .iter()
+        .map(|rule| RuleRedaction {
+            source: rule.source.clone(),
+            placeholder: rule.placeholder.clone(),
+            lenient: matches!(rule.target, Target::Query(_)),
+            header: matches!(rule.target, Target::Header(_)),
+        })
+        .collect();
+    Ok(RuleSet {
+        rules: prepared,
+        infos: rule_infos,
+        child_env: env_values,
+        redactions,
+        lease_credentials,
+        placeholders,
+    })
+}
+
+/// The destinations `config` allows, and a client that connects only to those
+pub(super) fn upstream_client(
+    config: &ProxyConfig,
+) -> Result<(Arc<DestinationPolicy>, reqwest::Client)> {
+    let destinations = Arc::new(DestinationPolicy {
+        allowed: config
+            .allow_private
+            .iter()
+            .map(|entry| parse_allowed(entry))
+            .collect::<Result<_>>()?,
+    });
+    let client = reqwest::Client::builder()
+        .http1_only()
+        .no_proxy()
+        .dns_resolver(Arc::new(DestinationResolver(destinations.clone())))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| proxy_error(format!("failed to build upstream client: {error}")))?;
+    Ok((destinations, client))
+}
+
+pub(super) fn lowercase(domains: &[String]) -> Vec<String> {
+    domains
+        .iter()
+        .map(|domain| domain.to_ascii_lowercase())
+        .collect()
 }
 
 pub(super) fn is_valid_domain_pattern(domain: &str) -> bool {

@@ -10,12 +10,13 @@ use crate::proxy::ProxyHandle;
 impl FnoxMcpServer {
     /// `get_secret` inside the proxy: the placeholder and where it works,
     /// never the value
-    pub(super) fn placeholder_result(
+    pub(super) async fn placeholder_result(
         &self,
         proxy: &ProxyHandle,
         name: &str,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(allowlist) = &self.mcp_config.secrets
+        proxy.reload().await;
+        if let Some(allowlist) = proxy.mcp_secrets(&self.mcp_config.secrets)
             && !allowlist.iter().any(|allowed| allowed == name)
         {
             return Err(McpError::invalid_params(
@@ -43,6 +44,8 @@ impl FnoxMcpServer {
     /// Give the proxy the value the session now holds for `name`, and say
     /// how the agent can use it
     pub(super) async fn hand_to_proxy(&self, proxy: &ProxyHandle, name: &str) -> String {
+        // Storing the value may have changed the config
+        proxy.reload().await;
         if proxy.rules_for(name).is_empty() {
             return format!(
                 "No proxy rule uses '{name}', so nothing in this session can use it until a [[proxy.rules]] entry names it."
@@ -70,10 +73,17 @@ pub(super) fn proxy_usage(proxy: &ProxyHandle, name: &str) -> String {
             domains.push(&rule.domain);
         }
     }
+    let place = if first.in_child_env {
+        format!("in ${}", first.env)
+    } else {
+        format!(
+            "added after this session started, so not in your environment: set ${} to it for a command that reads that variable",
+            first.env
+        )
+    };
     format!(
-        "Its placeholder is {} (in ${}): send that where the secret goes, and the proxy replaces it with the real value in requests to {}.",
+        "Its placeholder is {} ({place}): send that where the secret goes, and the proxy replaces it with the real value in requests to {}.",
         first.placeholder,
-        first.env,
         domains.join(", ")
     )
 }

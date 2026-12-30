@@ -1,0 +1,244 @@
+//! `fnox proxy run --reload`: notices that the config changed and works out
+//! what a running proxy has to replace.
+
+use super::*;
+use crate::proxy::{ReloadSource, Reloaded};
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// Refuses a changed config that the sandboxed command could have written, or
+/// that names files its sandbox doesn't hide
+pub(super) fn sandbox_check(
+    cli: &Cli,
+    policy: SandboxPolicy,
+    proxy: &ProxyConfig,
+    backend: SandboxBackend,
+) -> impl Fn(&Config) -> Result<()> + Send + Sync + use<> {
+    let source = ConfigSource::from(cli);
+    let proxy = proxy.clone();
+    move |config| policy.check_reload(&source, config, &proxy, backend)
+}
+
+/// Each file and a hash of what it holds, or `None` if it can't be read
+type Contents = BTreeMap<PathBuf, Option<blake3::Hash>>;
+
+pub(super) struct ConfigReload {
+    source: ConfigSource,
+    profile: Vec<String>,
+    session: Arc<SecretSession>,
+    state: Mutex<State>,
+}
+
+struct State {
+    /// The config in use
+    config: Arc<Config>,
+    /// The files when a config was last read, usable or not. Unset at first,
+    /// so an edit made while the proxy started is noticed too.
+    seen: Option<Contents>,
+}
+
+impl ConfigReload {
+    pub(super) fn new(cli: &Cli, config: &Config, session: Arc<SecretSession>) -> Self {
+        Self {
+            source: ConfigSource::from(cli),
+            profile: Config::get_profiles(&cli.profile),
+            session,
+            state: Mutex::new(State {
+                config: Arc::new(config.clone()),
+                seen: None,
+            }),
+        }
+    }
+
+    /// The files that `config` was read from, as they are now
+    fn contents(&self, config: &Config) -> Result<Contents> {
+        let mut files = self.source.files(config)?;
+        // `fnox set` writes only this file for a secret that has one
+        for secret in config.get_secrets(&self.profile)?.values() {
+            if let (Some(source), Some(path)) = (&secret.source, &secret.source_path) {
+                files.push(crate::config_path::resolve_relative_to_dir(
+                    source,
+                    path.parent(),
+                ));
+            }
+        }
+        Ok(files
+            .into_iter()
+            .map(|file| {
+                let hash = std::fs::read(&file).ok().map(|text| blake3::hash(&text));
+                (file, hash)
+            })
+            .collect())
+    }
+
+    /// The rule secrets that `new` may resolve to another value than `old`
+    fn changed(&self, old: &Config, new: &Config) -> HashSet<String> {
+        new.proxy
+            .iter()
+            .flat_map(|proxy| &proxy.rules)
+            .filter_map(|rule| rule.secret.clone())
+            .filter(|secret| {
+                let before = resolution_inputs(old, &self.profile, secret).ok();
+                before.is_none() || before != resolution_inputs(new, &self.profile, secret).ok()
+            })
+            .collect()
+    }
+}
+
+/// Everything in `config` that the value of `name` depends on: the secret, the
+/// secrets it and its provider refer to, and their providers
+fn resolution_inputs(config: &Config, profile: &[String], name: &str) -> Result<serde_json::Value> {
+    let all_secrets = config.get_secrets(profile)?;
+    let providers = config.get_providers(profile)?;
+    let default_provider = config.get_default_provider(profile)?;
+    let mut roots = vec![name.to_string()];
+    let (secrets, used) = loop {
+        let secrets =
+            crate::secret_resolver::dependency_closure(config, profile, &all_secrets, &roots)?;
+        let used: BTreeMap<&String, serde_json::Value> = secrets
+            .values()
+            .flat_map(|secret| {
+                let sync = secret.sync.as_ref().map(|sync| sync.provider.as_str());
+                [sync, secret.provider(), default_provider.as_deref()]
+            })
+            .flatten()
+            .filter_map(|name| providers.get_key_value(name))
+            .map(|(name, provider)| Ok((name, to_json(provider)?)))
+            .collect::<Result<_>>()?;
+        // A provider's own settings can be `{ secret = "NAME" }`
+        let mut found: Vec<String> = Vec::new();
+        for provider in used.values() {
+            secret_references(provider, &mut found);
+        }
+        found.retain(|name| all_secrets.contains_key(name) && !roots.contains(name));
+        if found.is_empty() {
+            break (secrets, used);
+        }
+        roots.extend(found);
+    };
+    let secrets = secrets
+        .iter()
+        // `value()` covers one read from a `source` file, which isn't serialized
+        .map(|(name, secret)| Ok((name, to_json(secret)?, secret.value())))
+        .collect::<Result<Vec<_>>>()?;
+    to_json(&(secrets, used, &config.age_key_file))
+}
+
+fn to_json(value: &impl serde::Serialize) -> Result<serde_json::Value> {
+    serde_json::to_value(value)
+        .map_err(|error| FnoxError::Config(format!("failed to compare configs: {error}")))
+}
+
+fn secret_references(value: &serde_json::Value, found: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if let Some(serde_json::Value::String(name)) = fields.get("secret") {
+                found.push(name.clone());
+            }
+            fields
+                .values()
+                .for_each(|value| secret_references(value, found));
+        }
+        serde_json::Value::Array(values) => {
+            values
+                .iter()
+                .for_each(|value| secret_references(value, found));
+        }
+        _ => {}
+    }
+}
+
+impl ReloadSource for ConfigReload {
+    fn reload(&self, apply: &mut dyn FnMut(Reloaded) -> Result<()>) -> Result<bool> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = self.contents(&state.config)?;
+        if state.seen.as_ref() == Some(&before) {
+            return Ok(false);
+        }
+        let loaded = self.session.load_config();
+        // A file that is being written can read as valid but incomplete, so
+        // only use what is still there. The next request looks again.
+        if self.contents(&state.config)? != before {
+            return Ok(false);
+        }
+        state.seen = Some(before);
+        let config = Arc::new(loaded?);
+        // Includes the new config's own imports, which `before` may not
+        let seen = self.contents(&config)?;
+        for rule in config.proxy.iter().flat_map(|proxy| &proxy.rules) {
+            if let Some(secret) = &rule.secret
+                && !config.get_secrets(&self.profile)?.contains_key(secret)
+            {
+                return Err(FnoxError::Config(format!(
+                    "Proxy rule references unknown secret '{secret}'"
+                )));
+            }
+        }
+        let changed = self.changed(&state.config, &config);
+        // The MCP tools would otherwise hand the proxy the old value again
+        self.session.forget_blocking(&changed);
+        apply(Reloaded {
+            leases: config.get_leases(&self.profile)?,
+            changed,
+            config: config.clone(),
+        })?;
+        state.seen = Some(seen);
+        state.config = config;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"
+default_provider = "plain"
+[providers.plain]
+type = "plain"
+[providers.vault]
+type = "vault"
+address = "https://vault.example.com"
+token = { secret = "VAULT_LOGIN" }
+[secrets]
+PLAIN = { provider = "plain", value = "one" }
+DERIVED = { default = "x-${PLAIN}" }
+VAULT_LOGIN = { provider = "plain", value = "login" }
+STORED = { provider = "vault", value = "app/key" }
+[proxy]
+[[proxy.rules]]
+secret = "PLAIN"
+domain = "a.example.com"
+[[proxy.rules]]
+secret = "DERIVED"
+domain = "b.example.com"
+[[proxy.rules]]
+secret = "STORED"
+domain = "c.example.com"
+"#;
+
+    fn changed(edit: (&str, &str)) -> Vec<&'static str> {
+        let profile = ["default".to_string()];
+        let old: Config = toml_edit::de::from_str(BASE).unwrap();
+        assert!(BASE.contains(edit.0));
+        let new: Config = toml_edit::de::from_str(&BASE.replace(edit.0, edit.1)).unwrap();
+        ["PLAIN", "DERIVED", "STORED"]
+            .into_iter()
+            .filter(|name| {
+                resolution_inputs(&old, &profile, name).unwrap()
+                    != resolution_inputs(&new, &profile, name).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_secrets_whose_value_may_differ_are_resolved_again() {
+        assert_eq!(changed(("a.example.com", "d.example.com")), [""; 0]);
+        assert_eq!(changed(("\"one\"", "\"two\"")), ["PLAIN", "DERIVED"]);
+        assert_eq!(changed(("app/key", "app/other")), ["STORED"]);
+        assert_eq!(changed(("vault.example.com", "v.example.com")), ["STORED"]);
+        // The provider signs in with this one
+        assert_eq!(changed(("\"login\"", "\"renewed\"")), ["STORED"]);
+    }
+}

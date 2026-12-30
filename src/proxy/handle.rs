@@ -30,6 +30,7 @@ pub type McpService = Arc<
 >;
 
 /// Holds the [`McpService`] in the policy, which derives `Debug`
+#[derive(Clone)]
 pub(super) struct McpSlot(pub(super) McpService);
 
 impl std::fmt::Debug for McpSlot {
@@ -49,26 +50,47 @@ pub struct RuleInfo {
     pub env: String,
     pub domain: String,
     pub placeholder: String,
+    /// Whether `env` holds the placeholder in the command's environment. It
+    /// doesn't for a rule added while the command runs.
+    pub in_child_env: bool,
 }
 
 #[derive(Clone)]
 pub struct ProxyHandle {
     pub(super) policy: Arc<ProxyPolicy>,
-    pub(super) rules: Arc<Vec<RuleInfo>>,
 }
 
 impl ProxyHandle {
+    /// The rules in use now
+    fn current(&self) -> Arc<ProxyPolicy> {
+        match self.policy.live.get() {
+            Some(live) => live.current(),
+            None => self.policy.clone(),
+        }
+    }
+
+    /// With `--reload`, use the config as it is on disk now
+    pub async fn reload(&self) {
+        self.policy.reloaded().await;
+    }
+
+    /// The secrets the MCP tools may name: `mcp.secrets` of the config in use,
+    /// or `starting` if it wasn't reloaded
+    pub fn mcp_secrets(&self, starting: &Option<Vec<String>>) -> Option<Vec<String>> {
+        self.current()
+            .mcp_secrets
+            .clone()
+            .unwrap_or_else(|| starting.clone())
+    }
+
     /// The rules that inject `secret`
     pub fn rules_for(&self, secret: &str) -> Vec<RuleInfo> {
-        self.rules
+        self.current()
+            .infos
             .iter()
             .filter(|rule| rule.secret.as_deref() == Some(secret))
             .cloned()
             .collect()
-    }
-
-    pub fn rules(&self) -> &[RuleInfo] {
-        &self.rules
     }
 
     /// Whether `secret` has no value yet

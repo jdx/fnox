@@ -7,6 +7,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+use crate::config::Config;
 use crate::secret_session::SecretSession;
 
 /// How often a pending secret may be resolved again
@@ -17,7 +18,7 @@ const PENDING_RETRY: Duration = Duration::from_secs(3);
 const PENDING_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What a rule needs to redact its value from responses
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RuleRedaction {
     pub(super) source: Source,
     pub(super) placeholder: String,
@@ -36,6 +37,14 @@ struct Attempts {
 
 #[derive(Debug, Default)]
 struct State {
+    rules: Vec<RuleRedaction>,
+    /// Rules a reload removed, whose values stay redacted from responses
+    former: Vec<RuleRedaction>,
+    /// The config a reload accepted, to resolve pending secrets from instead
+    /// of the one on disk
+    config: Option<Arc<Config>>,
+    /// Counts reloads, so a value read from an earlier config isn't used
+    reloads: u64,
     values: HashMap<Source, String>,
     /// Values replaced during the run, still redacted from responses: a
     /// request sent with one may finish after the replacement
@@ -43,9 +52,24 @@ struct State {
     redactions: Arc<Vec<Redaction>>,
 }
 
+impl State {
+    fn update_redactions(&mut self) {
+        let rules: Vec<_> = self.rules.iter().chain(&self.former).collect();
+        self.redactions = Arc::new(build_redactions(&rules, &self.values, &self.retired));
+    }
+
+    /// Stop injecting the value of `source`, but keep redacting it
+    fn retire(&mut self, source: &Source) -> bool {
+        let Some(old) = self.values.remove(source) else {
+            return false;
+        };
+        self.retired.push((source.clone(), old));
+        true
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct SecretValues {
-    rules: Vec<RuleRedaction>,
     state: std::sync::RwLock<State>,
     /// Where pending secrets are resolved from; without one they stay pending
     session: std::sync::OnceLock<Arc<SecretSession>>,
@@ -57,13 +81,13 @@ impl SecretValues {
     /// `values` holds the secrets that resolved at startup; every rule secret
     /// missing from it is pending
     pub(super) fn new(rules: Vec<RuleRedaction>, values: HashMap<Source, String>) -> Self {
-        let state = State {
-            redactions: Arc::new(build_redactions(&rules, &values, &[])),
-            values,
-            retired: Vec::new(),
-        };
-        Self {
+        let mut state = State {
             rules,
+            values,
+            ..State::default()
+        };
+        state.update_redactions();
+        Self {
             state: std::sync::RwLock::new(state),
             session: std::sync::OnceLock::new(),
             attempts: Arc::new(std::sync::Mutex::new(Attempts::default())),
@@ -95,7 +119,7 @@ impl SecretValues {
     pub(super) fn pending(&self) -> Vec<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut pending: Vec<String> = Vec::new();
-        for rule in &self.rules {
+        for rule in &state.rules {
             if let Source::Secret(secret) = &rule.source
                 && !state.values.contains_key(&rule.source)
                 && !pending.contains(secret)
@@ -109,18 +133,19 @@ impl SecretValues {
     /// Use `value` for a still-pending `secret`; returns whether it was. A
     /// refresh never replaces a value: that would drop the old value's
     /// redaction while a response that echoes it may still be in flight.
-    pub(super) fn fill(&self, secret: &str, value: String) -> Result<bool> {
+    /// `reload` is the reload count when the value's config was read.
+    pub(super) fn fill(&self, secret: &str, value: String, reload: u64) -> Result<bool> {
         let source = Source::secret(secret);
         if self.value(&source).is_some() {
             return Ok(false);
         }
-        self.set_checked(&source, value, true)
+        self.set_checked(&source, value, Some(reload))
     }
 
     /// Use `value` for `source` from now on, replacing any value it has. The
     /// replaced value stays redacted from responses for the rest of the run.
     pub(super) fn replace(&self, source: &Source, value: String) -> Result<()> {
-        self.set_checked(source, value, false).map(|_| ())
+        self.set_checked(source, value, None).map(|_| ())
     }
 
     /// Drop the value of `source`. A secret becomes pending again, so the
@@ -130,12 +155,10 @@ impl SecretValues {
     pub(super) fn forget(&self, source: &Source) {
         {
             let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let Some(old) = state.values.remove(source) else {
+            if !state.retire(source) {
                 return;
-            };
-            state.retired.push((source.clone(), old));
-            state.redactions =
-                Arc::new(build_redactions(&self.rules, &state.values, &state.retired));
+            }
+            state.update_redactions();
         }
         // Due at once, not after PENDING_RETRY
         if let Source::Secret(secret) = source {
@@ -150,10 +173,15 @@ impl SecretValues {
     /// The checks a value gets before the proxy uses it, the same as at
     /// startup
     pub(super) fn validate(&self, source: &Source, value: &str) -> Result<()> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Self::validate_with(&state.rules, source, value)
+    }
+
+    fn validate_with(rules: &[RuleRedaction], source: &Source, value: &str) -> Result<()> {
         if value.is_empty() {
             return Err(proxy_error(format!("{source} resolved to an empty value")));
         }
-        for rule in &self.rules {
+        for rule in rules {
             if rule.source == *source && rule.placeholder == value {
                 return Err(proxy_error(format!(
                     "placeholder for '{}' must differ from the real value",
@@ -169,21 +197,79 @@ impl SecretValues {
         Ok(())
     }
 
-    /// Use `value` for `source` after the checks startup values get, unless
-    /// `only_if_pending` and it already has a value
-    fn set_checked(&self, source: &Source, value: String, only_if_pending: bool) -> Result<bool> {
-        self.validate(source, &value)?;
+    /// Use `value` for `source` after the checks startup values get. With
+    /// `pending_since`, only if it has no value and the config wasn't reloaded
+    /// since that reload count.
+    fn set_checked(
+        &self,
+        source: &Source,
+        value: String,
+        pending_since: Option<u64>,
+    ) -> Result<bool> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if only_if_pending && state.values.contains_key(source) {
+        if pending_since
+            .is_some_and(|reload| state.reloads != reload || state.values.contains_key(source))
+        {
             return Ok(false);
         }
+        Self::validate_with(&state.rules, source, &value)?;
         if let Some(old) = state.values.insert(source.clone(), value)
             && state.values.get(source) != Some(&old)
         {
             state.retired.push((source.clone(), old));
         }
-        state.redactions = Arc::new(build_redactions(&self.rules, &state.values, &state.retired));
+        state.update_redactions();
         Ok(true)
+    }
+
+    /// The secrets that have a value
+    pub(super) fn secrets(&self) -> IndexMap<String, String> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .values
+            .iter()
+            .filter_map(|(source, value)| match source {
+                Source::Secret(secret) => Some((secret.clone(), value.clone())),
+                Source::Lease { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Serve `rules` from now on, and resolve pending secrets from `config`.
+    /// A secret in `changed`, or that no rule uses any more, loses its value,
+    /// which stays redacted from responses.
+    pub(super) fn reload(
+        &self,
+        rules: Vec<RuleRedaction>,
+        changed: &HashSet<String>,
+        config: Arc<Config>,
+    ) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let stale: Vec<Source> = state
+            .values
+            .keys()
+            .filter(|source| match source {
+                Source::Secret(secret) => {
+                    changed.contains(secret) || !rules.iter().any(|rule| rule.source == **source)
+                }
+                Source::Lease { .. } => false,
+            })
+            .cloned()
+            .collect();
+        for source in &stale {
+            state.retire(source);
+        }
+        let old = std::mem::replace(&mut state.rules, rules);
+        for rule in old {
+            if !state.former.contains(&rule) {
+                state.former.push(rule);
+            }
+        }
+        state.config = Some(config);
+        state.reloads += 1;
+        state.update_redactions();
+        // What was tried with the previous config says nothing about this one
+        *self.attempts.lock().unwrap_or_else(|e| e.into_inner()) = Attempts::default();
     }
 
     /// Resolve the pending ones among `secrets` again, each at most once per
@@ -197,7 +283,7 @@ impl SecretValues {
         // so a failed config reload also waits PENDING_RETRY and another
         // request doesn't load the same secret meanwhile. The lock is not
         // held while providers run.
-        let due: Vec<String> = {
+        let (due, accepted, reloads) = {
             let state = self.state.read().unwrap_or_else(|e| e.into_inner());
             let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
@@ -217,7 +303,7 @@ impl SecretValues {
                 attempts.in_flight.insert(secret.to_string());
                 due.push(secret.to_string());
             }
-            due
+            (due, state.config.clone(), state.reloads)
         };
         if due.is_empty() {
             return;
@@ -237,7 +323,10 @@ impl SecretValues {
             let in_flight = in_flight.clone();
             move || {
                 let _in_flight = in_flight;
-                session.load_config()
+                match accepted {
+                    Some(config) => Ok(config),
+                    None => session.load_config().map(Arc::new),
+                }
             }
         });
         let config = match tokio::time::timeout(PENDING_LOAD_TIMEOUT, reload).await {
@@ -259,7 +348,8 @@ impl SecretValues {
             }
         };
         for secret in &due {
-            let loaded = tokio::time::timeout(PENDING_LOAD_TIMEOUT, session.load(&config, secret));
+            let loaded =
+                tokio::time::timeout(PENDING_LOAD_TIMEOUT, session.load_value(&config, secret));
             let Ok(loaded) = loaded.await else {
                 tracing::warn!(
                     "fnox proxy: resolving '{secret}' took longer than {}s; it stays pending",
@@ -268,21 +358,16 @@ impl SecretValues {
                 continue;
             };
             match loaded {
-                Ok(true) => {
-                    let Some(Some(value)) = session.cached(secret).await else {
-                        continue;
-                    };
-                    match self.fill(secret, value) {
-                        Ok(true) => tracing::info!(
-                            target: "fnox::proxy",
-                            secret = secret.as_str(),
-                            "pending secret is now set"
-                        ),
-                        Ok(false) => {}
-                        Err(error) => tracing::warn!("fnox proxy: {error}"),
-                    }
-                }
-                Ok(false) => {}
+                Ok(Some(value)) => match self.fill(secret, value, reloads) {
+                    Ok(true) => tracing::info!(
+                        target: "fnox::proxy",
+                        secret = secret.as_str(),
+                        "pending secret is now set"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!("fnox proxy: {error}"),
+                },
+                Ok(None) => {}
                 Err(error) => {
                     tracing::warn!("fnox proxy: could not resolve '{secret}': {error}")
                 }
@@ -310,7 +395,7 @@ impl Drop for InFlight {
 /// One redaction per distinct value and per way a Basic login can encode it,
 /// longest first, so a value that contains another is replaced whole
 fn build_redactions(
-    rules: &[RuleRedaction],
+    rules: &[&RuleRedaction],
     values: &HashMap<Source, String>,
     retired: &[(Source, String)],
 ) -> Vec<Redaction> {

@@ -61,7 +61,11 @@ pub struct SecretSession {
     /// Counts stores per name, so a load that started before a newer store
     /// of the same secret doesn't replace the stored value with what it read
     writes: std::sync::Mutex<HashMap<String, u64>>,
+    /// Refuses a config read from disk during the session
+    config_check: std::sync::OnceLock<ConfigCheck>,
 }
+
+type ConfigCheck = Box<dyn Fn(&Config) -> Result<()> + Send + Sync>;
 
 impl std::fmt::Debug for SecretSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,6 +99,7 @@ impl SecretSession {
             reload_marks: std::sync::Mutex::new(std::collections::HashSet::new()),
             reload_lock: tokio::sync::Mutex::new(()),
             writes: std::sync::Mutex::new(HashMap::new()),
+            config_check: std::sync::OnceLock::new(),
         }
     }
 
@@ -165,6 +170,14 @@ impl SecretSession {
     /// Drop the cached value of `name`
     pub async fn forget(&self, name: &str) {
         self.cache.write().await.remove(name);
+    }
+
+    /// Drop the cached values of `names`, from a thread that may block
+    pub fn forget_blocking<'a>(&self, names: impl IntoIterator<Item = &'a String>) {
+        let mut cache = self.cache.blocking_write();
+        for name in names {
+            cache.remove(name);
+        }
     }
 
     /// Make a secret and its value available to the session
@@ -256,9 +269,18 @@ impl SecretSession {
         Ok(cache.entry(name.to_string()).or_insert(value).clone())
     }
 
+    /// Refuse a config that [`Self::load_config`] reads if `check` does
+    pub fn set_config_check(&self, check: impl Fn(&Config) -> Result<()> + Send + Sync + 'static) {
+        let _ = self.config_check.set(Box::new(check));
+    }
+
     /// Load the config from disk, as it is now
     pub fn load_config(&self) -> Result<Config> {
-        Config::load_smart(&self.config_path)
+        let config = Config::load_smart(&self.config_path)?;
+        if let Some(check) = self.config_check.get() {
+            check(&config)?;
+        }
+        Ok(config)
     }
 
     /// Resolve `name` from `config` (freshly loaded) the way a new session
@@ -266,10 +288,15 @@ impl SecretSession {
     /// the resolver applies the top-level `env` default and settings such as
     /// `json_path`.
     pub async fn load(&self, config: &Config, name: &str) -> Result<bool> {
+        Ok(self.load_value(config, name).await?.is_some())
+    }
+
+    /// As [`Self::load`], but returns the value the session now uses
+    pub async fn load_value(&self, config: &Config, name: &str) -> Result<Option<String>> {
         let started = self.writes_of(name);
         let all_secrets = config.get_secrets(&self.profile)?;
         let Some(secret) = all_secrets.get(name).cloned() else {
-            return Ok(false);
+            return Ok(None);
         };
         // Include what the provider needs to authenticate, as startup does
         let batch = with_provider_dependencies(
@@ -292,11 +319,12 @@ impl SecretSession {
                 // A store of this secret that finished while this read ran
                 // holds the newer value; keep it
                 if self.writes_of(name) == started {
-                    self.add(name, secret, value).await;
+                    self.add(name, secret, value.clone()).await;
+                    return Ok(Some(value));
                 }
-                Ok(true)
+                Ok(self.cached(name).await.flatten().or(Some(value)))
             }
-            None => Ok(false),
+            None => Ok(None),
         }
     }
 

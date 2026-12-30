@@ -1658,7 +1658,7 @@ fn a_pending_secret_is_injected_and_redacted_once_set() {
     assert!(
         plan.policy
             .values
-            .fill("GITHUB_TOKEN", "real-token".to_string())
+            .fill("GITHUB_TOKEN", "real-token".to_string(), 0)
             .unwrap()
     );
     // A refresh never replaces a value that is set
@@ -1666,7 +1666,7 @@ fn a_pending_secret_is_injected_and_redacted_once_set() {
         !plan
             .policy
             .values
-            .fill("GITHUB_TOKEN", "other-token".to_string())
+            .fill("GITHUB_TOKEN", "other-token".to_string(), 0)
             .unwrap()
     );
     assert!(plan.pending().is_empty());
@@ -1694,15 +1694,15 @@ fn a_pending_secret_is_injected_and_redacted_once_set() {
 #[test]
 fn a_pending_secret_gets_the_startup_checks_when_set() {
     let values = &pending_plan().policy.values;
-    assert!(values.fill("GITHUB_TOKEN", String::new()).is_err());
+    assert!(values.fill("GITHUB_TOKEN", String::new(), 0).is_err());
     assert!(
         values
-            .fill("GITHUB_TOKEN", "ghp_placeholder".to_string())
+            .fill("GITHUB_TOKEN", "ghp_placeholder".to_string(), 0)
             .is_err()
     );
     assert!(
         values
-            .fill("GITHUB_TOKEN", "x-ghp_placeholder-x".to_string())
+            .fill("GITHUB_TOKEN", "x-ghp_placeholder-x".to_string(), 0)
             .is_err()
     );
     assert_eq!(values.pending(), vec!["GITHUB_TOKEN".to_string()]);
@@ -1919,9 +1919,9 @@ fn lease_plan_with(credential: &str, backend: Arc<FakeBackend>) -> ProxyPlan {
     let mut plan =
         ProxyPlan::with_leases(&config, &IndexMap::new(), &stand_in, LeaseSetup::default())
             .unwrap();
-    Arc::get_mut(&mut plan.policy)
-        .expect("nothing else holds a new plan's policy")
-        .leases
+    let policy = Arc::get_mut(&mut plan.policy).expect("nothing else holds a new plan's policy");
+    Arc::get_mut(&mut policy.leases)
+        .expect("nothing else holds a new plan's leases")
         .set_backend("forge", backend);
     plan
 }

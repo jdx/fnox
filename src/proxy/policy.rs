@@ -120,7 +120,7 @@ impl PreparedRule {
 }
 
 /// Queue to the thread that appends request records to the audit log
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct AuditSink {
     pub(super) writer: Arc<fnox_core::audit::AuditWriter>,
     pub(super) profile: Vec<String>,
@@ -157,6 +157,8 @@ pub(super) struct ProxyPolicy {
     /// Largest request body accepted from a client, if there is a limit
     pub(super) max_body_bytes: Option<u64>,
     pub(super) rules: Vec<PreparedRule>,
+    /// The same rules as the MCP tools describe them
+    pub(super) infos: Vec<RuleInfo>,
     pub(super) allow_domains: Vec<String>,
     pub(super) destinations: Arc<DestinationPolicy>,
     /// Password clients must send in `Proxy-Authorization`. Without it, other
@@ -166,11 +168,15 @@ pub(super) struct ProxyPolicy {
     pub(super) token: String,
     pub(super) values: Arc<SecretValues>,
     /// The leases rules name, minted when a request first needs them
-    pub(super) leases: ProxyLeases,
+    pub(super) leases: Arc<ProxyLeases>,
     /// Serves MCP to `fnox mcp` relays that CONNECT to [`MCP_HOST`]
     pub(super) mcp: std::sync::OnceLock<McpSlot>,
+    /// `mcp.secrets` as a reloaded config has it. `None` before a reload.
+    pub(super) mcp_secrets: Option<Option<Vec<String>>>,
     /// The link to `fnox proxy-remote`, which CONNECTs to [`LINK_HOST`]
     pub(super) remote: std::sync::OnceLock<Arc<RemoteSession>>,
+    /// Replaces this policy when the config changes, with `--reload`
+    pub(super) live: std::sync::OnceLock<Arc<Live>>,
     pub(super) client: reqwest::Client,
 }
 

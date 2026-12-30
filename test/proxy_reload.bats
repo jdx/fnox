@@ -1,0 +1,161 @@
+#!/usr/bin/env bats
+
+load 'test_helper/common_setup'
+
+# The rules target loopback, so no request leaves the machine: one the proxy
+# refuses gets 403, and one it accepts gets 502, because nothing listens there.
+
+setup() {
+	_common_setup
+	export NO_COLOR=1
+	if ! command -v curl >/dev/null 2>&1; then
+		skip "curl not installed"
+	fi
+	mkdir -p trusted work
+	export CONFIG="$PWD/trusted/agent.toml"
+	write_config "$CONFIG" first-value '/v1/**'
+	cat >request.sh <<'SH'
+curl --noproxy "" -sS -o /dev/null -w "%{http_code}" \
+	-H "authorization: Bearer $1" "https://127.0.0.1$2"
+SH
+	export REQUEST="$PWD/request.sh"
+}
+
+teardown() {
+	if [[ -n "${EDITOR_PID:-}" ]]; then
+		kill "$EDITOR_PID" 2>/dev/null || true
+	fi
+	_common_teardown
+}
+
+# write_config FILE VALUE PATHS
+write_config() {
+	cat >"$1" <<EOT
+[providers.plain]
+type = "plain"
+
+[secrets]
+API_TOKEN = { provider = "plain", value = "$2" }
+LATER = { provider = "plain", value = "later-value" }
+
+[mcp]
+tools = ["get_secret"]
+
+[proxy]
+allow_private = ["127.0.0.1"]
+
+[[proxy.rules]]
+secret = "API_TOKEN"
+domain = "127.0.0.1"
+paths = ["$3"]
+EOT
+}
+
+@test "proxy run --reload applies a narrowed rule and a bad config keeps the last good one" {
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		echo "start $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+		sed "s|/v1/|/v2/|" "$CONFIG" >"$CONFIG.new"
+		mv "$CONFIG.new" "$CONFIG"
+		echo "narrowed $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+		echo "allowed $(sh "$REQUEST" "$API_TOKEN" /v2/x)"
+		echo "not toml [" >>"$CONFIG"
+		echo "broken-old $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+		echo "broken-new $(sh "$REQUEST" "$API_TOKEN" /v2/x)"
+	'
+	assert_success
+	assert_line "start 502"
+	assert_line "narrowed 403"
+	assert_line "allowed 502"
+	assert_line "broken-old 403"
+	assert_line "broken-new 502"
+	assert_output --partial "previous rules stay in effect"
+	assert_output --partial "the command can edit the fnox config"
+}
+
+@test "proxy run --reload resolves a rotated secret again and nothing else" {
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		echo "start $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+		sed "s|first-value|second-value|" "$CONFIG" >"$CONFIG.new"
+		mv "$CONFIG.new" "$CONFIG"
+		echo "rotated $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+	'
+	assert_success
+	assert_line "start 502"
+	assert_line "rotated 502"
+	assert_output --partial "pending secret is now set"
+	refute_output --partial first-value
+	refute_output --partial second-value
+}
+
+@test "proxy run without --reload keeps the rules it started with" {
+	run "$FNOX_BIN" -c "$CONFIG" proxy run -- sh -c '
+		sed "s|/v1/|/v2/|" "$CONFIG" >"$CONFIG.new"
+		mv "$CONFIG.new" "$CONFIG"
+		echo "old $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+	'
+	assert_success
+	assert_line "old 502"
+}
+
+@test "get_secret returns the placeholder of a rule added during the run" {
+	cat >add.sh <<'SH'
+printf '[[proxy.rules]]\nsecret = "LATER"\ndomain = "127.0.0.1"\n' >>"$CONFIG"
+SH
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- \
+		"${PYTHON3:-python3}" "$BATS_TEST_DIRNAME/mcp_client.py" "$FNOX_BIN" url none '[
+		["get_secret", {"name": "LATER"}],
+		["$", ["sh", "add.sh"]],
+		["get_secret", {"name": "LATER"}]
+	]'
+	assert_success
+	assert_output --partial "No proxy rule uses 'LATER'"
+	assert_output --regexp 'Its placeholder is fnox_proxy_[0-9a-f]+ \(added after this session started'
+	refute_output --partial later-value
+}
+
+@test "proxy run --reload refuses a config the sandboxed command can write" {
+	"$FNOX_BIN" -c "$CONFIG" proxy run --sandbox-backend bwrap -- true || skip "sandbox unavailable"
+	write_config work/agent.toml first-value '/v1/**'
+	cd work
+	run "$FNOX_BIN" -c ./agent.toml proxy run --reload --sandbox-backend bwrap -- echo started
+	assert_failure
+	assert_output --partial "can't trust"
+	refute_line started
+}
+
+@test "proxy run --reload works in the sandbox and rejects files it doesn't hide" {
+	# macOS lets the command write to the temporary directory this config is in
+	[[ "$(uname)" == Linux ]] || skip "Linux only"
+	cd work
+	"$FNOX_BIN" -c "$CONFIG" proxy run --sandbox-backend bwrap -- true || skip "sandbox unavailable"
+	cp "$REQUEST" request.sh
+	# Edits the config outside the sandbox, when the command asks for it
+	(
+		while [[ ! -e first ]]; do sleep 0.1; done
+		write_config "$CONFIG" first-value '/v2/**'
+		touch first-done
+		while [[ ! -e second ]]; do sleep 0.1; done
+		write_config "$PWD/extra.toml" planted '/**'
+		{
+			echo "import = [\"$PWD/extra.toml\"]"
+			cat "$CONFIG"
+		} | sed 's|/v2/|/v3/|' >"$CONFIG.new"
+		cat "$CONFIG.new" >"$CONFIG"
+		touch second-done
+	) 3>&- &
+	EDITOR_PID=$!
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload --sandbox-backend bwrap -- sh -c '
+		echo "start $(sh request.sh "$API_TOKEN" /v1/x)"
+		touch first
+		while [ ! -e first-done ]; do sleep 0.1; done
+		echo "edited $(sh request.sh "$API_TOKEN" /v1/x) $(sh request.sh "$API_TOKEN" /v2/x)"
+		touch second
+		while [ ! -e second-done ]; do sleep 0.1; done
+		echo "import $(sh request.sh "$API_TOKEN" /v2/x) $(sh request.sh "$API_TOKEN" /v3/x)"
+	'
+	assert_success
+	assert_line "start 502"
+	assert_line "edited 403 502"
+	assert_line "import 502 403"
+	assert_output --partial "can't trust"
+}
