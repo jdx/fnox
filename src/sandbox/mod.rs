@@ -145,8 +145,8 @@ pub const UNSET_ENV: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxPolicy {
     pub cwd: PathBuf,
-    /// Paths the command may not read. One that does not exist yet is inside
-    /// a writable path, and is kept from being created.
+    /// Paths the command may not read, whether or not they exist yet. A
+    /// missing one inside a writable path is also kept from being created.
     pub hide: Vec<HiddenPath>,
     /// Paths the command may write.
     pub writable: Vec<PathBuf>,
@@ -200,6 +200,7 @@ impl SandboxPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiddenPath {
     pub path: PathBuf,
+    /// Also true for a missing path, which may become a directory.
     pub is_dir: bool,
 }
 
@@ -293,33 +294,35 @@ impl SandboxPolicy {
         candidates.extend(CREDENTIAL_PATHS.iter().map(|path| home.join(path)));
         // The system keeps keychains in the account's home, wherever `HOME`
         // points.
-        // The same form as the candidates below, which these are compared with.
         let real = |path: &Path| canonicalize_lossy(&follow_links(&cwd.join(path)));
-        let keychains: Vec<PathBuf> = if cfg!(target_os = "macos") && !config.sandbox_allow_keychain
-        {
-            account_home
-                .into_iter()
-                .chain([home.clone()])
-                .map(|home| real(&home.join(MACOS_KEYCHAIN_PATH)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        candidates.extend(keychains.iter().cloned());
+        if cfg!(target_os = "macos") && !config.sandbox_allow_keychain {
+            candidates.extend(
+                account_home
+                    .into_iter()
+                    .chain([home.clone()])
+                    .map(|home| real(&home.join(MACOS_KEYCHAIN_PATH))),
+            );
+        }
         candidates.extend(config.sandbox_deny_read.iter().map(resolve));
 
         let allowed: Vec<PathBuf> = config.sandbox_allow_read.iter().map(resolve).collect();
         let mut hide: Vec<HiddenPath> = Vec::new();
         let mut read_only: Vec<PathBuf> = Vec::new();
         for path in candidates {
-            let path = canonicalize_lossy(&path);
+            let mut path = canonicalize_lossy(&path);
             let metadata = std::fs::metadata(&path).ok();
-            // The Keychain paths have links to missing targets followed, so
-            // the entries that could name them must too.
-            let keychain = keychains.contains(&path);
+            // A link to a missing target reveals what is created there, and
+            // what replaces the link. One the command can replace has to be
+            // protected itself.
+            let mut links = Vec::new();
+            if metadata.is_none() && !writable_path(&path) {
+                links = names_through_links(&path);
+                path = real(&path);
+            }
+            // The entries that name such a path may lead through links too.
             if allowed
                 .iter()
-                .any(|allow| path.starts_with(allow) || (keychain && path.starts_with(real(allow))))
+                .any(|allow| path.starts_with(allow) || path.starts_with(real(allow)))
             {
                 // Readable, but a mask also stopped writes, and the command
                 // must not be able to rewrite its own configuration.
@@ -329,22 +332,20 @@ impl SandboxPolicy {
                 }
                 continue;
             }
-            match metadata {
-                // Hidden even when missing: something outside the sandbox
-                // could create it while the command runs.
-                None if keychain => hide.push(HiddenPath { path, is_dir: true }),
-                Some(metadata) => hide.push(HiddenPath {
-                    path,
-                    is_dir: metadata.is_dir(),
-                }),
-                // The command could create it, and fnox or git would read it
-                // later outside the sandbox. Elsewhere it cannot be created.
-                None if writable_path(&path) => hide.push(HiddenPath {
-                    path,
-                    is_dir: false,
-                }),
-                None => {}
-            }
+            hide.extend(
+                links
+                    .into_iter()
+                    // What the command can put in a later link's place is its own.
+                    .filter(|path| !writable_path(path))
+                    .map(|path| HiddenPath { path, is_dir: true }),
+            );
+            // Hidden even when missing: something outside the sandbox could
+            // create it while the command runs. In a writable path the command
+            // could too, and fnox or git would read it later.
+            hide.push(HiddenPath {
+                path,
+                is_dir: metadata.is_none_or(|metadata| metadata.is_dir()),
+            });
         }
         hide.sort_by(|a, b| a.path.cmp(&b.path));
         hide.dedup_by(|b, a| a.path == b.path);
@@ -1140,6 +1141,61 @@ fn follow_links(path: &Path) -> PathBuf {
     followed
 }
 
+/// A symlink on the way to a path.
+struct Link {
+    path: PathBuf,
+    target: PathBuf,
+    /// What the path names below the link.
+    rest: PathBuf,
+}
+
+/// The first symlink on the way to `path`.
+fn first_link(path: &Path) -> Option<Link> {
+    use std::path::Component;
+    let mut parts = path.components();
+    let mut walked = PathBuf::new();
+    while let Some(part) = parts.next() {
+        match part {
+            Component::CurDir => {}
+            // Everything before this is a directory, not a link.
+            Component::ParentDir => {
+                walked.pop();
+            }
+            part => {
+                walked.push(part);
+                if let Ok(target) = std::fs::read_link(&walked) {
+                    return Some(Link {
+                        path: walked,
+                        target,
+                        rest: parts.as_path().to_path_buf(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The names that lead to `path`'s target through symlinks, starting with
+/// `path` itself, without the target's own. Empty if there are none.
+fn names_through_links(path: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    let mut names: Vec<PathBuf> = Vec::new();
+    let mut path = path.to_path_buf();
+    // Bounded, as links can form a loop.
+    while names.len() < 40
+        && let Some(link) = first_link(&path)
+    {
+        // Collected, as joining an empty path would add a slash
+        names.push(link.path.iter().chain(link.rest.iter()).collect());
+        path.clone_from(&link.path);
+        path.pop();
+        path.extend(link.target.iter().chain(link.rest.iter()));
+    }
+    names.retain(|name| !name.components().any(|part| part == Component::ParentDir));
+    names
+}
+
 /// What to mount over so that `path` cannot be created: the first ancestor
 /// (or `path` itself) below a directory. A missing parent may already
 /// be a placeholder file from another sandbox.
@@ -1374,10 +1430,20 @@ fn read_only_mounts(policy: &SandboxPolicy) -> Vec<(&Path, bool)> {
     mounts
 }
 
-/// What `bwrap` mounts over to hide `policy.hide`, and whether each is a
-/// directory.
-fn hidden_mounts(policy: &SandboxPolicy) -> Vec<(PathBuf, bool)> {
-    let mut mounts = Vec::new();
+/// How `bwrap` hides one of `policy.hide`.
+#[derive(Debug, PartialEq, Eq)]
+enum Mask {
+    /// A mount over this path, which is a directory or not.
+    Mount(PathBuf, bool),
+    /// Nothing yet: the path is missing, and the command can't create it. A
+    /// mount would need a placeholder in, for example, the home directory.
+    /// `watch` mounts over the path if it appears.
+    WhenCreated(PathBuf),
+}
+
+/// How `bwrap` hides `policy.hide`.
+fn hidden_masks(policy: &SandboxPolicy) -> Vec<Mask> {
+    let mut masks = Vec::new();
     for hidden in &policy.hide {
         #[cfg(target_os = "linux")]
         if mount_point::reserved(&hidden.path) {
@@ -1389,13 +1455,16 @@ fn hidden_mounts(policy: &SandboxPolicy) -> Vec<(PathBuf, bool)> {
         {
             continue;
         }
-        if hidden.path.exists() {
-            mounts.push((hidden.path.clone(), hidden.is_dir));
+        masks.push(if let Ok(metadata) = hidden.path.metadata() {
+            // It may have been created since the policy was made.
+            Mask::Mount(hidden.path.clone(), metadata.is_dir())
+        } else if writable_mount_target(&hidden.path, policy).is_some() {
+            Mask::Mount(mask_target(&hidden.path), false)
         } else {
-            mounts.push((mask_target(&hidden.path), false));
-        }
+            Mask::WhenCreated(hidden.path.clone())
+        });
     }
-    mounts
+    masks
 }
 
 /// The `bwrap` flags that every sandbox starts with. The startup check uses
@@ -1505,7 +1574,10 @@ pub fn bwrap_args(
     {
         push(&[s("--tmpfs"), registry.as_os_str()]);
     }
-    for (target, is_dir) in hidden_mounts(policy) {
+    for mask in hidden_masks(policy) {
+        let Mask::Mount(target, is_dir) = mask else {
+            continue;
+        };
         if is_dir {
             push(&[s("--tmpfs"), target.as_os_str()]);
         } else {
@@ -1998,12 +2070,18 @@ mod tests {
     }
 
     /// The names of the hidden paths, without the macOS Keychain directory,
-    /// which is hidden there even when missing and has its own test.
+    /// which has its own test, and the missing ones every home has in common.
     fn hidden(policy: &SandboxPolicy) -> Vec<String> {
         policy
             .hide
             .iter()
             .filter(|hidden| !hidden.path.ends_with(MACOS_KEYCHAIN_PATH))
+            .filter(|hidden| {
+                hidden.path.exists()
+                    || !CREDENTIAL_PATHS
+                        .iter()
+                        .any(|path| hidden.path.ends_with(path))
+            })
             .map(|hidden| {
                 hidden
                     .path
@@ -2016,12 +2094,14 @@ mod tests {
     }
 
     #[test]
-    fn hides_fnox_state_and_credentials_that_exist() {
+    fn hides_fnox_state_and_credentials() {
         let root = tempfile::tempdir().unwrap();
         let policy = policy_in(root.path(), &ProxyConfig::default());
-        // `age.txt` is inside the hidden `fnox` directory, and `missing` and
-        // `.kube` do not exist.
-        assert_eq!(hidden(&policy), [".aws", "fnox", ".ssh", "fnox.toml"]);
+        // `age.txt` is inside the hidden `fnox` directory.
+        assert_eq!(
+            hidden(&policy),
+            [".aws", "fnox", ".ssh", "missing", "fnox.toml"]
+        );
         let fnox = policy
             .hide
             .iter()
@@ -2038,7 +2118,7 @@ mod tests {
             ..ProxyConfig::default()
         };
         let policy = policy_in(root.path(), &config);
-        assert_eq!(hidden(&policy), ["fnox", ".ssh"]);
+        assert_eq!(hidden(&policy), ["fnox", ".ssh", "missing"]);
     }
 
     #[test]
@@ -2384,21 +2464,52 @@ mod tests {
     }
 
     #[test]
-    fn missing_paths_outside_writable_locations_are_skipped() {
+    fn missing_paths_outside_writable_locations_are_hidden_without_a_mount() {
         let root = tempfile::tempdir().unwrap();
-        let cwd = std::fs::canonicalize(root.path()).unwrap();
-        let policy = SandboxPolicy::build(PolicyInputs {
-            cwd: cwd.clone(),
-            cwd_writable: true,
-            home: PathBuf::from("/nonexistent-fnox-test/home"),
-            account_home: None,
-            fnox_dirs: Vec::new(),
-            fnox_files: vec![PathBuf::from("/nonexistent-fnox-test/fnox.toml")],
-            environment: Vec::new(),
-            system_paths: Vec::new(),
-            config: &ProxyConfig::default(),
-        });
-        assert!(hidden(&policy).is_empty());
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let (cwd, home) = (root.join("project"), root.join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        // What appears behind a link to nothing is what has to be hidden.
+        std::os::unix::fs::symlink("dotfiles/npmrc", home.join(".npmrc")).unwrap();
+        let build = |allow: &[&str]| {
+            SandboxPolicy::build(PolicyInputs {
+                cwd: cwd.clone(),
+                cwd_writable: true,
+                home: home.clone(),
+                account_home: None,
+                fnox_dirs: Vec::new(),
+                fnox_files: vec![cwd.join("fnox.toml")],
+                environment: Vec::new(),
+                system_paths: Vec::new(),
+                config: &ProxyConfig {
+                    sandbox_allow_read: allow.iter().map(|path| path.to_string()).collect(),
+                    ..ProxyConfig::default()
+                },
+            })
+        };
+        let hides = |policy: &SandboxPolicy, path: &str| {
+            policy
+                .hide
+                .iter()
+                .any(|h| h.path == home.join(path) && h.is_dir)
+        };
+        let policy = build(&[]);
+        for path in [".netrc", ".aws", ".config/gh", "dotfiles/npmrc"] {
+            assert!(hides(&policy, path), "{path}");
+        }
+        // So is what replaces the link itself.
+        assert!(hides(&policy, ".npmrc"));
+        let args = argv(&policy).join(" ");
+        assert!(!args.contains(home.to_str().unwrap()), "{args}");
+        // The command could create this one, so it is mounted over.
+        assert!(args.contains(cwd.join("fnox.toml").to_str().unwrap()));
+
+        let policy = build(&["~/.netrc", "~/.npmrc"]);
+        assert!(!hides(&policy, ".netrc"));
+        assert!(!hides(&policy, ".npmrc"));
+        assert!(!hides(&policy, "dotfiles/npmrc"));
+        assert!(hides(&policy, ".aws"));
     }
 
     #[test]
@@ -2764,11 +2875,11 @@ mod tests {
         assert!(!policy.exposes(Path::new("/proc/cpuinfo")));
         let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).is_some());
-        // Where /proc/cpuinfo is missing, as on macOS, the mask goes on the
-        // first missing ancestor instead.
-        let cpuinfo = mask_target(Path::new("/proc/cpuinfo"));
-        let cpuinfo = cpuinfo.to_string_lossy();
-        assert!(position(&args, &["--ro-bind", "/dev/null", &cpuinfo]).is_some());
+        // A missing path, as this one is on macOS, gets no mask.
+        assert_eq!(
+            position(&args, &["--ro-bind", "/dev/null", "/proc/cpuinfo"]).is_some(),
+            Path::new("/proc/cpuinfo").exists()
+        );
     }
 
     #[cfg(unix)]

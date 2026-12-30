@@ -413,3 +413,48 @@ while True:
 	assert_line "tun"
 	assert_line "device-denied"
 }
+
+@test "landlock sandbox hides credential files that are created meanwhile" {
+	mkdir -p home/.docker home/links home/work project/out
+	mv fnox.toml decoy.txt project/
+	ln -s links/npmrc home/.npmrc
+	# Links that a file and a directory replace.
+	ln -s missing/pypirc home/.pypirc
+	ln -s missing/kube home/.kube
+	cd project
+	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox-backend landlock -- sh -c '
+		touch out/started
+		while [ ! -e created ]; do sleep 0.1; done
+		cat ../home/work/notes.txt
+		for file in .netrc .npmrc links/npmrc .docker/config.json .config/gh/hosts.yml .aws/credentials .pypirc .kube/config; do
+			cat "../home/$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
+		done
+		echo finished
+	' >out/log 2>&1 3>&- &
+	local pid=$!
+	for _ in $(seq 100); do
+		[[ -e out/started ]] && break
+		sleep 0.1
+	done
+	assert_file_exists out/started
+	# A directory that holds no known credential path is granted as a whole.
+	echo notes-contents >../home/work/notes.txt
+	echo created-netrc >../home/.netrc
+	echo created-npmrc >../home/links/npmrc
+	echo created-docker >../home/.docker/config.json
+	mkdir -p ../home/.config/gh ../home/.aws
+	echo created-gh >../home/.config/gh/hosts.yml
+	echo created-aws >../home/.aws/credentials
+	echo created-pypirc >../home/new
+	mv ../home/new ../home/.pypirc
+	rm ../home/.kube
+	mkdir ../home/.kube
+	echo created-kube >../home/.kube/config
+	touch created
+	wait "$pid" || fail "the command failed: $(cat out/log)"
+	run cat out/log
+	assert_line "notes-contents"
+	assert_line "finished"
+	refute_output --partial "created-"
+	refute_output --partial "readable"
+}
