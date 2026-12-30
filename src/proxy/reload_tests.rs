@@ -232,14 +232,24 @@ async fn request_secret_does_not_hand_back_a_value_from_an_earlier_config() {
 #[tokio::test]
 async fn request_secret_says_when_a_stored_value_is_not_in_use() {
     let (plan, edits, session) = start_with_session();
-    let server = crate::mcp::FnoxMcpServer::new(session, Default::default());
+    let secret = parse(BASE).secrets["API_TOKEN"].clone();
+    let server = crate::mcp::FnoxMcpServer::new(session.clone(), Default::default());
     let hand = async || server.hand_to_proxy(&plan.handle(), "API_TOKEN").await;
     assert!(!hand().await.contains("isn't used yet"));
 
     let stored = BASE.replace("old-token", "new-token");
     edits.save(stored.replace("/v1/**", "no-slash"), &["API_TOKEN"]);
+    // As request_secret does when it reads the stored value back
+    session
+        .add("API_TOKEN", secret.clone(), "new-token".into())
+        .await;
     let said = hand().await;
     assert!(said.contains("isn't used yet"), "{said}");
+
+    // The config still has the error, but the proxy has the value
+    session.add("API_TOKEN", secret, "old-token".into()).await;
+    let said = hand().await;
+    assert!(!said.contains("isn't used yet"), "{said}");
 
     edits.save(stored, &["API_TOKEN"]);
     assert!(!hand().await.contains("isn't used yet"));

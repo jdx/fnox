@@ -45,6 +45,8 @@ impl FnoxMcpServer {
     /// it
     pub(crate) async fn hand_to_proxy(&self, proxy: &ProxyHandle, name: &str) -> String {
         const ATTEMPTS: usize = 3;
+        // What the caller just read or stored, from the config on disk
+        let newest = self.session.cached(name).await.flatten();
         for _ in 0..ATTEMPTS {
             // Storing the value may have changed the config
             proxy.reload().await;
@@ -73,7 +75,11 @@ impl FnoxMcpServer {
                     rejected_note(proxy)
                 );
             };
+            let is_newest = newest.as_ref().is_none_or(|newest| *newest == value);
             match proxy.set_value(name, value, reloads) {
+                // A provider can hold the value outside the config, so the proxy
+                // may have the newest one even if the config has an error
+                Ok(true) if is_newest => return proxy_usage(proxy, name),
                 Ok(true) => return proxy_usage(proxy, name) + rejected_note(proxy),
                 // The config changed while the value was read
                 Ok(false) => {}
