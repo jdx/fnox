@@ -228,7 +228,7 @@ fnox -c ~/.config/fnox/agent.toml proxy run --reload --sandbox -- your-agent
 
 Before each request, fnox checks whether its config files changed. After an edit:
 
-- **A rotated secret** replaces the old value behind the same placeholder. The old value stays redacted from responses. fnox resolves again only the secrets whose value the edit may have changed, when a request next needs them.
+- **A rotated secret** replaces the old value behind the same placeholder. The old value stays redacted from responses. fnox resolves again only the secrets whose value the edit may have changed, when a request next needs them. These lookups don't use the [daemon](/guide/daemon), so a provider may ask you to sign in again.
 - **A removed or narrowed rule** stops applying. Deleting every rule withdraws every credential. Requests already sent to the server finish.
 - **A new rule** works at once, but its placeholder isn't in the running command's environment. An agent can get it from the [`get_secret` MCP tool](/guide/mcp#inside-fnox-proxy-run) and pass it to the commands that need it.
 - **A config with an error** is ignored with a warning, and the previous rules stay in effect until you fix it. After revoking access, check that no warning appeared.

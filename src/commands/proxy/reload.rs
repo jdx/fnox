@@ -380,20 +380,20 @@ TOKEN = {{ value = "key", default = "${{A}}-${{B}}" }}
         assert_ne!(inputs("a"), inputs("b"));
     }
 
-    /// An import that only the new config names is edited right after it was
-    /// read
+    /// A `source` file that only the new config names is edited right after it
+    /// was read
     #[test]
     fn an_edit_during_a_reload_is_not_missed() {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("fnox.toml");
-        let import = dir.path().join("rules.toml");
-        let rules = |path: &str| {
-            format!(
-                "[[proxy.rules]]\nsecret = \"TOKEN\"\ndomain = \"a.example.com\"\npaths = [\"{path}\"]\n"
-            )
+        let token = dir.path().join("token.txt");
+        let write = |secret: &str| {
+            let text = format!(
+                "root = true\n[providers.plain]\ntype = \"plain\"\n[secrets]\nTOKEN = {{ provider = \"plain\", {secret} }}\n"
+            );
+            std::fs::write(&main, text).unwrap();
         };
-        let base = "[providers.plain]\ntype = \"plain\"\n[secrets]\nTOKEN = { provider = \"plain\", value = \"one\" }\n";
-        std::fs::write(&main, format!("root = true\n{base}")).unwrap();
+        write("value = \"inline\"");
         let config = Config::load_smart(&main).unwrap();
         let profile = vec!["default".to_string()];
         let context = crate::daemon::ResolveContext {
@@ -415,10 +415,10 @@ TOKEN = {{ value = "key", default = "${{A}}-${{B}}" }}
         .with_write_target(main.clone(), None);
         let edited = Mutex::new(false);
         session.set_config_check({
-            let (import, narrowed) = (import.clone(), rules("/narrow"));
+            let token = token.clone();
             move |_| {
                 if !std::mem::replace(&mut *edited.lock().unwrap(), true) {
-                    std::fs::write(&import, &narrowed).unwrap();
+                    std::fs::write(&token, "second").unwrap();
                 }
                 Ok(())
             }
@@ -427,25 +427,20 @@ TOKEN = {{ value = "key", default = "${{A}}-${{B}}" }}
         let (cli, _) = Cli::parse_from_with_settings(&argv)
             .unwrap_or_else(|error| panic!("parse {argv:?}: {error:?}"));
         let mut source = ConfigReload::new(&cli, &config, Arc::new(session));
-        source.profile = profile;
+        source.profile = profile.clone();
 
-        std::fs::write(&import, rules("/wide")).unwrap();
-        std::fs::write(
-            &main,
-            format!("root = true\nimport = [\"rules.toml\"]\n{base}"),
-        )
-        .unwrap();
-        let mut paths = Vec::new();
+        std::fs::write(&token, "first").unwrap();
+        write("source = \"token.txt\"");
+        let mut value = None;
         for _ in 0..3 {
             source
                 .reload(&mut |reloaded| {
-                    paths = reloaded.config.proxy.as_ref().unwrap().rules[0]
-                        .paths
-                        .clone();
+                    let secrets = reloaded.config.get_secrets(&profile)?;
+                    value = secrets["TOKEN"].value().map(String::from);
                     Ok(())
                 })
                 .unwrap();
         }
-        assert_eq!(format!("{paths:?}"), "[\"/narrow\"]");
+        assert_eq!(value.as_deref(), Some("second"));
     }
 }
