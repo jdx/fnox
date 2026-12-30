@@ -156,6 +156,8 @@ EOF
 	printf '[secrets]\nOTHER = { value = "x" }\n' >>"$FNOX_CONFIG_FILE"
 	assert_fnox_failure -c "$FNOX_CONFIG_FILE" -P dev check
 	assert_output --partial "Profile 'dev' has no providers configured"
+	assert_fnox_failure -c "$FNOX_CONFIG_FILE" -P dev --no-defaults check
+	assert_output --partial "Profile 'dev' has no providers configured"
 }
 
 @test "fnox check still asks for a provider when a secret has a value" {
