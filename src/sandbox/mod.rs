@@ -50,9 +50,17 @@ mod landlock;
 mod mount_point;
 mod named_files;
 #[cfg(target_os = "linux")]
+mod processes;
+#[cfg(target_os = "linux")]
+mod watch;
+#[cfg(target_os = "linux")]
 use mount_point::MountPoint;
+pub use watch::Protections;
 #[cfg(not(target_os = "linux"))]
 pub struct MountPoint;
+#[cfg(not(target_os = "linux"))]
+#[path = "unwatched.rs"]
+mod watch;
 
 /// Port of the bridge inside the sandbox. The sandbox has its own network
 /// namespace, so nothing else can be using it.
@@ -1342,7 +1350,54 @@ fn hidden_by_tmpfs(path: &Path, policy: &SandboxPolicy) -> bool {
             .any(|bound| path.starts_with(bound))
 }
 
-/// The `bwrap` arguments up to and including the command to run inside.
+/// The paths that `bwrap` keeps read-only, and whether each exists. A missing
+/// one is kept from being created.
+fn read_only_mounts(policy: &SandboxPolicy) -> Vec<(&Path, bool)> {
+    let mut mounts = Vec::new();
+    for path in &policy.read_only {
+        // Don't rebind a host ancestor of the registry through an alias
+        // such as .git/hooks -> /tmp after installing the fresh /tmp.
+        #[cfg(target_os = "linux")]
+        if mount_point::reserved(path)
+            || mount_point::registry().is_some_and(|dir| {
+                let target = follow_links(path);
+                target != *path && dir.starts_with(target)
+            })
+        {
+            continue;
+        }
+        let exists = path.exists();
+        if exists || writable_mount_target(path, policy).is_some() {
+            mounts.push((path.as_path(), exists));
+        }
+    }
+    mounts
+}
+
+/// What `bwrap` mounts over to hide `policy.hide`, and whether each is a
+/// directory.
+fn hidden_mounts(policy: &SandboxPolicy) -> Vec<(PathBuf, bool)> {
+    let mut mounts = Vec::new();
+    for hidden in &policy.hide {
+        #[cfg(target_os = "linux")]
+        if mount_point::reserved(&hidden.path) {
+            continue;
+        }
+        // Nothing to hide where nothing is mounted.
+        if hidden_by_tmpfs(&hidden.path, policy)
+            || !(policy.exposes(&hidden.path) || provided_by_backend(&hidden.path))
+        {
+            continue;
+        }
+        if hidden.path.exists() {
+            mounts.push((hidden.path.clone(), hidden.is_dir));
+        } else {
+            mounts.push((mask_target(&hidden.path), false));
+        }
+    }
+    mounts
+}
+
 /// The `bwrap` flags that every sandbox starts with. The startup check uses
 /// them too, so a machine that would reject one fails before secrets are
 /// resolved.
@@ -1364,6 +1419,7 @@ const SYSTEM_MOUNTS: &[&str] = &[
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
 ];
 
+/// The `bwrap` arguments up to and including the command to run inside.
 /// `socket` is the proxy's, and the ones for `loopback_ports` are in `dir`.
 pub fn bwrap_args(
     policy: &SandboxPolicy,
@@ -1420,27 +1476,14 @@ pub fn bwrap_args(
     for (path, target) in &policy.device_links {
         push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
     }
-    for path in &policy.read_only {
-        // Don't rebind a host ancestor of the registry through an alias
-        // such as .git/hooks -> /tmp after installing the fresh /tmp.
-        #[cfg(target_os = "linux")]
-        if mount_point::reserved(path)
-            || mount_point::registry().is_some_and(|dir| {
-                let target = follow_links(path);
-                target != *path && dir.starts_with(target)
-            })
-        {
-            continue;
-        }
-        if path.exists() {
-            push(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]);
-        } else if writable_mount_target(path, policy).is_some() {
-            push(&[
-                s("--ro-bind"),
-                s("/dev/null"),
-                mask_target(path).as_os_str(),
-            ]);
-        }
+    for (path, exists) in read_only_mounts(policy) {
+        let source = if exists { path } else { Path::new("/dev/null") };
+        let target = if exists {
+            path.to_path_buf()
+        } else {
+            mask_target(path)
+        };
+        push(&[s("--ro-bind"), source.as_os_str(), target.as_os_str()]);
     }
     let [bridge_exe, bridge_socket, bridge_ca] =
         ["fnox", "proxy.sock", "ca.pem"].map(|name| Path::new(SANDBOX_DIR).join(name));
@@ -1462,27 +1505,11 @@ pub fn bwrap_args(
     {
         push(&[s("--tmpfs"), registry.as_os_str()]);
     }
-    for hidden in &policy.hide {
-        #[cfg(target_os = "linux")]
-        if mount_point::reserved(&hidden.path) {
-            continue;
-        }
-        // Nothing to hide where nothing is mounted.
-        if hidden_by_tmpfs(&hidden.path, policy)
-            || !(policy.exposes(&hidden.path) || provided_by_backend(&hidden.path))
-        {
-            continue;
-        }
-        if !hidden.path.exists() {
-            push(&[
-                s("--ro-bind"),
-                s("/dev/null"),
-                mask_target(&hidden.path).as_os_str(),
-            ]);
-        } else if hidden.is_dir {
-            push(&[s("--tmpfs"), hidden.path.as_os_str()]);
+    for (target, is_dir) in hidden_mounts(policy) {
+        if is_dir {
+            push(&[s("--tmpfs"), target.as_os_str()]);
         } else {
-            push(&[s("--ro-bind"), s("/dev/null"), hidden.path.as_os_str()]);
+            push(&[s("--ro-bind"), s("/dev/null"), target.as_os_str()]);
         }
     }
     push(&[s("--chdir"), policy.cwd.as_os_str(), s("--")]);
@@ -1676,6 +1703,9 @@ pub struct Launch {
     pub ca_path: PathBuf,
     /// Keep these alive until the sandbox has stopped.
     pub mount_points: Vec<MountPoint>,
+    /// What to watch while the command runs, where replacing a hidden file
+    /// would reveal it.
+    pub protections: Protections,
     /// Variables the sandbox sets for the child.
     pub env: Vec<(String, OsString)>,
 }
@@ -1788,6 +1818,7 @@ impl Sandbox {
                         proxy_url: proxy.session_url(bridge),
                         ca_path: Path::new(SANDBOX_DIR).join("ca.pem"),
                         mount_points,
+                        protections: Protections::new(&policy),
                         env: Vec::new(),
                     })
                 }
@@ -1799,6 +1830,7 @@ impl Sandbox {
                     // The CA's own directory is hidden with the rest of /tmp.
                     ca_path: confinement.place_ca(&proxy.ca)?,
                     mount_points: Vec::new(),
+                    protections: Protections::default(),
                     env: confinement.env(),
                 }),
             }
@@ -1817,6 +1849,7 @@ impl Sandbox {
                 proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
                 ca_path: proxy.ca.clone(),
                 mount_points: Vec::new(),
+                protections: Protections::default(),
                 env: Vec::new(),
             })
         }
