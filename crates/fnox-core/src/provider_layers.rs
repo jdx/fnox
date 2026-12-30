@@ -189,9 +189,20 @@ impl ProviderLayer {
     }
 }
 
-/// The settings of `config` with every relative path resolved against the file
-/// that declares it, so that equal settings name the same files
-pub(crate) fn with_absolute_paths(
+/// Resolve a literal path, and note the file that a path from a secret starts at
+fn anchor(value: &mut Value, source: Option<&Path>) {
+    match value {
+        Value::Object(_) => {
+            *value = serde_json::json!({ "path": value.take(), "declared_in": source });
+        }
+        value => absolutize(value, source),
+    }
+}
+
+/// The settings of `config` for comparing them between directories: equal ones
+/// name the same files. Every relative path is resolved against the file that
+/// declares it, and a path that comes from a secret names that file.
+pub(crate) fn comparable_settings(
     config: &ProviderConfig,
     source: Option<&Path>,
     layer: Option<&ProviderLayer>,
@@ -210,12 +221,12 @@ pub(crate) fn with_absolute_paths(
             Value::Object(identities) if key == "identities" => {
                 for (name, path) in identities {
                     let declared = layer.and_then(|layer| layer.identity_source(name));
-                    absolutize(path, declared.map(PathBuf::as_path).or(source));
+                    anchor(path, declared.map(PathBuf::as_path).or(source));
                 }
             }
             value if is_path_field(&kind, key, value) => {
                 let declared = layer.and_then(|layer| layer.field_source(key));
-                absolutize(value, declared.map(PathBuf::as_path).or(source));
+                anchor(value, declared.map(PathBuf::as_path).or(source));
             }
             _ => {}
         }

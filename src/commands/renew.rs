@@ -9,8 +9,9 @@ use crate::push_targets::PushTargetConfig;
 use chrono::{Months, NaiveDate};
 use demand::{Confirm, Input};
 use fnox_core::expiry::{Expires, command_flags, entry_flags};
+use fnox_core::secret_resolver::with_read_dependencies;
 use indexmap::IndexMap;
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
@@ -371,7 +372,14 @@ impl RenewCommand {
                 )?,
                 None => serde_json::Value::Null,
             };
-            if now != *before {
+            // The snapshot leaves out the secrets that the provider uses, since
+            // renewing can change those too. A changed one matters only if reads
+            // now use another place than this write.
+            let elsewhere = match secrets.get(&item.key) {
+                Some(secret) => stored_elsewhere(cli, &config, &profiles, &item.key, secret)?,
+                None => None,
+            };
+            if now != *before || elsewhere.is_some() {
                 return Err(FnoxError::Config(format!(
                     "the config of '{}' changed while fnox was asking, so nothing more was written; run `{}` again with the value",
                     item.key,
@@ -569,40 +577,50 @@ fn provider_settings(
 }
 
 /// Everything that decides which place the secret's provider reads: its
-/// settings, the secrets that they refer to, and the providers of those
+/// settings, the secrets that they refer to or that supply its environment, and
+/// whatever reading those needs in turn
 fn provider_chain(
     config: &Config,
     profiles: &[String],
+    key: &str,
     secret: &SecretConfig,
-) -> Result<Vec<serde_json::Value>> {
+) -> Result<BTreeMap<String, serde_json::Value>> {
     let secrets = config.get_secrets(profiles)?;
-    let mut chain = Vec::new();
-    let mut seen = HashSet::new();
-    let mut pending = vec![secret.clone()];
-    while let Some(secret) = pending.pop() {
-        if !secret.needs_provider() {
-            continue;
-        }
-        let provider = provider_settings(config, profiles, &secret)?;
+    let mut chain = BTreeMap::new();
+    let mut needed = IndexMap::from([(key.to_string(), secret.clone())]);
+    loop {
+        needed = with_read_dependencies(config, profiles, &needed, &|_| false);
         let mut names = Vec::new();
-        if let Some((_, settings)) = &provider {
-            referenced_secrets(settings, &mut names);
-        }
-        chain.push(serde_json::json!(provider));
-        for name in names {
-            if !seen.insert(name.clone()) {
+        for (name, secret) in &needed {
+            if chain.contains_key(name) {
                 continue;
             }
-            let referenced = secrets.get(&name);
-            chain.push(serde_json::json!([
-                name,
-                referenced,
-                referenced.and_then(|secret| secret.source_path.as_ref())
-            ]));
-            pending.extend(referenced.cloned());
+            let provider = if secret.needs_provider() {
+                provider_settings(config, profiles, secret)?
+            } else {
+                None
+            };
+            if let Some((_, settings)) = &provider {
+                referenced_secrets(settings, &mut names);
+            }
+            let entry = serde_json::json!([provider, secret, secret.source_path]);
+            chain.insert(name.clone(), entry);
+        }
+        if names.is_empty() {
+            return Ok(chain);
+        }
+        for name in names {
+            match secrets.get(&name) {
+                Some(secret) => {
+                    needed.entry(name).or_insert_with(|| secret.clone());
+                }
+                // Comes from the environment, or is missing
+                None => {
+                    chain.insert(name, serde_json::Value::Null);
+                }
+            }
         }
     }
-    Ok(chain)
 }
 
 /// The names in every `{ secret = "NAME" }` of a provider's settings
@@ -646,8 +664,8 @@ fn stored_elsewhere(
         )));
     }
     let write_config = EditCommand::config_for_file(cli, config.clone(), &file)?;
-    let read = provider_chain(config, profiles, secret)?;
-    let write = provider_chain(&write_config, profiles, secret)?;
+    let read = provider_chain(config, profiles, key, secret)?;
+    let write = provider_chain(&write_config, profiles, key, secret)?;
     Ok((read != write).then(|| {
         format!(
             "this directory overrides the provider that it is stored with; run fnox renew where {} is",

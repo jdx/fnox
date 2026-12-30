@@ -439,7 +439,8 @@ type = "password-store"
 store_dir = { secret = "STORE" }
 
 [secrets]
-STORE = { default = "one" }
+STORE = { default = "${BASE}/store" }
+BASE = { default = "one" }
 IN_VAULT = { provider = "vault", value = "mail" }
 IN_PASS = { provider = "pass", value = "mail" }
 TOML
@@ -451,7 +452,7 @@ database = "vault.kdbx"
 password = "example"
 
 [secrets]
-STORE = { default = "two" }
+BASE = { default = "two" }
 TOML
 	# The same settings, but the path starts at another directory
 	cd child
@@ -460,6 +461,16 @@ TOML
 		assert_failure
 		assert_output --partial "overrides the provider"
 	done
+
+	# The same reference, and the path in the secret starts at another directory
+	cat >fnox.toml <<'TOML'
+[providers.pass]
+type = "password-store"
+store_dir = { secret = "STORE" }
+TOML
+	run "$FNOX_BIN" renew IN_PASS --dry-run
+	assert_failure
+	assert_output --partial "overrides the provider"
 
 	# A directory that overrides nothing renews both
 	cd ../same
@@ -593,6 +604,30 @@ TOML
 	[ ! -e "$STUB_LOG" ]
 	run cat fnox.toml
 	refute_output --partial "2099-01-01"
+}
+
+@test "renew stops when a secret that the provider uses is overridden while it was asking" {
+	write_pass_config ''
+	cat >fnox.toml <<'TOML'
+[providers.pass]
+type = "password-store"
+store_dir = { secret = "STORE" }
+
+[secrets]
+STORE = { default = "one" }
+TOKEN = { provider = "pass", value = "mail", url = "https://example.com" }
+TOML
+	mkdir child
+	cd child
+	printf '#!/bin/sh\nprintf "[secrets]\\nSTORE = { default = \\"two\\" }\\n" >fnox.toml\n' >"$STUB_DIR/xdg-open"
+	cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
+
+	run in_terminal renew TOKEN -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "changed while fnox was asking"
+	run cat fnox.toml
+	assert_output --partial 'default = "two"'
+	assert_equal "$(ls "$PASS_DIR")" ""
 }
 
 @test "renew does not store a value again over an entry edited after a failure" {

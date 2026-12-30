@@ -3245,9 +3245,8 @@ impl Config {
         Ok(self.layered_providers(profiles)?.0)
     }
 
-    /// The settings of the effective entry for `name`, with relative paths
-    /// resolved. Unlike the entries themselves, they can be compared between
-    /// directories.
+    /// The settings of the effective entry for `name`, in a form that is only for
+    /// comparing them between directories, since paths can be relative to each
     pub fn provider_settings(
         &self,
         profiles: &[String],
@@ -3257,7 +3256,7 @@ impl Config {
         entries
             .get(name)
             .map(|entry| {
-                crate::provider_layers::with_absolute_paths(
+                crate::provider_layers::comparable_settings(
                     entry,
                     sources.get(name).map(PathBuf::as_path),
                     layers.get(name),
