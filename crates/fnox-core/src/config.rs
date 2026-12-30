@@ -3609,11 +3609,12 @@ impl Config {
             }
 
             // Each profile whose secrets (inherited or its own) are read from a
-            // provider must have at least one (likewise), unless root=true
+            // provider must have at least one (likewise), unless root=true.
+            // --no-defaults is about the selected profile, so it plays no part here.
             if providers.is_empty()
                 && !self.root
                 && self
-                    .get_secrets(std::slice::from_ref(profile_name))?
+                    .get_secrets_unvalidated(std::slice::from_ref(profile_name), false)?
                     .values()
                     .any(SecretConfig::needs_provider)
             {
