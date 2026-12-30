@@ -2058,6 +2058,9 @@ mod tests {
     use super::*;
 
     fn policy_in(root: &Path, config: &ProxyConfig) -> SandboxPolicy {
+        // The temporary directory is behind a link on macOS, which would add
+        // the names that lead through it.
+        let root = &std::fs::canonicalize(root).unwrap();
         let home = root.join("home");
         let cwd = root.join("project");
         for dir in [".ssh", ".config/fnox", ".aws"] {
