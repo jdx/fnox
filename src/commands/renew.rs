@@ -259,29 +259,14 @@ impl RenewCommand {
             return Ok(Outcome::Done);
         }
 
-        let value = Input::new(format!("New value for {}", item.key))
-            .description("Leave empty to skip")
-            .prompt("Value: ")
-            .password(true)
-            .run()
-            .map_err(input_error)?;
-        let value = value.trim();
-        if value.is_empty() {
+        let Some(value) = ask_value(cli, item)? else {
             return Ok(Outcome::Skipped);
-        }
-        // The prompt ends at the first line break. The second check is for a paste
-        // that arrives too slowly for the first one.
-        if crate::pending_input::discard() || value.starts_with("-----BEGIN ") {
-            return Err(FnoxError::Config(format!(
-                "the prompt takes one line, and this value has more; nothing was changed. Pipe it in with `fnox renew {} --expires <date>`",
-                item.key
-            )));
-        }
+        };
         // Asked before anything is written, so cancelling here changes nothing
         let expires = ask_expires(expires)?;
 
         if !self
-            .put(cli, config, targets, item, value, expires, true)
+            .put(cli, config, targets, item, &value, expires, true)
             .await?
         {
             return Ok(Outcome::Failed);
@@ -317,8 +302,9 @@ impl RenewCommand {
         }
         if item.targets.is_empty() && !item.stored() {
             return Err(FnoxError::Config(format!(
-                "'{}' has no provider and no push targets, so there is nowhere to put a value; record its new date with `fnox set {} --expires {expires}`",
-                item.key, item.key
+                "'{}' has no provider and no push targets, so there is nowhere to put a value; record its new date with `{} --expires {expires}`",
+                item.key,
+                command(cli, "set", &item.key)
             )));
         }
         let mut value = String::new();
@@ -396,11 +382,14 @@ impl RenewCommand {
                 continue;
             }
             let hint = if item.stored() {
-                format!("push the stored value with `fnox push {}`", item.key)
+                format!(
+                    "push the stored value with `{}`",
+                    command(cli, "push", &item.key)
+                )
             } else {
                 format!(
-                    "the date is unchanged; run `fnox renew {}` again with the value",
-                    item.key
+                    "the date is unchanged; run `{}` again with the value",
+                    command(cli, "renew", &item.key)
                 )
             };
             eprintln!("Not every target has the new value; {hint}");
@@ -517,6 +506,42 @@ fn record_at(
     })?;
     change(&mut secret);
     Config::new().save_secret_to_source(key, &secret, profile, file)
+}
+
+/// `fnox <name> <key>` for the profiles that are active now, which decide the
+/// entry and the push targets
+fn command(cli: &Cli, name: &str, key: &str) -> String {
+    let profiles: String = Config::get_profiles(cli.profile.as_slice())
+        .iter()
+        .filter(|profile| *profile != "default")
+        .map(|profile| format!(" -P {profile}"))
+        .collect();
+    format!("fnox{profiles} {name} {key}")
+}
+
+/// Ask for the new value; `None` skips the secret
+fn ask_value(cli: &Cli, item: &Item) -> Result<Option<String>> {
+    loop {
+        let value = Input::new(format!("New value for {}", item.key))
+            .description("Leave empty to skip")
+            .prompt("Value: ")
+            .password(true)
+            .run()
+            .map_err(input_error)?;
+        let value = value.trim();
+        // The prompt ends at the first line break, even if that line is blank.
+        // The second check is for a paste that arrives too slowly for the first
+        // one. Someone may also just have typed ahead, so ask again.
+        if crate::pending_input::discard() || value.starts_with("-----BEGIN ") {
+            eprintln!(
+                "{} the prompt takes one line, and there was more input, so nothing was used. Try again, or skip this secret and pipe the value in with `{} --expires <date>`",
+                console::style("warning:").yellow().bold(),
+                command(cli, "renew", &item.key)
+            );
+            continue;
+        }
+        return Ok((!value.is_empty()).then(|| value.to_string()));
+    }
 }
 
 /// Ask whether the old value is revoked, and record it if so

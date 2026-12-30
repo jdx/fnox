@@ -283,12 +283,12 @@ SKIPPED = { expires = $(days_from_today 7), push = [\"gh\"] }"
 	write_config "API_KEY = { expires = $(days_from_today 3), push = [\"gh\"] }"
 	cp fnox.toml before.toml
 
-	# With and without a line break at the end
-	run in_terminal renew -- "$(printf 'line one\rline two')"
-	assert_failure
-	assert_output --partial "the prompt takes one line"
-	run in_terminal renew -- "$(printf '=line one\rline two\rlast')"
-	assert_failure
+	# With and without a line break at the end, and after a blank first line.
+	# fnox asks again each time, and an empty answer skips the secret.
+	run in_terminal renew -- "$(printf 'line one\rline two')" "$(printf '=one\rtwo\rlast')" "$(printf '=\rtwo')" ""
+	assert_success
+	assert_equal "$(grep -c 'the prompt takes one line' <<<"$output")" 3
+	assert_output --partial "Renewed 0 secrets"
 
 	[ ! -e "$STUB_LOG" ]
 	run diff before.toml fnox.toml
@@ -315,4 +315,14 @@ SKIPPED = { expires = $(days_from_today 7), push = [\"gh\"] }"
 	assert_success
 	run cat fnox.toml
 	refute_output --partial "revoke_old"
+}
+
+@test "renew hints name the active profile" {
+	write_config 'API_KEY = { push = ["gh"] }
+
+[profiles.production]'
+
+	STUB_FAIL=API_KEY run "$FNOX_BIN" -P production renew API_KEY --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "run \`fnox -P production renew API_KEY\` again"
 }
