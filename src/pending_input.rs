@@ -21,9 +21,48 @@ pub fn discard() -> bool {
     found
 }
 
+/// Run a prompt without letting the end of a child process interrupt it.
+///
+/// Once fnox has run a command, tokio handles SIGCHLD, and a signal that arrives
+/// while a prompt reads from the terminal can end that read with an error. This
+/// happens on macOS, for instance when the command that opened the browser exits.
+/// Tokio's other threads still get the signal.
+pub fn uninterrupted<T>(prompt: impl FnOnce() -> T) -> T {
+    let _blocked = imp::ChildSignals::block();
+    prompt()
+}
+
 #[cfg(unix)]
 mod imp {
     use std::time::Duration;
+
+    /// SIGCHLD stays blocked on this thread until dropped
+    pub struct ChildSignals(Option<libc::sigset_t>);
+
+    impl ChildSignals {
+        pub fn block() -> Self {
+            let mut set = std::mem::MaybeUninit::uninit();
+            let mut original = std::mem::MaybeUninit::uninit();
+            // SAFETY: sigemptyset initializes `set`, and pthread_sigmask fills in
+            // `original` when it returns 0
+            unsafe {
+                libc::sigemptyset(set.as_mut_ptr());
+                libc::sigaddset(set.as_mut_ptr(), libc::SIGCHLD);
+                let blocked =
+                    libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), original.as_mut_ptr());
+                Self((blocked == 0).then(|| original.assume_init()))
+            }
+        }
+    }
+
+    impl Drop for ChildSignals {
+        fn drop(&mut self) {
+            if let Some(original) = &self.0 {
+                // SAFETY: `original` came from pthread_sigmask
+                unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, original, std::ptr::null_mut()) };
+            }
+        }
+    }
 
     /// Reads as single bytes and without echo, until dropped. Otherwise a last
     /// line without a line break would not count as waiting.
@@ -82,6 +121,15 @@ mod imp {
         FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, KEY_EVENT, PeekConsoleInputW,
         STD_INPUT_HANDLE,
     };
+
+    /// Windows has no such signals
+    pub struct ChildSignals;
+
+    impl ChildSignals {
+        pub fn block() -> Self {
+            Self
+        }
+    }
 
     /// Waiting key presses can be seen in any console mode
     pub struct RawInput;

@@ -1,5 +1,6 @@
 use crate::commands::Cli;
 use crate::commands::edit::EditCommand;
+use crate::commands::load_read_config;
 use crate::commands::push::{print_plan, push_values, unknown_target, validate_plan};
 use crate::commands::set::{SetCommand, set_command};
 use crate::config::{Config, SecretConfig};
@@ -11,6 +12,8 @@ use fnox_core::expiry::{Expires, command_flags, entry_flags};
 use indexmap::IndexMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
+
+use crate::pending_input::uninterrupted;
 
 /// Replace secrets that expire soon, one after the other
 ///
@@ -70,8 +73,8 @@ struct Item {
     renew: bool,
     file: PathBuf,
     profile: String,
-    /// The entry in `file` when the questions began, to notice other edits
-    before: Option<serde_json::Value>,
+    /// What decides where the value goes, as it was before the first question
+    before: serde_json::Value,
 }
 
 impl Item {
@@ -125,9 +128,7 @@ impl RenewCommand {
         }
 
         if !std::io::stdin().is_terminal() {
-            return self
-                .renew_from_stdin(cli, &config, &targets, &items, expires)
-                .await;
+            return self.renew_from_stdin(cli, &targets, &items, expires).await;
         }
         if fnox_core::env::is_non_interactive() {
             return Err(FnoxError::Config(
@@ -156,7 +157,7 @@ impl RenewCommand {
                 continue;
             }
             match self
-                .renew_interactively(cli, &config, &targets, item, expires)
+                .renew_interactively(cli, &targets, item, expires)
                 .await?
             {
                 Outcome::Done => renewed += 1,
@@ -188,7 +189,7 @@ impl RenewCommand {
             })
         };
         let unsupported = |key: &str, secret: &SecretConfig| match unsupported(secret) {
-            Some(reason) => Ok(Some(reason)),
+            Some(reason) => Ok(Some(reason.to_string())),
             None => stored_elsewhere(cli, config, profiles, key, secret),
         };
         let mut selected: Vec<(&String, &SecretConfig, bool)> = Vec::new();
@@ -233,7 +234,7 @@ impl RenewCommand {
                     }
                 }
                 let (file, profile) = location(key, secret)?;
-                let before = snapshot(key, &file, &profile)?;
+                let before = snapshot(cli, config, profiles, targets, key, secret, &names)?;
                 Ok(Item {
                     key: key.clone(),
                     secret: secret.clone(),
@@ -250,7 +251,6 @@ impl RenewCommand {
     async fn renew_interactively(
         &self,
         cli: &Cli,
-        config: &Config,
         targets: &IndexMap<String, PushTargetConfig>,
         item: &Item,
         expires: Option<Expires>,
@@ -279,10 +279,7 @@ impl RenewCommand {
         // Asked before anything is written, so cancelling here changes nothing
         let expires = ask_expires(expires)?;
 
-        if !self
-            .put(cli, config, targets, item, &value, expires, true)
-            .await?
-        {
+        if !self.put(cli, targets, item, &value, expires, true).await? {
             return Ok(Outcome::Failed);
         }
         ask_revoked(cli, item)?;
@@ -292,7 +289,6 @@ impl RenewCommand {
     async fn renew_from_stdin(
         &self,
         cli: &Cli,
-        config: &Config,
         targets: &IndexMap<String, PushTargetConfig>,
         items: &[Item],
         expires: Option<Expires>,
@@ -329,10 +325,7 @@ impl RenewCommand {
         if value.is_empty() {
             return Err(FnoxError::Config("the piped value is empty".into()));
         }
-        if !self
-            .put(cli, config, targets, item, value, expires, false)
-            .await?
-        {
+        if !self.put(cli, targets, item, value, expires, false).await? {
             return report_failures(std::slice::from_ref(&item.key));
         }
         eprintln!(
@@ -352,30 +345,51 @@ impl RenewCommand {
     async fn put(
         &self,
         cli: &Cli,
-        config: &Config,
         targets: &IndexMap<String, PushTargetConfig>,
         item: &Item,
         value: &str,
         expires: Expires,
         can_retry: bool,
     ) -> Result<bool> {
-        if item.stored() {
-            // The whole entry is written back, so a change made while the prompts
-            // were open would be lost
-            if snapshot(&item.key, &item.file, &item.profile)? != item.before {
-                let message = format!(
-                    "'{}' was changed in {} in the meantime, so nothing was stored; run `{}` again",
+        let profiles = Config::get_profiles(cli.profile.as_slice());
+        // Prompts can stay open for long, so before each write, read the config
+        // again and stop if this secret or where it goes has changed
+        let read_again = |before: &serde_json::Value| -> Result<Config> {
+            let config = load_read_config(cli)?;
+            let secrets = config.get_secrets(&profiles)?;
+            let targets = config.get_targets(&profiles)?;
+            let now = match secrets.get(&item.key) {
+                Some(secret) => snapshot(
+                    cli,
+                    &config,
+                    &profiles,
+                    &targets,
+                    &item.key,
+                    secret,
+                    &item.targets,
+                )?,
+                None => serde_json::Value::Null,
+            };
+            if now != *before {
+                return Err(FnoxError::Config(format!(
+                    "the config of '{}' changed while fnox was asking, so nothing more was written; run `{}` again with the value",
                     item.key,
-                    item.file.display(),
                     command(cli, "renew", &item.key)
-                );
-                if !can_retry {
-                    return Err(FnoxError::Config(message));
-                }
-                eprintln!("{} {message}", console::style("error:").red().bold());
-                return Ok(false);
+                )));
             }
-            while let Err(err) = store(cli, config, item, value).await {
+            Ok(config)
+        };
+        let mut before = item.before.clone();
+
+        if item.stored() {
+            loop {
+                let config = match read_again(&before) {
+                    Ok(config) => config,
+                    Err(err) => return give_up(err, can_retry),
+                };
+                let Err(err) = store(cli, config, item, value).await else {
+                    break;
+                };
                 if !can_retry {
                     return Err(err);
                 }
@@ -396,10 +410,26 @@ impl RenewCommand {
             );
             // The new value is safe now, whatever happens to the pushes
             record_renewed(item, expires)?;
+            let config = load_read_config(cli)?;
+            if let Some(secret) = config.get_secrets(&profiles)?.get(&item.key) {
+                let targets = config.get_targets(&profiles)?;
+                before = snapshot(
+                    cli,
+                    &config,
+                    &profiles,
+                    &targets,
+                    &item.key,
+                    secret,
+                    &item.targets,
+                )?;
+            }
         }
 
         let mut names: Vec<&str> = item.targets.iter().map(String::as_str).collect();
         loop {
+            if let Err(err) = read_again(&before) {
+                return give_up(err, can_retry);
+            }
             let by_target = names
                 .iter()
                 .map(|name| (*name, vec![(item.key.as_str(), value)]))
@@ -465,8 +495,8 @@ impl RenewCommand {
 }
 
 /// Write the new value with the provider that the secret already uses
-async fn store(cli: &Cli, config: &Config, item: &Item, value: &str) -> Result<()> {
-    let config = EditCommand::config_for_file(cli, config.clone(), &item.file)?;
+async fn store(cli: &Cli, config: Config, item: &Item, value: &str) -> Result<()> {
+    let config = EditCommand::config_for_file(cli, config, &item.file)?;
     SetCommand::with_value(&item.key, value.to_string())
         .store_at(
             config,
@@ -479,14 +509,43 @@ async fn store(cli: &Cli, config: &Config, item: &Item, value: &str) -> Result<(
     Ok(())
 }
 
-/// The entry as its file has it now, without the flag that renewing itself changes
-fn snapshot(key: &str, file: &Path, profile: &str) -> Result<Option<serde_json::Value>> {
-    Config::target_secret(file, profile, key)?
-        .map(|mut secret| {
-            secret.revoke_old = false;
-            serde_json::to_value(secret)
-        })
-        .transpose()
+/// An error that ends this secret's renewal, but not that of the others when
+/// going through several
+fn give_up(err: FnoxError, interactive: bool) -> Result<bool> {
+    if !interactive {
+        return Err(err);
+    }
+    eprintln!("{} {err}", console::style("error:").red().bold());
+    Ok(false)
+}
+
+/// What decides where a new value goes: the entry, its provider's settings and
+/// its push targets. Leaves out `revoke_old`, which renewing itself changes.
+fn snapshot(
+    cli: &Cli,
+    config: &Config,
+    profiles: &[String],
+    targets: &IndexMap<String, PushTargetConfig>,
+    key: &str,
+    secret: &SecretConfig,
+    names: &[String],
+) -> Result<serde_json::Value> {
+    let (file, profile) = location(key, secret)?;
+    let write_config = EditCommand::config_for_file(cli, config.clone(), &file)?;
+    let mut entry = Config::target_secret(&file, &profile, key)?;
+    if let Some(entry) = &mut entry {
+        entry.revoke_old = false;
+    }
+    let providers = if secret.needs_provider() {
+        (
+            provider_settings(config, profiles, secret)?,
+            provider_settings(&write_config, std::slice::from_ref(&profile), secret)?,
+        )
+    } else {
+        (None, None)
+    };
+    let targets: Vec<_> = names.iter().map(|name| targets.get(name)).collect();
+    serde_json::to_value((&file, &profile, entry, providers, targets))
         .map_err(|err| FnoxError::Config(format!("Failed to read secret '{key}': {err}")))
 }
 
@@ -512,25 +571,37 @@ fn provider_settings(
 }
 
 /// A new value is stored with the settings of the file and profile that define
-/// the secret. Refuse when the active profile or directory overrides them, since
-/// it would go on reading the old value.
+/// the secret. Refuse when another profile is active or the directory overrides
+/// the provider: a read could then use another place and still return the old
+/// value. Comparing settings is not enough for profiles, since templates and
+/// secrets in them can differ.
 fn stored_elsewhere(
     cli: &Cli,
     config: &Config,
     profiles: &[String],
     key: &str,
     secret: &SecretConfig,
-) -> Result<Option<&'static str>> {
+) -> Result<Option<String>> {
     if !secret.needs_provider() {
         return Ok(None);
     }
     let (file, profile) = location(key, secret)?;
+    if profiles != std::slice::from_ref(&profile) {
+        return Ok(Some(format!(
+            "it is stored by profile '{profile}'; run `fnox{} renew {}`",
+            entry_flags(&cli.config, Some(&profile)),
+            crate::shell::posix_quote(key)
+        )));
+    }
     let write_config = EditCommand::config_for_file(cli, config.clone(), &file)?;
     let read = provider_settings(config, profiles, secret)?;
-    let write = provider_settings(&write_config, &[profile], secret)?;
-    Ok((read != write).then_some(
-        "the active profile or directory overrides the provider that it is stored with; renew it with the profile and in the directory that define it, or give this one its own entry",
-    ))
+    let write = provider_settings(&write_config, profiles, secret)?;
+    Ok((read != write).then(|| {
+        format!(
+            "this directory overrides the provider that it is stored with; run fnox renew where {} is",
+            file.display()
+        )
+    }))
 }
 
 /// Why `fnox renew` cannot replace this secret, if it can't
@@ -599,7 +670,12 @@ fn record_revoked(cli: &Cli, key: &str, secret: &SecretConfig) -> Result<()> {
     if secret.sync.as_ref().is_some_and(|sync| !sync.local_source) {
         let config = Config::load_smart_without_local_sync(&cli.config)?;
         let profiles = Config::get_profiles(cli.profile.as_slice());
-        if let Some(original) = config.get_secrets(&profiles)?.get(key) {
+        // Without the copy, the key can also name an unrelated secret. The copy
+        // has the reference of its original.
+        if let Some(original) = config.get_secrets(&profiles)?.get(key)
+            && original.provider() == secret.provider()
+            && original.value() == secret.value()
+        {
             let original = location(key, original)?;
             if !places.contains(&original) {
                 places.insert(0, original);
@@ -643,12 +719,11 @@ fn command(cli: &Cli, name: &str, key: &str) -> String {
 /// Ask for the new value; `None` skips the secret
 fn ask_value(cli: &Cli, item: &Item) -> Result<Option<String>> {
     loop {
-        let value = Input::new(format!("New value for {}", item.key))
+        let input = Input::new(format!("New value for {}", item.key))
             .description("Leave empty to skip")
             .prompt("Value: ")
-            .password(true)
-            .run()
-            .map_err(input_error)?;
+            .password(true);
+        let value = uninterrupted(|| input.run()).map_err(input_error)?;
         let value = value.trim();
         // The prompt ends at the first line break, even if that line is blank.
         // The second check is for a paste that arrives too slowly for the first
@@ -686,7 +761,7 @@ fn ask_expires(given: Option<Expires>) -> Result<Expires> {
         return Ok(expires);
     }
     let suggestion = one_year_after(fnox_core::expiry::today()).to_string();
-    let answer = Input::new("When does it expire?")
+    let input = Input::new("When does it expire?")
         .description("The date the page shows, or one year from today")
         .prompt("Date: ")
         .default_value(suggestion.clone())
@@ -697,9 +772,8 @@ fn ask_expires(given: Option<Expires>) -> Result<Expires> {
             date.parse::<Expires>()
                 .map(|_| ())
                 .map_err(|_| "Enter a date such as 2027-03-01")
-        })
-        .run()
-        .map_err(input_error)?;
+        });
+    let answer = uninterrupted(|| input.run()).map_err(input_error)?;
     let answer = answer.trim();
     let date = if answer.is_empty() {
         &suggestion
@@ -714,12 +788,11 @@ fn one_year_after(today: NaiveDate) -> NaiveDate {
 }
 
 fn confirm(question: &str) -> Result<bool> {
-    Confirm::new(question)
+    let prompt = Confirm::new(question)
         .affirmative("Yes")
         .negative("No")
-        .selected(false)
-        .run()
-        .map_err(input_error)
+        .selected(false);
+    uninterrupted(|| prompt.run()).map_err(input_error)
 }
 
 fn input_error(err: std::io::Error) -> FnoxError {

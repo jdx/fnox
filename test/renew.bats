@@ -392,26 +392,22 @@ $1
 TOML
 }
 
-@test "renew refuses a secret that the active profile reads from another place" {
+@test "renew stores a secret only with the profile that defines it" {
 	write_pass_config '
-[profiles.same]
-
-[profiles.prod.providers.pass]
-type = "password-store"
-prefix = "prod/"'
+[profiles.prod.secrets]
+OWN = { provider = "pass", value = "own" }'
 	cp fnox.toml before.toml
 
 	run "$FNOX_BIN" -P prod renew TOKEN --expires 2099-01-01 <<<"new"
 	assert_failure
-	assert_output --partial "overrides the provider"
+	assert_output --partial "stored by profile 'default'; run \`fnox renew TOKEN\`"
 	run diff before.toml fnox.toml
 	assert_success
 	assert_equal "$(ls "$PASS_DIR")" ""
 
-	# A profile that changes nothing about the provider is fine
-	run "$FNOX_BIN" -P same renew TOKEN --expires 2099-01-01 <<<"new"
+	run "$FNOX_BIN" -P prod renew OWN --expires 2099-01-01 <<<"new"
 	assert_success
-	assert_fnox_success -P same get TOKEN
+	assert_fnox_success -P prod get OWN
 	assert_output "new"
 }
 
@@ -454,7 +450,7 @@ STUB
 
 	run in_terminal renew TOKEN -- "new" "=2099-01-01"
 	assert_failure
-	assert_output --partial "was changed in"
+	assert_output --partial "changed while fnox was asking"
 	assert_equal "$(ls "$PASS_DIR")" ""
 	run cat fnox.toml
 	assert_output --partial 'value = "moved"'
@@ -511,5 +507,64 @@ TOML
 	refute_output --partial "revoke_old"
 	assert_fnox_success sync --local-file -p age --force
 	run cat fnox.toml fnox.local.toml
+	refute_output --partial "revoke_old"
+}
+
+@test "renew stops when the provider or a push target changed while it was asking" {
+	edit_on_open() {
+		printf "#!/bin/sh\nsed '%s' fnox.toml >edited.toml && mv edited.toml fnox.toml\n" "$1" >"$STUB_DIR/xdg-open"
+		cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
+	}
+
+	write_pass_config ''
+	edit_on_open 's|dev/|other/|'
+	run in_terminal renew TOKEN -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "changed while fnox was asking"
+	assert_equal "$(ls "$PASS_DIR")" ""
+
+	write_config 'API_KEY = { url = "https://example.com", push = ["gh"] }'
+	edit_on_open 's|\["gh"\]|["gh-prod"]|'
+	run in_terminal renew API_KEY -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "changed while fnox was asking"
+
+	write_config 'API_KEY = { url = "https://example.com", push = ["gh"] }'
+	edit_on_open 's|jdx/fnox|jdx/other|'
+	run in_terminal renew API_KEY -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "changed while fnox was asking"
+	[ ! -e "$STUB_LOG" ]
+	run cat fnox.toml
+	refute_output --partial "2099-01-01"
+}
+
+@test "renew does not store a value again over an entry edited after a failure" {
+	write_pass_config ''
+	# Edits the entry as part of the write that fails
+	sed -i.bak 's|echo "store is locked" >&2|sed "s/value = .mail./value = \\"moved\\"/" fnox.toml >edited.toml; mv edited.toml fnox.toml|' "$STUB_DIR/pass"
+
+	PASS_FAIL_ONCE=1 run in_terminal renew TOKEN -- "new" "=2099-01-01" "y"
+	assert_failure
+	assert_output --partial "Try to store it again?"
+	assert_output --partial "changed while fnox was asking"
+	assert_equal "$(ls "$PASS_DIR")" ""
+	run cat fnox.toml
+	assert_output --partial 'value = "moved"'
+}
+
+@test "renew --revoked leaves a different secret behind a local copy alone" {
+	write_pass_config '
+[profiles.prod.secrets]
+TOKEN = { provider = "pass", value = "prod-mail", revoke_old = true }'
+	cat >fnox.local.toml <<'TOML'
+[secrets]
+TOKEN = { provider = "pass", value = "mail", revoke_old = true, sync = { provider = "pass", value = "mail" } }
+TOML
+
+	assert_fnox_success -P prod renew TOKEN --revoked
+	run grep -c revoke_old fnox.toml
+	assert_output "1"
+	run cat fnox.local.toml
 	refute_output --partial "revoke_old"
 }
