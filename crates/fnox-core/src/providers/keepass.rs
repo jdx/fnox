@@ -607,9 +607,14 @@ impl crate::providers::Provider for KeePassProvider {
     async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let (entry_path, field) = Self::parse_reference(key);
         check_writable_field(field)?;
-        // A new database has no canonical path yet
-        let database =
-            std::fs::canonicalize(&self.database_path).unwrap_or(self.database_path.clone());
+        let path = &self.database_path;
+        let database = std::fs::canonicalize(path)
+            // A write creates a missing database, so only its directory can be looked up
+            .or_else(|e| match (path.parent(), path.file_name()) {
+                (Some(dir), Some(name)) => Ok(std::fs::canonicalize(dir)?.join(name)),
+                _ => Err(e),
+            })
+            .unwrap_or_else(|_| path.clone());
         Ok(WriteTarget {
             entry: format!("{:?}", (database, entry_path)),
             field: Some(field.to_string()),
@@ -894,6 +899,8 @@ mod tests {
             provider.write_target("db").await.unwrap()
         };
         assert_eq!(target("a.kdbx").await, target("sub/../a.kdbx").await);
+        assert_eq!(target("new.kdbx").await, target("sub/../new.kdbx").await);
+        assert_ne!(target("new.kdbx").await, target("sub/new.kdbx").await);
     }
 
     #[test]
