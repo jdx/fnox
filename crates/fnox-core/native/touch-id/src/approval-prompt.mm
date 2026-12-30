@@ -40,9 +40,8 @@ constexpr CFTimeInterval kTextShimmerLeadIn = 0.8;
 constexpr CFTimeInterval kTextShimmerSweep = 1.8;
 constexpr CFTimeInterval kTextShimmerRest = 5.2;
 constexpr CFTimeInterval kTextShimmerCycle = kTextShimmerSweep + kTextShimmerRest;
-// How long to wait for the user to bring the approval panel to the front. When fnox is
-// spawned from a background process, macOS may refuse to activate Fnox.app, so the user
-// has to find and click the panel themselves.
+// How long to wait for the approval panel to get keyboard focus. The panel can take focus
+// without activating Fnox.app, but if macOS withholds it the user has to click the panel.
 constexpr auto kApprovalReadinessTimeout = std::chrono::seconds(120);
 constexpr auto kApprovalReactivationInterval = std::chrono::seconds(1);
 
@@ -564,8 +563,11 @@ void SetApprovalGlassTransition(NSPanel* panel, BOOL transitioning) {
 }
 
 NSPanel* RequestPanel(CGFloat width, CGFloat height, NSString* title) {
+  // Non-activating, so the panel can take keyboard focus when macOS refuses to activate
+  // Fnox.app because fnox was not launched by the frontmost app.
   NSPanel* panel = [[FnoxApprovalPanel alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
-                                                        styleMask:NSWindowStyleMaskTitled
+                                                        styleMask:NSWindowStyleMaskTitled |
+                                                                  NSWindowStyleMaskNonactivatingPanel
                                                           backing:NSBackingStoreBuffered
                                                             defer:NO];
   panel.titleVisibility = NSWindowTitleHidden;
@@ -1498,13 +1500,14 @@ static bool ShowApprovalPromptImpl(const RunOptions& options, std::string_view r
       // Retry activation only during the initial wait window, so a prompt the caller has
       // abandoned does not keep surfacing indefinitely.
       const auto now = std::chrono::steady_clock::now();
-      if (!NSApp.isActive && now < reactivationDeadline && now >= nextReactivation) {
-        // Keep asking: macOS may grant activation once the app is eligible.
+      if (!panel.isKeyWindow && now < reactivationDeadline && now >= nextReactivation) {
+        // Keep asking: macOS may grant focus once the app is eligible.
         [NSApp activate];
         [panel makeKeyAndOrderFront:nil];
         nextReactivation = std::chrono::steady_clock::now() + kApprovalReactivationInterval;
       }
-      readiness = (NSApp.isActive && panel.isKeyWindow && panel.isVisible && panel.alphaValue > 0)
+      // Keyboard focus is what matters: a non-activating panel does not need an active app.
+      readiness = (panel.isKeyWindow && panel.isVisible && panel.alphaValue > 0)
                       ? fnox::ApprovalReadinessStatus::kReady
                       : fnox::ApprovalReadinessStatus::kWaiting;
       if (readiness == fnox::ApprovalReadinessStatus::kWaiting) {
