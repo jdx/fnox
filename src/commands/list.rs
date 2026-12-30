@@ -1,5 +1,5 @@
 use crate::commands::Cli;
-use crate::config::Config;
+use crate::config::{Config, SecretConfig};
 use crate::error::Result;
 use chrono::NaiveDate;
 use fnox_core::expiry::ExpiryStatus;
@@ -25,6 +25,7 @@ use tabled::{Table, Tabled};
     example("fnox list --sources", header = "Show which file defines each secret"),
     example("fnox -P production list", header = "List another profile's secrets"),
     example("fnox list --values", header = "Resolve and show values"),
+    example("fnox list --due", header = "Show the secrets to renew, soonest first"),
     after_long_help = "See also:\n- Config files: https://fnox.jdx.dev/guide/config-files"
 )]
 pub struct ListCommand {
@@ -43,21 +44,37 @@ pub struct ListCommand {
     /// Output secret keys for shell completion (one per line)
     #[usage(long, hide)]
     pub complete: bool,
+
+    /// Show only secrets whose `expires` date is due, soonest first
+    ///
+    /// A secret is due from `expires_warn_days` before its date, 14 unless the
+    /// secret or the config sets it, and stays due once the date has passed.
+    #[usage(long)]
+    pub due: bool,
 }
 
 /// What `expires` dates are compared against
 #[derive(Clone, Copy)]
-struct Due {
+struct Due<'a> {
     today: NaiveDate,
-    warn_days: u32,
+    config: &'a Config,
+}
+
+impl Due<'_> {
+    /// Where the secret stands relative to its `expires` date, if it has one
+    fn status(self, secret: &SecretConfig) -> Option<ExpiryStatus> {
+        secret
+            .expires
+            .map(|expires| expires.status(self.today, self.config.expires_warn_days(secret)))
+    }
 }
 
 /// The secret's `expires` date, with how far away it is once it is due
-fn expires_cell(secret_config: &crate::config::SecretConfig, due: Due) -> String {
-    let Some(expires) = secret_config.expires else {
+fn expires_cell(secret_config: &SecretConfig, due: Due<'_>) -> String {
+    let (Some(expires), Some(status)) = (secret_config.expires, due.status(secret_config)) else {
         return String::new();
     };
-    match expires.status(due.today, due.warn_days) {
+    match status {
         ExpiryStatus::Later { .. } => expires.to_string(),
         ExpiryStatus::Expired { .. } => format!("{expires} (expired)"),
         ExpiryStatus::Today => format!("{expires} (today)"),
@@ -159,8 +176,20 @@ impl ListCommand {
             return Ok(());
         }
 
+        let due = Due {
+            today: fnox_core::expiry::today(),
+            config: &config,
+        };
+
         // Preserve insertion order from IndexMap
-        let keys: Vec<_> = profile_secrets.keys().collect();
+        let mut keys: Vec<_> = profile_secrets.keys().collect();
+        if self.due {
+            keys.retain(|key| {
+                due.status(&profile_secrets[*key])
+                    .is_some_and(ExpiryStatus::is_due)
+            });
+            keys.sort_by_key(|key| profile_secrets[*key].expires);
+        }
 
         // Handle completion mode
         if self.complete {
@@ -170,14 +199,34 @@ impl ListCommand {
             return Ok(());
         }
 
-        // Resolve secrets if values are requested
+        if keys.is_empty() {
+            println!(
+                "No secrets are due in profiles '{}'",
+                Config::display_profiles(&profile)
+            );
+            return Ok(());
+        }
+
+        // Resolve secrets if values are requested, and with `--due` only the
+        // ones shown and what they depend on
         let resolved_values = if self.values {
+            let to_resolve = if self.due {
+                let roots: Vec<String> = keys.iter().map(|key| (*key).clone()).collect();
+                crate::secret_resolver::dependency_closure(
+                    &config,
+                    &profile,
+                    &profile_secrets,
+                    &roots,
+                )?
+            } else {
+                profile_secrets.clone()
+            };
             Some(
                 crate::daemon::resolve_batch(
                     cli,
                     &config,
                     &profile,
-                    &profile_secrets,
+                    &to_resolve,
                     crate::daemon::Purpose::ListValues,
                     true,
                 )
@@ -187,10 +236,6 @@ impl ListCommand {
             None
         };
 
-        let due = Due {
-            today: fnox_core::expiry::today(),
-            warn_days: config.expires_warn_days(),
-        };
         if self.values && self.sources {
             self.display_with_values_and_sources(
                 &keys,
@@ -214,10 +259,7 @@ impl ListCommand {
         Ok(())
     }
 
-    fn get_source_type_and_provider_key(
-        &self,
-        secret_config: &crate::config::SecretConfig,
-    ) -> (String, String) {
+    fn get_source_type_and_provider_key(&self, secret_config: &SecretConfig) -> (String, String) {
         let (base_type, provider_key) = if let Some(provider) = secret_config.provider() {
             let pk = secret_config.value().unwrap_or("");
             let pk_display = if secret_config.provider_without_value() {
@@ -248,8 +290,8 @@ impl ListCommand {
     fn display_basic(
         &self,
         keys: &[&String],
-        profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
-        due: Due,
+        profile_secrets: &IndexMap<String, SecretConfig>,
+        due: Due<'_>,
     ) -> Result<()> {
         let mut rows = Vec::new();
         for key in keys {
@@ -278,8 +320,8 @@ impl ListCommand {
     fn display_with_sources(
         &self,
         keys: &[&String],
-        profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
-        due: Due,
+        profile_secrets: &IndexMap<String, SecretConfig>,
+        due: Due<'_>,
     ) -> Result<()> {
         let mut rows = Vec::new();
         for key in keys {
@@ -314,8 +356,8 @@ impl ListCommand {
     fn display_with_values(
         &self,
         keys: &[&String],
-        profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
-        due: Due,
+        profile_secrets: &IndexMap<String, SecretConfig>,
+        due: Due<'_>,
         resolved_values: &IndexMap<String, Option<String>>,
     ) -> Result<()> {
         let mut rows = Vec::new();
@@ -353,8 +395,8 @@ impl ListCommand {
     fn display_with_values_and_sources(
         &self,
         keys: &[&String],
-        profile_secrets: &indexmap::IndexMap<String, crate::config::SecretConfig>,
-        due: Due,
+        profile_secrets: &IndexMap<String, SecretConfig>,
+        due: Due<'_>,
         resolved_values: &IndexMap<String, Option<String>>,
     ) -> Result<()> {
         let mut rows = Vec::new();
@@ -399,8 +441,8 @@ impl ListCommand {
         &self,
         rows: Vec<T>,
         keys: &[&String],
-        profile_secrets: &IndexMap<String, crate::config::SecretConfig>,
-        due: Due,
+        profile_secrets: &IndexMap<String, SecretConfig>,
+        due: Due<'_>,
     ) -> Result<()> {
         let mut table = Table::new(rows);
         table.with(Style::empty());
@@ -437,7 +479,7 @@ impl ListCommand {
                 entry.url.as_deref(),
                 entry.source_profile.as_deref(),
                 due.today,
-                due.warn_days,
+                due.config.expires_warn_days(entry),
             ) {
                 eprintln!("{} {}", console::style("warning:").yellow().bold(), message);
             }

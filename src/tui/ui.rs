@@ -180,11 +180,10 @@ fn render_secrets(app: &mut App, frame: &mut Frame, area: Rect) {
     let mark_read_only = app.secrets.values().any(|secret| secret.is_read_only());
     // Nor does the expiry column, which shows only dates that are due
     let today = fnox_core::expiry::today();
-    let warn_days = app.config.expires_warn_days();
     let expiry_status = |secret: &crate::config::SecretConfig| {
         secret
             .expires
-            .map(|expires| expires.status(today, warn_days))
+            .map(|expires| expires.status(today, app.config.expires_warn_days(secret)))
             .filter(|status| status.is_due())
     };
     let mark_expiry = app
@@ -611,7 +610,10 @@ fn render_secret_detail(app: &App, frame: &mut Frame, secret_key: &str) {
 
         // Expires
         if let Some(expires) = config.expires {
-            let status = expires.status(fnox_core::expiry::today(), app.config.expires_warn_days());
+            let status = expires.status(
+                fnox_core::expiry::today(),
+                app.config.expires_warn_days(config),
+            );
             let style = match status {
                 ExpiryStatus::Expired { .. } | ExpiryStatus::Today => {
                     Style::default().fg(Colors::red())

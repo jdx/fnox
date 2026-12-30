@@ -525,6 +525,11 @@ pub struct SecretConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<crate::expiry::Expires>,
 
+    /// How many days before `expires` fnox starts warning about this secret,
+    /// instead of the top-level `expires_warn_days`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_warn_days: Option<u32>,
+
     /// What to do if the secret is missing (error, warn, or ignore)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_missing: Option<IfMissing>,
@@ -2870,9 +2875,12 @@ impl Config {
             .unwrap_or(false)
     }
 
-    /// How many days before a secret's `expires` date to start warning
-    pub fn expires_warn_days(&self) -> u32 {
-        self.expires_warn_days
+    /// How many days before `secret`'s `expires` date to start warning: its own
+    /// `expires_warn_days`, else the top-level one
+    pub fn expires_warn_days(&self, secret: &SecretConfig) -> u32 {
+        secret
+            .expires_warn_days
+            .or(self.expires_warn_days)
             .unwrap_or(crate::expiry::DEFAULT_WARN_DAYS)
     }
 
@@ -3540,8 +3548,11 @@ impl Config {
             }
         }
 
-        // Check that there's at least one provider if there are any secrets
-        if self.providers.is_empty() && self.profiles.is_empty() && !self.secrets.is_empty() {
+        // Check that there's at least one provider if any secret is read from one
+        if self.providers.is_empty()
+            && self.profiles.is_empty()
+            && self.secrets.values().any(SecretConfig::needs_provider)
+        {
             issues.push(ValidationIssue::with_help(
                 "No providers configured",
                 "Add at least one provider to fnox.toml",
@@ -3675,6 +3686,7 @@ impl SecretConfig {
             description: None,
             url: None,
             expires: None,
+            expires_warn_days: None,
             if_missing: None,
             default: None,
             provider: None,
@@ -3701,6 +3713,16 @@ impl SecretConfig {
             max_cache_ttl: None,
             forward_only: false,
         }
+    }
+
+    /// Whether the entry holds or names a value that a provider serves. One that
+    /// only has a `default`, or only records things such as `url`, `expires` and
+    /// `push`, works without any provider.
+    pub fn needs_provider(&self) -> bool {
+        self.provider.is_some()
+            || self.value.is_some()
+            || self.source.is_some()
+            || self.sync.is_some()
     }
 
     /// Effective env injection mode for this secret.
@@ -3763,6 +3785,9 @@ impl SecretConfig {
         }
         if let Some(expires) = self.expires {
             inline.insert("expires", expires.to_toml_value());
+        }
+        if let Some(days) = self.expires_warn_days {
+            inline.insert("expires_warn_days", toml_edit::Value::from(i64::from(days)));
         }
         if let Some(ref default) = self.default {
             inline.insert("default", toml_edit::Value::from(default.as_str()));
@@ -3864,6 +3889,12 @@ impl SecretConfig {
         if !expires_unchanged {
             set_or_remove(table, "expires", expires);
         }
+        set_or_remove(
+            table,
+            "expires_warn_days",
+            self.expires_warn_days
+                .map(|days| Value::from(i64::from(days))),
+        );
         set_or_remove(table, "default", self.default.as_deref().map(Value::from));
         set_or_remove(
             table,

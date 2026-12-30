@@ -1032,7 +1032,10 @@ impl SetCommand {
             secret_value.is_some()
                 && expires.is_none()
                 && recorded
-                    .status(fnox_core::expiry::today(), config.expires_warn_days())
+                    .status(
+                        fnox_core::expiry::today(),
+                        config.expires_warn_days(&secret_config),
+                    )
                     .is_due()
         });
 

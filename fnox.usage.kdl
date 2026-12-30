@@ -828,11 +828,19 @@ See also:
     flag "-s --sources" help="Add a column with the config file that defines each secret"
     flag "-V --values" help="Resolve and show each secret's value"
     flag --complete help="Output secret keys for shell completion (one per line)" hide=#true
+    flag --due help="Show only secrets whose `expires` date is due, soonest first" {
+        long_help #"""
+Show only secrets whose `expires` date is due, soonest first
+
+A secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed.
+"""#
+    }
     flag "-h --help" help="Print help" action=help builtin=#true
     example "fnox list" header="List secrets"
     example "fnox list --sources" header="Show which file defines each secret"
     example "fnox -P production list" header="List another profile's secrets"
     example "fnox list --values" header="Resolve and show values"
+    example "fnox list --due" header="Show the secrets to renew, soonest first"
 }
 cmd mcp help="Serve secrets to AI agents over the Model Context Protocol" {
     long_help #"""

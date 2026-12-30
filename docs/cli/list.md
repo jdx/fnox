@@ -18,6 +18,10 @@ Prints a table of the secrets in the merged config: each key, where its value co
 - **`-f --full`** — Show provider keys in full instead of truncating them at 40 characters
 - **`-s --sources`** — Add a column with the config file that defines each secret
 - **`-V --values`** — Resolve and show each secret's value
+- **`--due`** — Show only secrets whose `expires` date is due, soonest first
+
+  A secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed.
+
 - **`-h --help`** — Print help
 
 ## Examples
@@ -44,6 +48,12 @@ fnox -P production list
 
 ```sh
 fnox list --values
+```
+
+**Show the secrets to renew, soonest first**
+
+```sh
+fnox list --due
 ```
 
 ## See also

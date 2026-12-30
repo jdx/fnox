@@ -378,7 +378,7 @@ EOF2
 
 	# An explicit path skips the parent directories, so the config stays non-root
 	assert_fnox_success -c "$FNOX_CONFIG_FILE" check
-	assert_output --partial "No providers configured"
+	assert_output --partial "Configuration is healthy"
 }
 
 @test "fnox check fails a required secret when the default provider cannot be found" {
