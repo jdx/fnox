@@ -1968,7 +1968,9 @@ async fn process_request(
                     req.non_interactive,
                 );
                 let config = Config::load_smart(&req.config)?;
-                let Some(mut secret_config) = config.get_secret(&req.profile, &req.key)?.cloned()
+                // StoreResolved keys the cache on `get_secrets()`, which applies the
+                // top-level `env` default. Use the same entry so the keys match.
+                let Some(secret_config) = config.get_effective_secret(&req.profile, &req.key)?
                 else {
                     return Ok(Response::Resolved {
                         values: [(req.key, None)].into_iter().collect(),
@@ -1978,9 +1980,6 @@ async fn process_request(
                         fallbacks: Vec::new(),
                     });
                 };
-                // StoreResolved keys the cache on `get_secrets()`, which applies the
-                // top-level `env` default. Do the same here so the keys match.
-                config.apply_env_default(&mut secret_config);
                 let batch_req = ResolveBatchRequest {
                     cwd: req.cwd,
                     config: req.config,

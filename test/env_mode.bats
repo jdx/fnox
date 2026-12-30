@@ -194,3 +194,31 @@ EOF
 	assert_success
 	assert_output "global-value"
 }
+
+@test "fnox set on a global secret in a project with a default provider keeps the limit" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+default_provider = "plain"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+GLOBAL_EXAMPLE = { value = "global-value" }
+EOF
+	printf 'root = true\nenv = true\n' >fnox.toml
+
+	run "$FNOX_BIN" set GLOBAL_EXAMPLE --description "for this project"
+	assert_success
+	run grep GLOBAL_EXAMPLE fnox.toml
+	assert_success
+
+	run "$FNOX_BIN" export
+	assert_success
+	refute_output --partial "global-value"
+	run "$FNOX_BIN" exec -- printenv GLOBAL_EXAMPLE
+	assert_success
+	assert_output "global-value"
+}

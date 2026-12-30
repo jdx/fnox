@@ -2999,12 +2999,28 @@ impl Config {
     /// or the global config's if the secret comes from there and that is stricter.
     ///
     /// [`Self::get_secret`] returns the raw config entry (callers such as `set`
-    /// write it back), so code that needs the effective secret must call this.
-    pub fn apply_env_default(&self, secret: &mut SecretConfig) {
+    /// write it back), so code that needs the effective secret must use
+    /// [`Self::get_effective_secret`].
+    fn apply_env_default(&self, secret: &mut SecretConfig) {
         if secret.env.is_none() {
             secret.env = self.env.max(secret.env_limit);
             secret.inherited_env = secret.env.is_some();
         }
+    }
+
+    /// The entry [`Self::get_secrets`] has for `key`, without failing on other
+    /// secrets' names. Like [`Self::get_secret`], this is `None` for a name
+    /// that is only listed for forwarding.
+    pub fn get_effective_secret(
+        &self,
+        profiles: &[String],
+        key: &str,
+    ) -> Result<Option<SecretConfig>> {
+        if self.get_secret(profiles, key)?.is_none() {
+            return Ok(None);
+        }
+        let mut secrets = self.get_secrets_unvalidated(profiles, Settings::get().no_defaults)?;
+        Ok(secrets.shift_remove(key))
     }
 
     /// Look up a single secret by key without cloning the secrets map.
@@ -3765,11 +3781,16 @@ impl SecretConfig {
     }
 
     /// Whether this entry reads its value from where `other` does. The
-    /// `default` counts only when there is no `value` to read first.
+    /// `default` counts only when there is no `value` to read first. A `value`
+    /// without a `provider` matches any, since `fnox set` writes the default
+    /// provider into the copy it makes.
     fn has_same_source(&self, other: &Self) -> bool {
-        self.provider() == other.provider()
-            && self.value() == other.value()
-            && (self.value().is_some() || self.default == other.default)
+        let same_provider = self.provider() == other.provider();
+        if self.value().is_none() {
+            return same_provider && other.value().is_none() && self.default == other.default;
+        }
+        self.value() == other.value()
+            && (same_provider || self.provider().is_none() || other.provider().is_none())
     }
 
     /// Return a copy that will resolve to the original provider value,
@@ -5860,7 +5881,7 @@ DEV_INHERITED = { provider = "plain", value = "d" }
     }
 
     #[test]
-    fn test_apply_env_default_matches_get_secrets() {
+    fn test_get_effective_secret_matches_get_secrets() {
         let toml_input = r#"
 env = "exec"
 
@@ -5872,8 +5893,8 @@ HIDDEN = { provider = "plain", value = "c", env = false }
         let profiles = ["default".to_string()];
         let all = parsed.get_secrets(&profiles).unwrap();
         for key in ["INHERITED", "HIDDEN"] {
-            let mut single = parsed.get_secret(&profiles, key).unwrap().unwrap().clone();
-            parsed.apply_env_default(&mut single);
+            let single = parsed.get_effective_secret(&profiles, key).unwrap();
+            let single = single.unwrap();
             assert_eq!(
                 serde_json::to_string(&single).unwrap(),
                 serde_json::to_string(&all[key]).unwrap(),
@@ -5951,6 +5972,8 @@ HIDDEN = { provider = "plain", value = "c", env = false }
                 r#"provider = "op", value = "ref", env = true"#,
                 Shell,
             ),
+            // One side names the provider and the other relies on the default
+            ("true", r#"value = "ref""#, Exec),
             // The project's own secret of that name
             ("true", r#"provider = "op", value = "other""#, Shell),
             ("true", r#"provider = "age", value = "ref""#, Shell),
@@ -5965,10 +5988,14 @@ HIDDEN = { provider = "plain", value = "c", env = false }
                     "env = {project_env}\n[{table}]\nG = {{ {copy} }}"
                 ))
                 .unwrap();
-                let secrets = Config::merge_configs(global, project)
-                    .unwrap()
-                    .get_secrets_with_no_defaults(&["dev".to_string()], false)
+                let merged = Config::merge_configs(global, project).unwrap();
+                let profiles = ["dev".to_string()];
+                let secrets = merged
+                    .get_secrets_with_no_defaults(&profiles, false)
                     .unwrap();
+                // The daemon looks up one secret and stores under all of them
+                let single = merged.get_effective_secret(&profiles, "G").unwrap();
+                assert_eq!(single.unwrap().env_mode(), expected, "[{table}] {copy}");
                 assert_eq!(
                     secrets["G"].env_mode(),
                     expected,
