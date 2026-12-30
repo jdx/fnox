@@ -384,12 +384,13 @@ fn ruleset(policy: &SandboxPolicy, dir: &Path) -> Result<OwnedFd> {
     let read: BitFlags<AccessFs> = AccessFs::ReadFile | AccessFs::Execute;
     let device: BitFlags<AccessFs> = AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev;
 
-    // Hidden by the policy: the config, credentials and sandbox_deny_read.
+    // Hidden by the policy: the config, credentials and sandbox_deny_read. A
+    // missing one counts too: granting the directory it would be in as a whole
+    // would let the command read it once something creates it.
     let denied: Vec<PathBuf> = policy
         .hide
         .iter()
         .map(|hidden| hidden.path.clone())
-        .filter(|path| path.exists())
         .collect();
     let mut hidden = denied.clone();
     hidden.extend(ALWAYS_HIDDEN.iter().map(PathBuf::from));
@@ -1691,19 +1692,10 @@ mod tests {
         };
         let narrow = policy("target");
         assert_eq!(narrow.writable, [project.join("target")]);
-        assert_eq!(
-            narrow.hide,
-            [
-                HiddenPath {
-                    path: project.join("fnox.toml"),
-                    is_dir: false
-                },
-                HiddenPath {
-                    path: project.join("secrets"),
-                    is_dir: true
-                }
-            ]
-        );
+        for (path, is_dir) in [("fnox.toml", false), ("secrets", true)] {
+            let path = project.join(path);
+            assert!(narrow.hide.contains(&HiddenPath { path, is_dir }));
+        }
         check_writable(&narrow).unwrap();
         let error = check_writable(&policy(".")).unwrap_err().to_string();
         assert!(error.contains("fnox.toml"), "{error}");

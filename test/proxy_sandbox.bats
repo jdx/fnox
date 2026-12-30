@@ -543,7 +543,7 @@ _wait_for() {
 	wait "$pid" || code=$?
 	run cat out
 	assert_equal "$code" 1
-	assert_output --partial "fnox.toml was replaced or removed while the command ran"
+	assert_output --partial "fnox.toml was created, replaced or removed while the command ran"
 	refute_line "finished"
 	assert_file_not_exists fnox.local.toml
 }
@@ -564,4 +564,50 @@ _wait_for() {
 	assert_equal "$code" 1
 	assert_output --partial "its directory was removed"
 	refute_line "finished"
+}
+
+@test "proxy run --sandbox hides credential files that are created meanwhile" {
+	_require_sandbox
+	# A home outside the project, which the command can't write.
+	mkdir -p home/.docker home/links project
+	mv fnox.toml decoy.txt project/
+	ln -s links/npmrc home/.npmrc
+	cd project
+	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch started
+		while [ ! -e created ]; do sleep 0.1; done
+		cat ../home/notes.txt
+		set -- .netrc .npmrc links/npmrc .docker/config.json .config/gh/hosts.yml .aws/credentials
+		# fnox needs a moment to notice.
+		for _ in $(seq 100); do
+			(cd ../home && cat "$@") 2>/dev/null | grep -q . || break
+			sleep 0.1
+		done
+		for file in "$@"; do
+			cat "../home/$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
+		done
+		echo finished
+	' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	# fnox leaves no placeholder in the home directory.
+	run find ../home -mindepth 1 -not -name links -not -name .npmrc -not -name .docker
+	refute_output --regexp 'netrc|config|aws'
+	echo notes-contents >../home/notes.txt
+	echo created-netrc >../home/.netrc
+	echo created-npmrc >../home/links/npmrc
+	echo created-docker >../home/.docker/config.json
+	mkdir -p ../home/.config/gh ../home/.aws
+	echo created-gh >../home/.config/gh/hosts.yml
+	echo created-aws >../home/.aws/credentials
+	touch created
+	wait "$pid" || fail "the command failed: $(cat out)"
+	run cat out
+	assert_line "notes-contents"
+	assert_line "finished"
+	refute_output --partial "created-"
+	refute_output --partial "readable"
+	run cat ../home/.netrc ../home/.aws/credentials
+	assert_line "created-netrc"
+	assert_line "created-aws"
 }

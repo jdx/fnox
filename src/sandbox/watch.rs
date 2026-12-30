@@ -10,15 +10,17 @@
 //! No unprivileged mechanism denies access by path instead: Landlock can only
 //! grant access, to files that already exist. So fnox looks at each path the
 //! way the sandbox sees it, and mounts over a replacement as soon as it
-//! appears. A command that is waiting for that moment can still win the race.
+//! appears. The same goes for a hidden path that did not exist when the
+//! command started, once something creates it. A command that is waiting for that moment can still win the race.
 //! If fnox can't look or mount, it stops the command.
 
 use super::processes::{children, is_gone};
 use super::{
-    MountPoint, SANDBOX_DIR, SandboxPolicy, hidden_mounts, mask_target, mount_point,
+    Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, hidden_masks, mask_target, mount_point,
     read_only_mounts, writable_mount_target,
 };
-use std::ffi::CString;
+use std::collections::HashSet;
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -64,12 +66,15 @@ pub struct Protections(Vec<Protection>);
 
 impl Protections {
     pub(super) fn new(policy: &SandboxPolicy) -> Self {
-        let mut protections: Vec<Protection> = hidden_mounts(policy)
+        let mut protections: Vec<Protection> = hidden_masks(policy)
             .into_iter()
-            .map(|(path, _)| Protection {
-                keep: writable_mount_target(&path, policy).is_some(),
-                path,
-                kind: Kind::Hidden,
+            .map(|mask| {
+                let (Mask::Mount(path, _) | Mask::WhenCreated(path)) = mask;
+                Protection {
+                    keep: writable_mount_target(&path, policy).is_some(),
+                    path,
+                    kind: Kind::Hidden,
+                }
             })
             .collect();
         for (path, exists) in read_only_mounts(policy) {
@@ -107,6 +112,7 @@ impl Protections {
             .name("fnox-sandbox-watch".to_string())
             .spawn(move || {
                 let mut watcher = Watcher {
+                    names: names_in(&self.0),
                     protections: self.0,
                     stopped,
                     placeholders: Vec::new(),
@@ -159,6 +165,8 @@ impl Drop for Watch {
 
 struct Watcher {
     protections: Vec<Protection>,
+    /// The names of the protected paths and of the directories they are in.
+    names: HashSet<OsString>,
     /// Reaches its end when the watch is dropped.
     stopped: UnixStream,
     /// Placeholder files made for paths that went missing.
@@ -192,8 +200,8 @@ impl Watcher {
                 let path = &protection.path;
                 let failed = |error: io::Error| {
                     io::Error::other(format!(
-                        "{} was replaced or removed while the command ran, and fnox could not protect it in \
-                         the sandbox again, so it stopped the command: {error}",
+                        "{} was created, replaced or removed while the command ran, and fnox could not \
+                         protect it in the sandbox, so it stopped the command: {error}",
                         path.display()
                     ))
                 };
@@ -202,7 +210,7 @@ impl Watcher {
                     Seen::Exposed(file) => {
                         match view.protect(&file, protection.kind) {
                             Ok(()) => {
-                                tracing::debug!(path = %path.display(), "protected a replaced path in the sandbox again")
+                                tracing::debug!(path = %path.display(), "protected a new or replaced path in the sandbox")
                             }
                             // It was replaced or removed once more before the
                             // mount, so look at what is there now.
@@ -282,26 +290,36 @@ impl Watcher {
         }
     }
 
-    /// Watches the directories that hold the protected paths. Adding one
-    /// again changes nothing, unless it was replaced.
+    /// Watches the directories that hold the protected paths, or the nearest
+    /// one that exists. Adding one again changes nothing, unless it was
+    /// replaced.
     fn add_watches(&self, events: &OwnedFd) {
         let mask = libc::IN_CREATE
             | libc::IN_DELETE
             | libc::IN_MOVED_FROM
             | libc::IN_MOVED_TO
             | libc::IN_ONLYDIR;
+        let mut watched = HashSet::new();
         for protection in &self.protections {
-            if let Some(parent) = protection.path.parent()
-                && let Ok(parent) = CString::new(parent.as_os_str().as_bytes())
-            {
-                // SAFETY: `parent` is a C string that outlives the call.
-                unsafe { libc::inotify_add_watch(events.as_raw_fd(), parent.as_ptr(), mask) };
+            for parent in protection.path.ancestors().skip(1) {
+                if !watched.insert(parent) {
+                    break;
+                }
+                let Ok(name) = CString::new(parent.as_os_str().as_bytes()) else {
+                    break;
+                };
+                // SAFETY: `name` is a C string that outlives the call.
+                let added =
+                    unsafe { libc::inotify_add_watch(events.as_raw_fd(), name.as_ptr(), mask) };
+                if added >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::NotFound {
+                    break;
+                }
             }
         }
     }
 
-    /// Waits for an event or `timeout`. Returns whether the watch has been
-    /// dropped.
+    /// Waits for an event that may concern a protected path, or `timeout`.
+    /// Returns whether the watch has been dropped.
     fn wait(&self, events: Option<&OwnedFd>, timeout: Option<Duration>) -> io::Result<bool> {
         let entry = |fd: RawFd| libc::pollfd {
             fd,
@@ -313,27 +331,71 @@ impl Watcher {
             entry(self.stopped.as_raw_fd()),
             entry(events.map_or(-1, AsRawFd::as_raw_fd)),
         ];
-        let timeout = timeout.map_or(-1, |timeout| timeout.as_millis() as libc::c_int);
-        // SAFETY: `fds` holds two entries.
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            let left = deadline.map_or(-1, |deadline| {
+                let left = deadline.saturating_duration_since(Instant::now());
+                // Rounded up, so it doesn't spin through the last millisecond
+                left.as_micros().div_ceil(1000) as libc::c_int
+            });
+            // SAFETY: `fds` holds two entries.
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, left) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+                return Ok(false);
             }
-            return Ok(false);
-        }
-        if fds[1].revents != 0
-            && let Some(events) = events
-        {
-            // Every path is checked whatever the events say. One batch at a
-            // time, so a busy directory can't hold up the check; what is left
-            // ends the next wait at once.
+            if fds[0].revents != 0 {
+                return Ok(true);
+            }
+            let Some(events) = events.filter(|_| fds[1].revents != 0) else {
+                return Ok(false);
+            };
+            // One batch at a time, so a busy directory can't hold up the
+            // check; what is left ends the next wait at once.
             let mut buffer = [0u8; 16 * 1024];
             // SAFETY: the buffer is as long as stated.
-            unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            let length =
+                unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            // Every path is checked, unless only other files changed, as when
+            // the command writes many files in the project.
+            let batch = usize::try_from(length).map_or(&[][..], |length| &buffer[..length]);
+            if batch.is_empty()
+                || concerns(batch, &self.names)
+                || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                return Ok(false);
+            }
         }
-        Ok(fds[0].revents != 0)
     }
+}
+
+fn names_in(protections: &[Protection]) -> HashSet<OsString> {
+    protections
+        .iter()
+        .flat_map(|protection| protection.path.iter())
+        .map(OsStr::to_os_string)
+        .collect()
+}
+
+/// Whether one of the inotify events in `batch` is for one of `names`. One
+/// without a name, such as for lost events or a removed directory, counts.
+fn concerns(mut batch: &[u8], names: &HashSet<OsString>) -> bool {
+    const HEADER: usize = size_of::<libc::inotify_event>();
+    while let Some((header, rest)) = batch.split_at_checked(HEADER) {
+        // The last field of the header is the length of the padded name.
+        let length = u32::from_ne_bytes(header[HEADER - 4..].try_into().expect("four bytes"));
+        let Some((name, rest)) = rest.split_at_checked(length as usize) else {
+            return true;
+        };
+        let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+        if name.is_empty() || names.contains(OsStr::from_bytes(name)) {
+            return true;
+        }
+        batch = rest;
+    }
+    false
 }
 
 fn inotify() -> Option<OwnedFd> {
@@ -431,16 +493,29 @@ impl View {
 }
 
 /// What the sandbox shows at `path`, which is absolute and has no symlinks.
-/// Something is mounted there if it is on another mount than its parent.
+/// Something is mounted there if it is on another mount than its parent. A
+/// path that fnox may not reach is missing for the command too, which runs as
+/// the same user.
 fn look(root: &File, path: &Path) -> io::Result<Seen> {
+    let missing = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+        )
+    };
     let (parent, leaf) = match mount_point::pinned_below(root.try_clone()?, path) {
         Ok(pinned) => pinned,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Seen::Missing),
+        Err(error) if missing(&error) => return Ok(Seen::Missing),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotADirectory && file_in_the_way(root, path) =>
+        {
+            return Ok(Seen::Missing);
+        }
         Err(error) => return Err(error),
     };
     let file = match mount_point::open_path(&leaf, libc::O_NOFOLLOW) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Seen::Missing),
+        Err(error) if missing(&error) => return Ok(Seen::Missing),
         Err(error) => return Err(error),
     };
     Ok(if mount_id(&file)? == mount_id(&parent)? {
@@ -448,6 +523,20 @@ fn look(root: &File, path: &Path) -> io::Result<Seen> {
     } else {
         Seen::Protected
     })
+}
+
+/// Whether an ancestor of `path` is a file, so nothing can be at `path`. A
+/// symlink there is not one: it could lead the command somewhere else.
+fn file_in_the_way(root: &File, path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        // The nearest one whose own ancestors are all directories
+        .find_map(|ancestor| mount_point::pinned_below(root.try_clone().ok()?, ancestor).ok())
+        .and_then(|(_parent, leaf)| {
+            let file = mount_point::open_path(&leaf, libc::O_NOFOLLOW).ok()?;
+            file.metadata().ok()
+        })
+        .is_some_and(|metadata| !metadata.is_symlink() && !metadata.is_dir())
 }
 
 fn mount_id(file: &File) -> io::Result<u64> {
@@ -584,4 +673,41 @@ unsafe fn join_and_mount(user: RawFd, mounts: RawFd, target: RawFd, mount: Mount
         ))?;
     }
     Some(())
+}
+
+#[test]
+fn a_path_below_a_file_is_missing_and_one_below_a_link_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(dir.path()).unwrap();
+    let root = File::open("/").unwrap();
+    let missing =
+        |path: &str| look(&root, &home.join(path)).map(|seen| matches!(seen, Seen::Missing));
+    assert!(missing("none/config.json").unwrap());
+    std::fs::write(home.join("file"), "").unwrap();
+    assert!(missing("file/config.json").unwrap());
+    assert!(missing("file/deeper/config.json").unwrap());
+    assert!(!missing("file").unwrap());
+    std::os::unix::fs::symlink("file", home.join("link")).unwrap();
+    assert!(missing("link/config.json").is_err());
+}
+
+#[test]
+fn only_events_for_protected_names_matter() {
+    let names = names_in(&[Protection {
+        path: PathBuf::from("/home/me/.config/gh"),
+        kind: Kind::Hidden,
+        keep: false,
+    }]);
+    let event = |name: &[u8]| {
+        let mut event = vec![0u8; size_of::<libc::inotify_event>() - 4];
+        event.extend((name.len() as u32).to_ne_bytes());
+        event.extend(name);
+        event
+    };
+    assert!(!concerns(&event(b"main.rs\0\0"), &names));
+    assert!(concerns(&event(b".config\0"), &names));
+    let both = [event(b"main.rs\0\0"), event(b"gh\0\0")].concat();
+    assert!(concerns(&both, &names));
+    // Lost events and removed directories have no name.
+    assert!(concerns(&event(b""), &names));
 }
