@@ -1433,3 +1433,101 @@ SH
 	run fnox get CREDS
 	assert_output "alice"
 }
+
+@test "edit opens a profile whose default references a global secret" {
+	write_plain_config <<'EOT'
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+
+	assert_edit_leaves_file_unchanged
+	assert_edit_leaves_file_unchanged -P dev
+}
+
+@test "edit opens a profile whose default references an inherited secret" {
+	write_plain_config <<'EOT'
+
+[profiles.base.secrets]
+DEMO_HOST = { provider = "plain", value = "example.test" }
+DEMO_ORIGIN = { default = "https://${DEMO_HOST}" }
+
+[profiles.dev]
+inherits = ["base"]
+
+[profiles.dev.secrets]
+URL = { default = "${DEMO_ORIGIN}/path" }
+EOT
+
+	assert_edit_leaves_file_unchanged
+	assert_edit_leaves_file_unchanged -P dev
+}
+
+@test "edit saves a global secret that a profile default references" {
+	write_plain_config <<'EOT'
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+TOKEN = { provider = "plain", value = "dev-token" }
+EOT
+	cat >"$TEST_DIR/host-editor.sh" <<'SH'
+#!/usr/bin/env bash
+cp "$1" "$TEST_DIR/shown.toml"
+sed 's/example\.test/changed.test/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/host-editor.sh"
+	export TEST_DIR
+
+	EDITOR="$TEST_DIR/host-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	# The default is shown as written, not as the value it resolves to
+	run grep -F 'URL = { default = "https://${DEMO_HOST}" }' "$TEST_DIR/shown.toml"
+	assert_success
+	run fnox -P dev get URL
+	assert_output "https://changed.test"
+	run fnox -P dev get TOKEN
+	assert_output "dev-token"
+}
+
+@test "edit opens a profile default that references a global secret under --no-defaults" {
+	write_plain_config <<'EOT'
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+
+	assert_edit_leaves_file_unchanged -P dev --no-defaults
+}
+
+@test "edit still fails when a profile default references an undefined secret" {
+	write_plain_config <<'EOT'
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+
+	EDITOR=true run fnox edit
+	assert_failure
+	assert_output --partial "references undefined secret"
+	assert_output --partial "DEMO_HOST"
+}
+
+@test "edit opens a config with an invalid secret name so it can be renamed" {
+	write_plain_config <<'EOT'
+my-secret = { provider = "plain", value = "stored" }
+EOT
+	cat >"$TEST_DIR/rename-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/my-secret/MY_SECRET/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/rename-editor.sh"
+
+	EDITOR="$TEST_DIR/rename-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox get MY_SECRET
+	assert_success
+	assert_output "stored"
+}

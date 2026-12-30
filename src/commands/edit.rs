@@ -888,6 +888,28 @@ impl EditCommand {
                 })
                 .collect();
             let profile_stack = vec![profile_name.to_string()];
+            // Add the global and inherited secrets that these ones refer to in a
+            // default or read provider credentials from, but nothing unrelated.
+            // Every profile is shown whatever is active, so `no_defaults` is not
+            // applied.
+            match config.get_secrets_with_no_defaults(&profile_stack, false) {
+                Ok(mut effective) => {
+                    for secret in effective.values_mut() {
+                        secret.if_missing = Some(crate::config::IfMissing::Error);
+                    }
+                    effective.extend(batch);
+                    let own_keys: Vec<String> = secrets.keys().cloned().collect();
+                    batch = secret_resolver::dependency_closure(
+                        config,
+                        &profile_stack,
+                        &effective,
+                        &own_keys,
+                    )?;
+                }
+                // The user may be here to rename a secret with an invalid name
+                Err(FnoxError::ConfigValidationFailed { .. }) => {}
+                Err(e) => return Err(e),
+            }
             // Saving replaces the full stored value, so that is what to show, not a
             // `json_path`/`line` selection of it
             let mut full_values = Vec::new();
@@ -941,6 +963,8 @@ impl EditCommand {
             .await?;
             let mut values = resolved.clone();
             values.extend(selections);
+            // `Credentials::apply` layers the profiles itself
+            values.retain(|key, _| secrets.contains_key(key));
             credentials
                 .resolved
                 .insert(profile_name.to_string(), values);
