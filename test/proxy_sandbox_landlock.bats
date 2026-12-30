@@ -458,3 +458,47 @@ while True:
 	refute_output --partial "created-"
 	refute_output --partial "readable"
 }
+
+@test "landlock sandbox hides files that replace links meanwhile" {
+	mkdir -p home/dot/config/gh home/links project/out
+	mv fnox.toml decoy.txt project/
+	echo original-npmrc >home/dot/npmrc
+	echo original-key >home/dot/key
+	echo original-gh >home/dot/config/gh/hosts.yml
+	ln -s dot/npmrc home/.npmrc
+	ln -s dot/config home/.config
+	# In a directory that holds nothing else to hide.
+	ln -s ../dot/key home/links/key
+	cd project
+	sed 's|"decoy.txt"|"decoy.txt", "~/links/key"|' fnox.toml >new.toml && mv new.toml fnox.toml
+	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox-backend landlock -- sh -c '
+		touch out/started
+		while [ ! -e replaced ]; do sleep 0.1; done
+		for file in .npmrc .config/gh/hosts.yml links/key dot/npmrc dot/key; do
+			cat "../home/$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
+		done
+		echo finished
+	' >out/log 2>&1 3>&- &
+	local pid=$!
+	for _ in $(seq 100); do
+		[[ -e out/started ]] && break
+		sleep 0.1
+	done
+	assert_file_exists out/started
+	for file in .npmrc links/key; do
+		echo "replaced-$file" >../home/new
+		mv ../home/new "../home/$file"
+	done
+	mkdir -p ../home/config.new/gh
+	echo replaced-gh >../home/config.new/gh/hosts.yml
+	mv ../home/.config ../home/config.old
+	mv ../home/config.new ../home/.config
+	touch replaced
+	wait "$pid" || fail "the command failed: $(cat out/log)"
+	run cat out/log
+	assert_line "finished"
+	assert_line "links/key hidden"
+	refute_output --partial "replaced-"
+	refute_output --partial "original-"
+	refute_output --partial "readable"
+}

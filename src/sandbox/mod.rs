@@ -147,6 +147,8 @@ pub struct SandboxPolicy {
     pub cwd: PathBuf,
     /// Paths the command may not read, whether or not they exist yet. A
     /// missing one inside a writable path is also kept from being created.
+    /// One that is reached through a symlink is here by its resolved path and
+    /// by each name that leads there, in case something replaces the link.
     pub hide: Vec<HiddenPath>,
     /// Paths the command may write.
     pub writable: Vec<PathBuf>,
@@ -182,6 +184,11 @@ impl SandboxPolicy {
         self.readable
             .as_ref()
             .is_none_or(|roots| roots.iter().any(|root| path.starts_with(root)))
+    }
+
+    /// Whether `path` is only a name for another path in `hide`, for now.
+    fn links_to_hidden(&self, path: &Path) -> bool {
+        links_to_hidden(path, self.hide.iter().map(|hidden| hidden.path.as_path()))
     }
 
     /// Whether `path`, or something inside it, is visible to the command
@@ -300,23 +307,26 @@ impl SandboxPolicy {
                 account_home
                     .into_iter()
                     .chain([home.clone()])
-                    .map(|home| real(&home.join(MACOS_KEYCHAIN_PATH))),
+                    .map(|home| home.join(MACOS_KEYCHAIN_PATH))
+                    .flat_map(|path| [real(&path), path]),
             );
         }
-        candidates.extend(config.sandbox_deny_read.iter().map(resolve));
+        // By the names they were given, as links among them matter below.
+        let literal = |entry: &String| expand_literal(entry, &home, &cwd);
+        candidates.extend(config.sandbox_deny_read.iter().map(literal));
 
         let allowed: Vec<PathBuf> = config.sandbox_allow_read.iter().map(resolve).collect();
         let mut hide: Vec<HiddenPath> = Vec::new();
         let mut read_only: Vec<PathBuf> = Vec::new();
         for path in candidates {
+            // Something can replace a link on the way with a file or directory
+            // of its own, so what the links lead to is not all there is to hide.
+            let names = names_through_links(&cwd.join(&path));
             let mut path = canonicalize_lossy(&path);
             let metadata = std::fs::metadata(&path).ok();
-            // A link to a missing target reveals what is created there, and
-            // what replaces the link. One the command can replace has to be
-            // protected itself.
-            let mut links = Vec::new();
+            // A link to a missing target reveals what is created there. One
+            // the command can replace has to be protected itself.
             if metadata.is_none() && !writable_path(&path) {
-                links = names_through_links(&path);
                 path = real(&path);
             }
             // The entries that name such a path may lead through links too.
@@ -333,10 +343,9 @@ impl SandboxPolicy {
                 continue;
             }
             hide.extend(
-                links
+                names
                     .into_iter()
-                    // What the command can put in a later link's place is its own.
-                    .filter(|path| !writable_path(path))
+                    .filter(|name| !allowed.iter().any(|allow| name.starts_with(allow)))
                     .map(|path| HiddenPath { path, is_dir: true }),
             );
             // Hidden even when missing: something outside the sandbox could
@@ -1196,6 +1205,14 @@ fn names_through_links(path: &Path) -> Vec<PathBuf> {
     names
 }
 
+/// Whether `path` leads through a symlink to something that one of `hidden`
+/// covers. There is nothing to hide at `path` itself then, until something
+/// replaces the link.
+fn links_to_hidden<'a>(path: &Path, mut hidden: impl Iterator<Item = &'a Path>) -> bool {
+    let target = follow_links(path);
+    target != path && hidden.any(|hidden| target.starts_with(hidden))
+}
+
 /// What to mount over so that `path` cannot be created: the first ancestor
 /// (or `path` itself) below a directory. A missing parent may already
 /// be a placeholder file from another sandbox.
@@ -1341,8 +1358,8 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
     let paths = policy
         .hide
         .iter()
-        .filter(|hidden| !hidden_by_tmpfs(&hidden.path, policy))
         .map(|hidden| &hidden.path)
+        .filter(|path| !hidden_by_tmpfs(path, policy) && !policy.links_to_hidden(path))
         .chain(&policy.read_only)
         .filter_map(|path| writable_mount_target(path, policy))
         .filter(|path| !std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() != 0))
@@ -1435,9 +1452,10 @@ fn read_only_mounts(policy: &SandboxPolicy) -> Vec<(&Path, bool)> {
 enum Mask {
     /// A mount over this path, which is a directory or not.
     Mount(PathBuf, bool),
-    /// Nothing yet: the path is missing, and the command can't create it. A
-    /// mount would need a placeholder in, for example, the home directory.
-    /// `watch` mounts over the path if it appears.
+    /// Nothing yet: the path is missing, and the command can't create it, or
+    /// it leads through a symlink to another hidden path. A mount would need a
+    /// placeholder in, for example, the home directory, or go over what the
+    /// link leads to. `watch` mounts over what appears at the path itself.
     WhenCreated(PathBuf),
 }
 
@@ -1455,7 +1473,9 @@ fn hidden_masks(policy: &SandboxPolicy) -> Vec<Mask> {
         {
             continue;
         }
-        masks.push(if let Ok(metadata) = hidden.path.metadata() {
+        masks.push(if policy.links_to_hidden(&hidden.path) {
+            Mask::WhenCreated(hidden.path.clone())
+        } else if let Ok(metadata) = hidden.path.metadata() {
             // It may have been created since the policy was made.
             Mask::Mount(hidden.path.clone(), metadata.is_dir())
         } else if writable_mount_target(&hidden.path, policy).is_some() {
@@ -2510,6 +2530,67 @@ mod tests {
         assert!(!hides(&policy, ".npmrc"));
         assert!(!hides(&policy, "dotfiles/npmrc"));
         assert!(hides(&policy, ".aws"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_existing_files_are_hidden_without_a_mount() {
+        use std::os::unix::fs::symlink;
+        // The sandbox's own /tmp would hide everything already.
+        let root = tempfile::tempdir_in("/var/tmp").unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let (cwd, home) = (root.join("project"), root.join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(home.join("dot/config/gh")).unwrap();
+        for file in ["dot/npmrc", "dot/key", "dot/fnox.toml"] {
+            std::fs::write(home.join(file), "").unwrap();
+        }
+        symlink("dot/npmrc", home.join(".npmrc")).unwrap();
+        symlink("dot/config", home.join(".config")).unwrap();
+        symlink("dot/key", home.join("key")).unwrap();
+        symlink(home.join("dot/fnox.toml"), cwd.join("fnox.toml")).unwrap();
+        let build = |allow: &[&str]| {
+            SandboxPolicy::build(PolicyInputs {
+                cwd: cwd.clone(),
+                cwd_writable: true,
+                home: home.clone(),
+                account_home: None,
+                fnox_dirs: Vec::new(),
+                fnox_files: vec![cwd.join("fnox.toml")],
+                environment: Vec::new(),
+                system_paths: Vec::new(),
+                config: &ProxyConfig {
+                    sandbox_allow_read: allow.iter().map(|path| path.to_string()).collect(),
+                    sandbox_deny_read: vec!["~/key".to_string()],
+                    ..ProxyConfig::default()
+                },
+            })
+        };
+        let hides = |policy: &SandboxPolicy, path: &Path| {
+            policy.hide.iter().any(|hidden| hidden.path == path)
+        };
+        let policy = build(&[]);
+        let links = [
+            (home.join(".npmrc"), "dot/npmrc"),
+            (home.join(".config/gh"), "dot/config/gh"),
+            (home.join("key"), "dot/key"),
+            (cwd.join("fnox.toml"), "dot/fnox.toml"),
+        ];
+        let args = argv(&policy);
+        for (link, target) in &links {
+            let target = home.join(target);
+            assert!(hides(&policy, link), "{}", link.display());
+            assert!(hides(&policy, &target), "{}", target.display());
+            // A mount at the link would go over its target.
+            assert!(!args.contains(&link.to_string_lossy().into_owned()));
+            assert!(args.contains(&target.to_string_lossy().into_owned()));
+        }
+
+        // Allowing the link allows its target and what replaces it.
+        let policy = build(&["~/.npmrc"]);
+        assert!(!hides(&policy, &home.join(".npmrc")));
+        assert!(!hides(&policy, &home.join("dot/npmrc")));
+        assert!(hides(&policy, &home.join("key")));
     }
 
     #[test]

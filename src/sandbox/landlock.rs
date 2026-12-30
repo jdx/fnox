@@ -311,6 +311,9 @@ fn check_writable(policy: &SandboxPolicy) -> Result<()> {
                 .hide
                 .iter()
                 .map(|hidden| &hidden.path)
+                // The command may replace a link in a directory it can write.
+                // What the link leads to is checked by its own path.
+                .filter(|path| !policy.links_to_hidden(path))
                 .chain(&policy.read_only)
         };
         if let Some(path) = protected().find(|path| writable.starts_with(path)) {

@@ -638,3 +638,142 @@ _wait_for() {
 	assert_output --partial "was created, replaced or removed while the command ran"
 	refute_line "finished"
 }
+
+# A home whose credential files are links to files that exist, and a project
+# that is the working directory. The command prints what it can read once the
+# test has created `replaced`.
+_linked_home() {
+	mkdir -p home/dot/config/gh home/chain project
+	mv fnox.toml decoy.txt project/
+	echo original-npmrc >home/dot/npmrc
+	echo original-pypirc >home/dot/pypirc
+	echo original-netrc >home/dot/netrc
+	echo original-gh >home/dot/config/gh/hosts.yml
+	echo original-key >home/dot/key
+	ln -s dot/npmrc home/.npmrc
+	ln -s dot/config home/.config
+	# Through a second link, which can be replaced too.
+	ln -s chain/pypirc home/.pypirc
+	ln -s ../dot/pypirc home/chain/pypirc
+	ln -s dot/netrc home/.netrc
+	# Named by `sandbox_deny_read` instead of being a known credential path.
+	ln -s dot/key home/key
+	cat >probe.sh <<'SH'
+touch started
+while [ ! -e replaced ]; do sleep 0.1; done
+set -- .npmrc .config/gh/hosts.yml .pypirc chain/pypirc .netrc key dot/npmrc dot/key
+# fnox needs a moment to notice.
+for _ in $(seq 100); do
+	(cd ../home && cat "$@") 2>/dev/null | grep -q . || break
+	sleep 0.1
+done
+for file in "$@"; do
+	cat "../home/$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
+done
+echo finished
+SH
+	mv probe.sh project/
+	cd project || return
+	sed 's|"decoy.txt"|"decoy.txt", "~/key"|' fnox.toml >new.toml && mv new.toml fnox.toml
+}
+
+# Puts real files and directories in place of the links in `_linked_home`,
+# from outside the sandbox. `.netrc` stays the link it was.
+_replace_links() {
+	local file
+	for file in .npmrc chain/pypirc key; do
+		echo "replaced-$file" >../home/new
+		mv ../home/new "../home/$file"
+	done
+	mkdir -p ../home/config.new/gh
+	echo replaced-gh >../home/config.new/gh/hosts.yml
+	mv ../home/.config ../home/config.old
+	mv ../home/config.new ../home/.config
+	touch replaced
+}
+
+@test "proxy run --sandbox hides files that replace links meanwhile" {
+	_require_sandbox
+	_linked_home
+	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox -- sh probe.sh >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	_replace_links
+	wait "$pid" || fail "the command failed: $(cat out)"
+	run cat out
+	assert_line "finished"
+	assert_line ".npmrc hidden"
+	refute_output --partial "replaced-"
+	refute_output --partial "original-"
+	refute_output --partial "readable"
+	run cat ../home/.npmrc
+	assert_output "replaced-.npmrc"
+}
+
+@test "proxy run --sandbox hides a file that replaces a link in the project" {
+	_require_sandbox
+	mkdir shared project
+	mv fnox.toml shared/
+	mv decoy.txt project/
+	ln -s ../shared/fnox.toml project/fnox.toml
+	cd project
+	"$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch started
+		while [ ! -e replaced ]; do sleep 0.1; done
+		for _ in $(seq 100); do
+			cat fnox.toml 2>/dev/null | grep -q . || break
+			sleep 0.1
+		done
+		cat fnox.toml 2>/dev/null && echo readable || echo hidden
+	' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	echo "# replaced-config" >new.toml
+	mv new.toml fnox.toml
+	touch replaced
+	wait "$pid" || fail "the command failed: $(cat out)"
+	run cat out
+	assert_line "hidden"
+	refute_output --partial "replaced-config"
+}
+
+@test "sandbox_allow_read keeps a linked credential readable" {
+	_require_sandbox
+	_linked_home
+	awk '{print} /^\[proxy\]$/ {print "sandbox_allow_read = [\"~/.npmrc\", \"~/.config/gh\"]"}' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	HOME="$TEST_TEMP_DIR/home" run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		cat ../home/.npmrc ../home/.config/gh/hosts.yml
+		# Longer than fnox takes to check every path again.
+		sleep 1
+		cat ../home/.netrc
+		echo finished
+	'
+	assert_line "original-npmrc"
+	assert_line "original-gh"
+	assert_line "finished"
+	refute_output --partial "original-netrc"
+}
+
+@test "bwrap keeps running when a link is made again and stops when it leads elsewhere" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_linked_home
+	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox -- sh -c 'touch started; while [ ! -e again ]; do sleep 0.1; done; sleep 1; touch survived; sleep 30; echo finished' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	# Spelled differently, but it leads to the same hidden file.
+	ln -s "$TEST_TEMP_DIR/home/dot/npmrc" ../home/new
+	mv -T ../home/new ../home/.npmrc
+	touch again
+	_wait_for survived
+	echo elsewhere >../home/dot/other
+	ln -s dot/other ../home/new
+	mv -T ../home/new ../home/.npmrc
+	local code=0
+	wait "$pid" || code=$?
+	run cat out
+	assert_equal "$code" 1
+	assert_output --partial ".npmrc was created, replaced or removed while the command ran"
+	refute_line "finished"
+}
