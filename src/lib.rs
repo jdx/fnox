@@ -20,6 +20,7 @@ pub mod generate;
 pub mod hook_env;
 pub mod local_http;
 pub mod mcp;
+pub mod pending_input;
 pub mod proxy;
 pub mod redact;
 pub mod sandbox;

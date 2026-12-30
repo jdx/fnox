@@ -104,7 +104,7 @@ impl RenewCommand {
 
         let items = self.items(&config, &secrets, &targets)?;
         if items.is_empty() {
-            println!("No secrets are due");
+            println!("Nothing to renew");
             return Ok(());
         }
         let plan: IndexMap<String, Vec<String>> = items
@@ -158,7 +158,9 @@ impl RenewCommand {
                 Outcome::Failed => failed.push(item.key.clone()),
             }
         }
-        println!("\nRenewed {renewed} secrets");
+        if !plan.is_empty() {
+            println!("\nRenewed {renewed} secrets");
+        }
         report_failures(&failed)
     }
 
@@ -180,13 +182,15 @@ impl RenewCommand {
         let mut selected: Vec<(&String, &SecretConfig, bool)> = Vec::new();
         if self.keys.is_empty() {
             for (key, secret) in secrets {
-                let due = is_due(secret);
+                let mut due = is_due(secret);
                 if due && let Some(reason) = unsupported(secret) {
                     eprintln!(
                         "{} skipping '{key}': {reason}",
                         console::style("warning:").yellow().bold()
                     );
-                } else if due || secret.revoke_old {
+                    due = false;
+                }
+                if due || secret.revoke_old {
                     selected.push((key, secret, due));
                 }
             }
@@ -207,7 +211,8 @@ impl RenewCommand {
             .into_iter()
             .map(|(key, secret, renew)| {
                 let mut names: Vec<String> = Vec::new();
-                for name in &secret.push {
+                // An old value to revoke involves no target
+                for name in secret.push.iter().filter(|_| renew) {
                     if !targets.contains_key(name) {
                         return Err(unknown_target(name, Some(key), targets));
                     }
@@ -264,11 +269,11 @@ impl RenewCommand {
         if value.is_empty() {
             return Ok(Outcome::Skipped);
         }
-        if value.starts_with("-----BEGIN ") {
-            // The prompt ends at the first line break
-            discard_pending_input();
+        // The prompt ends at the first line break. The second check is for a paste
+        // that arrives too slowly for the first one.
+        if crate::pending_input::discard() || value.starts_with("-----BEGIN ") {
             return Err(FnoxError::Config(format!(
-                "the prompt takes one line, and this value has more; pipe it in with `fnox renew {} --expires <date>`",
+                "the prompt takes one line, and this value has more; nothing was changed. Pipe it in with `fnox renew {} --expires <date>`",
                 item.key
             )));
         }
@@ -444,6 +449,8 @@ fn unsupported(secret: &SecretConfig) -> Option<&'static str> {
         Some("it is read-only, so renew it where it is managed")
     } else if secret.json_path.is_some() || secret.line.is_some() {
         Some("its value is one part of a stored item; change that part with `fnox edit`")
+    } else if secret.default.is_some() && !secret.needs_provider() {
+        Some("its value is a plain `default` in the config; change it there")
     } else if secret.sync.is_some() {
         Some("it is cached by `fnox sync`; store the new value with `fnox set`, then sync again")
     } else {
@@ -571,18 +578,6 @@ fn confirm(question: &str) -> Result<bool> {
 
 fn input_error(err: std::io::Error) -> FnoxError {
     FnoxError::Config(format!("Failed to read input: {err}"))
-}
-
-/// Drop what is left of a paste, so the shell does not receive it as commands
-fn discard_pending_input() {
-    #[cfg(unix)]
-    {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        // SAFETY: tcflush only takes a file descriptor and a flag
-        unsafe {
-            libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-        }
-    }
 }
 
 fn report_failures(failed: &[String]) -> Result<()> {

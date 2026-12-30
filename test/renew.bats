@@ -186,7 +186,7 @@ API_KEY = { expires = $(days_from_today 3), push = [\"gh-prod\"] }"
 	write_config 'API_KEY = { expires = 2099-01-01, push = ["gh"] }'
 
 	assert_fnox_success renew
-	assert_output "No secrets are due"
+	assert_output "Nothing to renew"
 }
 
 @test "renew checks targets before it asks for anything" {
@@ -276,5 +276,43 @@ SKIPPED = { expires = $(days_from_today 7), push = [\"gh\"] }"
 	assert_equal "$(grep -c 'production' "$STUB_LOG")" 1
 	run cat fnox.toml
 	assert_output --partial "expires = 2099-05-06"
+	refute_output --partial "revoke_old"
+}
+
+@test "renew refuses a pasted value with several lines" {
+	write_config "API_KEY = { expires = $(days_from_today 3), push = [\"gh\"] }"
+	cp fnox.toml before.toml
+
+	# With and without a line break at the end
+	run in_terminal renew -- "$(printf 'line one\rline two')"
+	assert_failure
+	assert_output --partial "the prompt takes one line"
+	run in_terminal renew -- "$(printf '=line one\rline two\rlast')"
+	assert_failure
+
+	[ ! -e "$STUB_LOG" ]
+	run diff before.toml fnox.toml
+	assert_success
+}
+
+@test "renew leaves a value that is only a default alone" {
+	write_config "MODE = { default = \"old\", expires = $(days_from_today 3), push = [\"gh\"] }"
+
+	assert_fnox_success renew
+	assert_output --partial "skipping 'MODE': its value is a plain \`default\`"
+	assert_output --partial "Nothing to renew"
+	refute_output --partial "No secrets are due"
+
+	run "$FNOX_BIN" renew MODE --expires 2099-01-01 <<<"new"
+	assert_failure
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "a removed target does not block the question about an old value" {
+	write_config 'API_KEY = { expires = 2099-01-01, revoke_old = true, push = ["gone"] }'
+
+	run in_terminal renew -- "y"
+	assert_success
+	run cat fnox.toml
 	refute_output --partial "revoke_old"
 }
