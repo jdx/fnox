@@ -1593,3 +1593,22 @@ SH
 	assert_success
 	assert_output "after"
 }
+
+@test "edit uses a fallback that references a global secret when the provider fails" {
+	write_plain_config <<'EOT'
+HOST = { provider = "plain", value = "example.test" }
+
+[providers.kp]
+type = "keepass"
+database = "missing.kdbx"
+
+[profiles.dev.secrets]
+TOKEN = { provider = "kp", value = "entry", default = "${HOST}" }
+EOT
+	export KEEPASS_PASSWORD=unused
+
+	run fnox -P dev --if-missing error get TOKEN
+	assert_success
+	assert_output --partial "example.test"
+	assert_edit_leaves_file_unchanged
+}

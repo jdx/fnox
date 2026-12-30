@@ -850,6 +850,95 @@ impl EditCommand {
         provider.get_secret(reference).await
     }
 
+    /// `secrets` without each `default` that only backs up a stored value
+    fn without_fallbacks(
+        config: &Config,
+        profile: &[String],
+        secrets: &IndexMap<String, SecretConfig>,
+    ) -> Result<IndexMap<String, SecretConfig>> {
+        let providers = config.get_providers(profile)?;
+        let default_provider = config.get_default_provider(profile).ok().flatten();
+        let mut secrets = secrets.clone();
+        for secret in secrets.values_mut() {
+            let provider = match &secret.sync {
+                Some(sync) => Some(sync.provider.as_str()),
+                None if secret.value().is_some() => {
+                    secret.provider().or(default_provider.as_deref())
+                }
+                None => None,
+            };
+            if provider.is_some_and(|name| providers.contains_key(name)) {
+                secret.default = None;
+            }
+        }
+        Ok(secrets)
+    }
+
+    /// Resolve `batch` for one profile. Returns the values that providers may read
+    /// their credentials from, and those to show, which are the full stored ones
+    /// for the secrets in `entries`.
+    async fn resolve_profile(
+        config: &Config,
+        profile: &[String],
+        mut batch: IndexMap<String, SecretConfig>,
+        entries: &[&SecretEntry],
+    ) -> Result<(
+        IndexMap<String, Option<String>>,
+        IndexMap<String, Option<String>>,
+    )> {
+        // Saving replaces the full stored value, so that is what to show, not a
+        // `json_path`/`line` selection of it
+        let mut full_values = Vec::new();
+        let mut selections = IndexMap::new();
+        for entry in entries {
+            if entry.is_overridden || entry.original_config.value().is_none() {
+                continue;
+            }
+            let Some(secret) = batch
+                .get(&entry.key)
+                .filter(|secret| secret.json_path.is_some() || secret.line.is_some())
+            else {
+                continue;
+            };
+            let mut full = secret.clone();
+            full.json_path = None;
+            full.line = None;
+            let mut all = batch.clone();
+            all.insert(entry.key.clone(), full);
+            let closure = secret_resolver::dependency_closure(
+                config,
+                profile,
+                &all,
+                std::slice::from_ref(&entry.key),
+            )?;
+            let value = Self::resolve_full_value(config, profile, &closure, &entry.key).await?;
+            // A provider may take its credentials from the selection. One that fails is
+            // left unset, as the user may be here to repair it.
+            let selection = value.clone().and_then(|value| {
+                secret_resolver::apply_post_processing(value, secret)
+                    .inspect_err(|e| tracing::debug!("Secret '{}': {e}", entry.key))
+                    .ok()
+            });
+            if let Some(selection) = &selection {
+                env::set_var(&entry.key, selection);
+            }
+            selections.insert(entry.key.clone(), selection);
+            full_values.push((entry.key.clone(), value));
+        }
+        batch.retain(|key, _| !selections.contains_key(key));
+        let mut resolved = secret_resolver::resolve_secrets_batch_with_pre_resolved(
+            config,
+            profile,
+            &batch,
+            &selections,
+        )
+        .await?;
+        let mut values = resolved.clone();
+        values.extend(selections);
+        resolved.extend(full_values);
+        Ok((values, resolved))
+    }
+
     /// Set the plaintext of every secret that stores a value in the edited
     /// file and is not overridden. One that stores none, say only a `default`,
     /// has nothing to show: writing its resolved value into the entry would
@@ -896,85 +985,33 @@ impl EditCommand {
                 secret.if_missing = Some(crate::config::IfMissing::Error);
             }
             effective.extend(batch);
-            // A default that only backs up a stored value isn't needed, so what it
-            // refers to must not keep the editor from opening
-            let providers = config.get_providers(&profile_stack)?;
-            let default_provider = config.get_default_provider(&profile_stack).ok().flatten();
-            let mut needed = effective.clone();
-            for secret in needed.values_mut() {
-                let provider = match &secret.sync {
-                    Some(sync) => Some(sync.provider.as_str()),
-                    None if secret.value().is_some() => {
-                        secret.provider().or(default_provider.as_deref())
-                    }
-                    None => None,
-                };
-                if provider.is_some_and(|name| providers.contains_key(name)) {
-                    secret.default = None;
-                }
-            }
             let own_keys: Vec<String> = secrets.keys().cloned().collect();
+            let batch =
+                secret_resolver::dependency_closure(config, &profile_stack, &effective, &own_keys)?;
+            let needed = Self::without_fallbacks(config, &profile_stack, &effective)?;
             let needed =
                 secret_resolver::dependency_closure(config, &profile_stack, &needed, &own_keys)?;
-            effective.retain(|key, _| needed.contains_key(key));
-            let mut batch = effective;
-            // Saving replaces the full stored value, so that is what to show, not a
-            // `json_path`/`line` selection of it
-            let mut full_values = Vec::new();
-            let mut selections = IndexMap::new();
-            for entry in all_secrets.iter() {
-                if entry.profile != profile_name
-                    || entry.is_overridden
-                    || entry.original_config.value().is_none()
-                {
-                    continue;
+            let only_fallbacks = batch.len() > needed.len();
+            let entries: Vec<&SecretEntry> = all_secrets
+                .iter()
+                .filter(|entry| entry.profile == profile_name)
+                .collect();
+            let result =
+                Self::resolve_profile(config, &profile_stack, batch.clone(), &entries).await;
+            let (values, resolved) = match result {
+                // What only a fallback refers to must not keep the editor from opening
+                // when the stored values can be read
+                Err(e) if only_fallbacks => {
+                    tracing::debug!("Resolving again without fallback references: {e}");
+                    let mut batch = batch;
+                    batch.retain(|key, _| needed.contains_key(key));
+                    Self::resolve_profile(config, &profile_stack, batch, &entries).await?
                 }
-                let Some(secret) = batch
-                    .get(&entry.key)
-                    .filter(|secret| secret.json_path.is_some() || secret.line.is_some())
-                else {
-                    continue;
-                };
-                let mut full = secret.clone();
-                full.json_path = None;
-                full.line = None;
-                let mut all = batch.clone();
-                all.insert(entry.key.clone(), full);
-                let closure = secret_resolver::dependency_closure(
-                    config,
-                    &profile_stack,
-                    &all,
-                    std::slice::from_ref(&entry.key),
-                )?;
-                let value =
-                    Self::resolve_full_value(config, &profile_stack, &closure, &entry.key).await?;
-                // A provider may take its credentials from the selection. One that fails is
-                // left unset, as the user may be here to repair it.
-                let selection = value.clone().and_then(|value| {
-                    secret_resolver::apply_post_processing(value, secret)
-                        .inspect_err(|e| tracing::debug!("Secret '{}': {e}", entry.key))
-                        .ok()
-                });
-                if let Some(selection) = &selection {
-                    env::set_var(&entry.key, selection);
-                }
-                selections.insert(entry.key.clone(), selection);
-                full_values.push((entry.key.clone(), value));
-            }
-            batch.retain(|key, _| !selections.contains_key(key));
-            let mut resolved = secret_resolver::resolve_secrets_batch_with_pre_resolved(
-                config,
-                &profile_stack,
-                &batch,
-                &selections,
-            )
-            .await?;
-            let mut values = resolved.clone();
-            values.extend(selections);
+                result => result?,
+            };
             credentials
                 .resolved
                 .insert(profile_name.to_string(), values);
-            resolved.extend(full_values);
             loaded.insert(profile_name, resolved);
         }
 
