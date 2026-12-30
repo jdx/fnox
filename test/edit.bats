@@ -1566,3 +1566,30 @@ EOT
 	assert_failure
 	assert_edit_leaves_file_unchanged
 }
+
+@test "edit saves with the credentials that opening resolved for the profile" {
+	write_plain_config <<'EOT'
+HOST = { default = "global" }
+KEEPASS_PASSWORD = { default = "${HOST}" }
+
+[providers.kp]
+type = "keepass"
+database = "child.kdbx"
+
+[profiles.child.secrets]
+HOST = { default = "child" }
+EOT
+	unset KEEPASS_PASSWORD FNOX_KEEPASS_PASSWORD
+	printf 'before' | KEEPASS_PASSWORD=child fnox -P child set ENTRY --provider kp
+	cat >"$TEST_DIR/entry-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/value = "before"/value = "after"/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/entry-editor.sh"
+
+	EDITOR="$TEST_DIR/entry-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox -P child get ENTRY
+	assert_success
+	assert_output "after"
+}

@@ -971,8 +971,6 @@ impl EditCommand {
             .await?;
             let mut values = resolved.clone();
             values.extend(selections);
-            // `Credentials::apply` layers the profiles itself
-            values.retain(|key, _| secrets.contains_key(key));
             credentials
                 .resolved
                 .insert(profile_name.to_string(), values);
