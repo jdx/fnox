@@ -2,51 +2,6 @@
 
 lockfile_version = 2
 
-[[tools.1password]]
-version = "2.44.0"
-backend = "vfox:jdx/vfox-1password"
-specifiers = ["latest"]
-
-[tools.1password."platforms.linux-arm64"]
-checksum = "sha256:8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_arm64_v2.44.0.zip"
-
-[tools.1password."platforms.linux-arm64-musl"]
-checksum = "sha256:8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_arm64_v2.44.0.zip"
-
-[tools.1password."platforms.linux-x64"]
-checksum = "sha256:1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_amd64_v2.44.0.zip"
-
-[tools.1password."platforms.linux-x64-baseline"]
-checksum = "sha256:1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_amd64_v2.44.0.zip"
-
-[tools.1password."platforms.linux-x64-musl"]
-checksum = "sha256:1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_amd64_v2.44.0.zip"
-
-[tools.1password."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_amd64_v2.44.0.zip"
-
-[tools.1password."platforms.macos-arm64"]
-checksum = "sha256:b15f25d35c8738532ea9e3cc3fbdc53d69540e4bd7b54d2074fd561451a25f59"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_darwin_arm64_v2.44.0.zip"
-
-[tools.1password."platforms.macos-x64"]
-checksum = "sha256:a73a0a149320d5f8c46476518bcdd1e254e2aaf8328554988bb62ff359c19dea"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_darwin_amd64_v2.44.0.zip"
-
-[tools.1password."platforms.windows-x64"]
-checksum = "sha256:cde9dc31e5f0807b1190b852f6c3a82856d2fdbc439637440dc4883c8a598aa3"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_windows_amd64_v2.44.0.zip"
-
-[tools.1password."platforms.windows-x64-baseline"]
-checksum = "sha256:cde9dc31e5f0807b1190b852f6c3a82856d2fdbc439637440dc4883c8a598aa3"
-url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_windows_amd64_v2.44.0.zip"
-
 [[tools.age]]
 version = "1.4.0"
 backend = "aqua:FiloSottile/age"
