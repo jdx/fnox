@@ -104,8 +104,7 @@ impl ProxyHandle {
         self.policy.values.validate(&Source::secret(secret), value)
     }
 
-    /// The config the last reload accepted, if there was one, and how many
-    /// there were
+    /// With `--reload`, the config in use, and how often it was reloaded
     pub fn accepted_config(&self) -> (Option<Arc<crate::config::Config>>, u64) {
         self.policy.values.accepted_config()
     }

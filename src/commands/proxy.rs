@@ -686,11 +686,10 @@ impl ProxyRunCommand {
             if let Some(check) = config_check {
                 session.set_config_check(check);
             }
-            plan.set_reload(std::sync::Arc::new(reload::ConfigReload::new(
-                cli,
-                &config,
-                session.clone(),
-            )));
+            plan.set_reload(
+                std::sync::Arc::new(reload::ConfigReload::new(cli, &config, session.clone())),
+                std::sync::Arc::new(config.clone()),
+            );
         }
         plan.set_mcp_service(mcp_service(
             session,

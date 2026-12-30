@@ -135,7 +135,10 @@ impl ProxyPlan {
 
     /// Ask `source` before each request whether the config changed, and use
     /// the rules it has then
-    pub fn set_reload(&self, source: Arc<dyn ReloadSource>) {
+    pub fn set_reload(&self, source: Arc<dyn ReloadSource>, starting: Arc<crate::config::Config>) {
+        // Until an edit is accepted, pending secrets come from this config and
+        // not from one on disk that was rejected
+        self.policy.values.accept(starting);
         let live = Live::new(self.policy.clone(), source, self.child_env.clone());
         let _ = self.policy.live.set(Arc::new(live));
     }

@@ -143,6 +143,32 @@ EOT
 	assert_line "fixed 403 502"
 }
 
+@test "a rejected config doesn't supply a pending secret's value" {
+	sed -i 's|^LATER = .*|LATER = { provider = "plain", if_missing = "ignore" }|' "$CONFIG"
+	cat >>"$CONFIG" <<'EOT'
+
+[[proxy.rules]]
+secret = "LATER"
+domain = "127.0.0.1"
+paths = ["/later/**"]
+EOT
+	sed 's|^LATER = .*|LATER = { provider = "plain", value = "set-later" }|' "$CONFIG" >valid.toml
+	sed 's|^allow_private|max_body_bytes = 0\nallow_private|' valid.toml >rejected.toml
+	run "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		echo "unset $(sh "$REQUEST" "$LATER" /later/x)"
+		cat rejected.toml >"$CONFIG"
+		sleep 3
+		echo "rejected $(sh "$REQUEST" "$LATER" /later/x)"
+		cat valid.toml >"$CONFIG"
+		echo "accepted $(sh "$REQUEST" "$LATER" /later/x)"
+	'
+	assert_success
+	assert_line "unset 403"
+	assert_output --partial "previous rules stay in effect"
+	assert_line "rejected 403"
+	assert_line "accepted 502"
+}
+
 @test "proxy run --reload refuses a config the sandboxed command can write" {
 	"$FNOX_BIN" -c "$CONFIG" proxy run --sandbox-backend bwrap -- true || skip "sandbox unavailable"
 	write_config work/agent.toml first-value '/v1/**'

@@ -40,8 +40,8 @@ struct State {
     rules: Vec<RuleRedaction>,
     /// Rules a reload removed, whose values stay redacted from responses
     former: Vec<RuleRedaction>,
-    /// The config a reload accepted, to resolve pending secrets from instead
-    /// of the one on disk
+    /// With `--reload`, the config in use, to resolve pending secrets from
+    /// instead of the one on disk, which may have been rejected
     config: Option<Arc<Config>>,
     /// Counts reloads, so a value read from an earlier config isn't used
     reloads: u64,
@@ -142,7 +142,12 @@ impl SecretValues {
         self.set_checked(&source, value, Some(reload), true)
     }
 
-    /// The config the last reload accepted, and the number of reloads
+    /// Resolve pending secrets from `config`, the one the proxy started with
+    pub(super) fn accept(&self, config: Arc<Config>) {
+        self.state.write().unwrap_or_else(|e| e.into_inner()).config = Some(config);
+    }
+
+    /// The config in use, if the proxy can reload it, and the number of reloads
     pub(super) fn accepted_config(&self) -> (Option<Arc<Config>>, u64) {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         (state.config.clone(), state.reloads)

@@ -69,7 +69,7 @@ fn start_with_session() -> (ProxyPlan, Arc<Edits>, Arc<SecretSession>) {
         no_daemon: true,
     };
     let session = Arc::new(SecretSession::new(
-        config,
+        config.clone(),
         profile,
         context,
         crate::daemon::Purpose::Proxy,
@@ -77,7 +77,7 @@ fn start_with_session() -> (ProxyPlan, Arc<Edits>, Arc<SecretSession>) {
     ));
     plan.set_session(session.clone());
     let edits = Arc::new(Edits::default());
-    plan.set_reload(edits.clone());
+    plan.set_reload(edits.clone(), Arc::new(config));
     (plan, edits, session)
 }
 
