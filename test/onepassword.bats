@@ -1,309 +1,232 @@
 #!/usr/bin/env bats
 #
-# 1Password Provider Tests
+# 1Password vault items
 #
-# These tests verify the 1Password provider integration with fnox.
-#
-# Prerequisites:
-#   1. Install 1Password CLI: brew install 1password-cli
-#   2. Configure OP_SERVICE_ACCOUNT_TOKEN in fnox.toml (encrypted with age provider)
-#   3. Create a vault named "fnox": op vault create fnox
-#   4. Ensure the token has write permissions to the vault
-#   5. Run tests: mise run test:bats -- test/onepassword.bats
-#
-# Note: Tests will automatically skip if:
-#       - OP_SERVICE_ACCOUNT_TOKEN is not available
-#       - The 'fnox' vault doesn't exist
-#       - The token doesn't have write permissions
-#
-#       The mise task runs `fnox exec` which automatically decrypts provider-based secrets.
-#       These tests create and delete temporary items in the "fnox" vault.
-#       Tests should run serially (within this file) to avoid race conditions when
-#       creating/deleting items. Use `--no-parallelize-within-files` bats flag.
-#
-# CI Setup:
-#   Unlike Bitwarden (which can use a local vaultwarden server), 1Password requires
-#   a real 1Password account and service account token. In CI environments without
-#   proper 1Password setup, these tests will gracefully skip with informative messages.
-#
-#   To run these tests in CI:
-#   1. Create a 1Password service account with access to a "fnox" vault
-#   2. Store the token in GitHub Secrets as OP_SERVICE_ACCOUNT_TOKEN
-#   3. Add to CI workflow: echo "${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}" | fnox set OP_SERVICE_ACCOUNT_TOKEN --provider age
-#
+# Uses a stub `op` on PATH, so these run without the 1Password CLI or an account
+# and never contact 1Password. They cover how fnox calls `op` and handles its
+# output, not the behavior of the real CLI.
 
 setup() {
 	load 'test_helper/common_setup'
 	_common_setup
 
-	# Check if op CLI is installed
-	if ! command -v op >/dev/null 2>&1; then
-		skip "1Password CLI (op) not installed. Install with: brew install 1password-cli"
-	fi
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	# Items are files at $OP_STUB_VAULTS/<vault>/<item>/<field>.
+	cat >"$TEST_TEMP_DIR/bin/op" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$OP_STUB_LOG"
 
-	# Check if OP_SERVICE_ACCOUNT_TOKEN is available
-	# (mise run test:bats automatically loads secrets via fnox exec)
-	if [ -z "$OP_SERVICE_ACCOUNT_TOKEN" ]; then
-		skip "OP_SERVICE_ACCOUNT_TOKEN not available. Ensure it's configured in fnox.toml or set in environment."
-	fi
+fail() {
+	echo "[ERROR] 2026/10/08 00:00:00 $*" >&2
+	exit 1
+}
 
-	# Verify we can authenticate with 1Password by trying to list vaults
-	if ! op vault list >/dev/null 2>&1; then
-		skip "Cannot authenticate with 1Password. Token may be invalid or expired."
+account=""
+args=()
+while [ $# -gt 0 ]; do
+	if [ "$1" = "--account" ]; then
+		account="$2"
+		shift 2
+	else
+		args+=("$1")
+		shift
 	fi
+done
 
-	# Check if the 'fnox' vault exists
-	if ! op vault get fnox >/dev/null 2>&1; then
-		skip "The 'fnox' vault does not exist. Create it with: op vault create fnox"
-	fi
+[ "$account" = "$OP_STUB_ACCOUNT" ] || fail "unexpected account: $account"
+[ "$OP_SERVICE_ACCOUNT_TOKEN" = "$OP_STUB_TOKEN" ] || fail "You are not currently signed in."
 
-	# Test if we have write permissions by creating and deleting a test item
-	local test_item="fnox-permission-test-$$"
-	if ! op item create --category=password --title="$test_item" --vault=fnox "password=test" >/dev/null 2>&1; then
-		skip "Cannot create items in 'fnox' vault. Token may not have write permissions."
-	fi
-	op item delete "$test_item" --vault=fnox >/dev/null 2>&1 || true
+lookup() {
+	local path="${1#op://}"
+	[ -d "$OP_STUB_VAULTS/${path%%/*}" ] || fail "could not read secret '$1': vault not found"
+	[ -f "$OP_STUB_VAULTS/$path" ] || fail "could not read secret '$1': item or field not found"
+	cat "$OP_STUB_VAULTS/$path"
+}
+
+case "${args[0]}" in
+read)
+	[ "${#args[@]} ${args[1]}" = "3 --no-newline" ] || fail "unexpected flags: ${args[*]}"
+	lookup "${args[2]}"
+	;;
+inject)
+	while IFS= read -r line; do
+		case "$line" in
+		op://*) lookup "$line" && echo ;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done
+	;;
+*) fail "unexpected op call: ${args[*]}" ;;
+esac
+STUB
+	chmod +x "$TEST_TEMP_DIR/bin/op"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	export OP_STUB_LOG="$TEST_TEMP_DIR/op.log"
+	export OP_STUB_VAULTS="$TEST_TEMP_DIR/vaults"
+	export OP_STUB_ACCOUNT=""
+	export OP_STUB_TOKEN="stub-token"
+	: >"$OP_STUB_LOG"
+
+	unset FNOX_OP_SERVICE_ACCOUNT_TOKEN
+	export OP_SERVICE_ACCOUNT_TOKEN="stub-token"
+
+	mkdir -p "$OP_STUB_VAULTS/fnox/db" "$OP_STUB_VAULTS/other/api"
+	printf 'testuser' >"$OP_STUB_VAULTS/fnox/db/username"
+	printf 'testpass' >"$OP_STUB_VAULTS/fnox/db/password"
+	printf 'other-key' >"$OP_STUB_VAULTS/other/api/credential"
 }
 
 teardown() {
 	_common_teardown
 }
 
-# Helper function to create a 1Password test config
-create_onepassword_config() {
-	local vault="${1:-fnox}"
-	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
-[providers.onepass]
-type = "1password"
-vault = "$vault"
-
-[secrets]
-EOF
-}
-
-# Helper function to create a test item in 1Password
-# Returns the item name on success, empty string on failure
-create_test_op_item() {
-	local vault="${1:-fnox}"
-	local item_name
-	item_name="fnox-test-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}"
-	local password
-	password="test-secret-value-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}"
-
-	# Create item with op CLI and capture output
-	if op item create \
-		--category=password \
-		--title="$item_name" \
-		--vault="$vault" \
-		"password=$password" >/dev/null 2>&1; then
-		echo "$item_name"
-		return 0
-	else
-		# Return empty string on failure
-		return 1
-	fi
-}
-
-# Helper function to delete a test item from 1Password
-delete_test_op_item() {
-	local vault="${1}"
-	local item_name="${2}"
-	op item delete "$item_name" --vault="$vault" >/dev/null 2>&1 || true
-}
-
-@test "fnox get retrieves secret from 1Password" {
-	create_onepassword_config "fnox"
-
-	# Create a test item
-	if ! item_name=$(create_test_op_item "fnox"); then
-		skip "Failed to create test item in 1Password"
-	fi
-
-	# Add secret reference to config
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_OP_SECRET]
-provider = "onepass"
-value = "$item_name"
-EOF
-
-	# Get the secret
-	run "$FNOX_BIN" get TEST_OP_SECRET
-	assert_success
-	assert_output --partial "test-secret-value-"
-
-	# Cleanup
-	delete_test_op_item "fnox" "$item_name"
-}
-
-@test "fnox get retrieves specific field from 1Password item" {
-	create_onepassword_config "fnox"
-
-	# Create a test item with custom field
-	item_name="fnox-test-field-$(date +%s)-$$-${BATS_TEST_NUMBER:-0}"
-	if ! op item create \
-		--category=password \
-		--title="$item_name" \
-		--vault="fnox" \
-		"username=testuser" \
-		"password=testpass" >/dev/null 2>&1; then
-		skip "Failed to create test item in 1Password"
-	fi
-
-	# Add secret reference to config (fetch username field)
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_USERNAME]
-provider = "onepass"
-value = "$item_name/username"
-EOF
-
-	# Get the secret
-	run "$FNOX_BIN" get TEST_USERNAME
-	assert_success
-	assert_output "testuser"
-
-	# Cleanup
-	delete_test_op_item "fnox" "$item_name"
-}
-
-@test "fnox get handles full op:// reference" {
-	create_onepassword_config "fnox"
-
-	# Create a test item
-	if ! item_name=$(create_test_op_item "fnox"); then
-		skip "Failed to create test item in 1Password"
-	fi
-
-	# Add secret reference to config using full op:// format
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_OP_FULL_REF]
-provider = "onepass"
-value = "op://fnox/$item_name/password"
-EOF
-
-	# Get the secret
-	run "$FNOX_BIN" get TEST_OP_FULL_REF
-	assert_success
-	assert_output --partial "test-secret-value-"
-
-	# Cleanup
-	delete_test_op_item "fnox" "$item_name"
-}
-
-@test "fnox get fails with invalid item name" {
-	create_onepassword_config "fnox"
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.INVALID_ITEM]
-provider = "onepass"
-value = "nonexistent-item-$(date +%s)"
-EOF
-
-	# Try to get non-existent secret
-	run "$FNOX_BIN" get INVALID_ITEM
-	assert_failure
-	assert_output --partial "cli_failed"
-}
-
-@test "fnox get fails with invalid vault" {
-	create_onepassword_config "nonexistent-vault-$(date +%s)"
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_SECRET]
-provider = "onepass"
-value = "some-item"
-EOF
-
-	# Try to get secret from non-existent vault
-	run "$FNOX_BIN" get TEST_SECRET
-	assert_failure
-}
-
-@test "fnox get with 1Password account parameter" {
-	skip "Requires 1Password account configuration"
-
-	# Create config with account parameter
-	cat >"${FNOX_CONFIG_FILE:-fnox.toml}" <<EOF
+# Write a config with a 1Password provider; extra provider lines come from $1.
+write_config() {
+	cat >"$FNOX_CONFIG_FILE" <<TOML
 [providers.onepass]
 type = "1password"
 vault = "fnox"
-account = "my.1password.com"
+$1
 
-[secrets.TEST_SECRET]
-provider = "onepass"
-value = "test-item"
-EOF
-
-	# This should pass account flag to op CLI
-	run "$FNOX_BIN" get TEST_SECRET
-	# Will fail if account doesn't exist, but that's expected
-	assert_failure
+[secrets]
+PASSWORD = { provider = "onepass", value = "db", description = "Database password" }
+USERNAME = { provider = "onepass", value = "db/username" }
+FULL_REF = { provider = "onepass", value = "op://other/api/credential" }
+MISSING = { provider = "onepass", value = "nope" }
+TOO_MANY_SLASHES = { provider = "onepass", value = "invalid/format/with/slashes" }
+TOML
 }
 
-@test "fnox list shows 1Password secrets" {
-	create_onepassword_config "fnox"
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.OP_SECRET_1]
-description = "First 1Password secret"
-provider = "onepass"
-value = "item1"
-
-[secrets.OP_SECRET_2]
-description = "Second 1Password secret"
-provider = "onepass"
-value = "item2/username"
-EOF
-
-	run "$FNOX_BIN" list
+@test "get reads the password field of an item by default" {
+	write_config
+	run "$FNOX_BIN" get PASSWORD
 	assert_success
-	assert_output --partial "OP_SECRET_1"
-	assert_output --partial "OP_SECRET_2"
-	assert_output --partial "First 1Password secret"
+	assert_output "testpass"
+
+	run cat "$OP_STUB_LOG"
+	assert_output "read --no-newline op://fnox/db/password"
 }
 
-@test "fnox get handles invalid secret reference format" {
-	create_onepassword_config "fnox"
+@test "get reads a specific field of an item" {
+	write_config
+	run "$FNOX_BIN" get USERNAME
+	assert_success
+	assert_output "testuser"
+}
 
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
+@test "get uses a full op:// reference instead of the configured vault" {
+	write_config
+	run "$FNOX_BIN" get FULL_REF
+	assert_success
+	assert_output "other-key"
+}
 
-[secrets.INVALID_FORMAT]
-provider = "onepass"
-value = "invalid/format/with/too/many/slashes"
-EOF
+@test "get fails for an item that does not exist" {
+	write_config
+	run "$FNOX_BIN" get MISSING
+	assert_failure
+	assert_output --partial "cli_failed"
+	assert_output --partial "item or field not found"
+}
 
-	run "$FNOX_BIN" get INVALID_FORMAT
+@test "get fails for a vault that does not exist" {
+	cat >"$FNOX_CONFIG_FILE" <<'TOML'
+[providers.onepass]
+type = "1password"
+vault = "nope"
+
+[secrets]
+X = { provider = "onepass", value = "db" }
+TOML
+	run "$FNOX_BIN" get X
+	assert_failure
+	assert_output --partial "vault not found"
+}
+
+@test "get rejects an invalid reference without calling op" {
+	write_config
+	run "$FNOX_BIN" get TOO_MANY_SLASHES
 	assert_failure
 	assert_output --partial "Invalid secret reference format"
+
+	run cat "$OP_STUB_LOG"
+	assert_output ""
 }
 
-@test "1Password provider works with service account token from environment" {
-	# This test verifies that op CLI uses OP_SERVICE_ACCOUNT_TOKEN from environment
-	# The token should be set by setup() from fnox config
-
-	create_onepassword_config "fnox"
-	if ! item_name=$(create_test_op_item "fnox"); then
-		skip "Failed to create test item in 1Password"
-	fi
-
-	cat >>"${FNOX_CONFIG_FILE}" <<EOF
-
-[secrets.TEST_WITH_ENV_TOKEN]
-provider = "onepass"
-value = "$item_name"
-EOF
-
-	# The OP_SERVICE_ACCOUNT_TOKEN should be set by setup()
-
-	run "$FNOX_BIN" get TEST_WITH_ENV_TOKEN
+@test "get passes the configured account to op" {
+	export OP_STUB_ACCOUNT="my.1password.com"
+	write_config 'account = "my.1password.com"'
+	run "$FNOX_BIN" get PASSWORD
 	assert_success
-	assert_output --partial "test-secret-value-"
+	assert_output "testpass"
+}
 
-	# Cleanup
-	delete_test_op_item "fnox" "$item_name"
+@test "get passes FNOX_OP_SERVICE_ACCOUNT_TOKEN to op ahead of OP_SERVICE_ACCOUNT_TOKEN" {
+	write_config
+	export OP_SERVICE_ACCOUNT_TOKEN="wrong-token"
+	export FNOX_OP_SERVICE_ACCOUNT_TOKEN="stub-token"
+	run "$FNOX_BIN" get PASSWORD
+	assert_success
+	assert_output "testpass"
+}
+
+@test "get passes the token from the provider config to op" {
+	write_config 'token = "stub-token"'
+	export OP_SERVICE_ACCOUNT_TOKEN="wrong-token"
+	run "$FNOX_BIN" get PASSWORD
+	assert_success
+	assert_output "testpass"
+}
+
+@test "get reports an authentication failure when op is not signed in" {
+	write_config
+	unset OP_SERVICE_ACCOUNT_TOKEN
+	run "$FNOX_BIN" get PASSWORD
+	assert_failure
+	assert_output --partial "auth_failed"
+	assert_output --partial "not currently signed in"
+}
+
+@test "exec resolves several items with a single op inject" {
+	cat >"$FNOX_CONFIG_FILE" <<'TOML'
+[providers.onepass]
+type = "1password"
+vault = "fnox"
+
+[secrets]
+PASSWORD = { provider = "onepass", value = "db" }
+USERNAME = { provider = "onepass", value = "db/username" }
+FULL_REF = { provider = "onepass", value = "op://other/api/credential" }
+TOML
+	run "$FNOX_BIN" exec -- sh -c 'echo "$USERNAME|$PASSWORD|$FULL_REF"'
+	assert_success
+	assert_output --partial "testuser|testpass|other-key"
+
+	run cat "$OP_STUB_LOG"
+	assert_output "inject"
+}
+
+@test "exec still resolves the other items when one is missing" {
+	write_config
+	run "$FNOX_BIN" exec --if-missing ignore -- sh -c 'echo "$USERNAME|$PASSWORD|$MISSING"'
+	assert_success
+	assert_output --partial "testuser|testpass|"
+
+	# The failed batch falls back to reading each item on its own.
+	run grep -c '^inject' "$OP_STUB_LOG"
+	assert_output "1"
+	run grep -c '^read' "$OP_STUB_LOG"
+	assert_output "4"
+}
+
+@test "list shows 1Password secrets without calling op" {
+	write_config
+	run "$FNOX_BIN" list
+	assert_success
+	assert_output --partial "PASSWORD"
+	assert_output --partial "USERNAME"
+	assert_output --partial "Database password"
+
+	run cat "$OP_STUB_LOG"
+	assert_output ""
 }

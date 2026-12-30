@@ -12,6 +12,11 @@ setup() {
 	SOCKET_DIR="$(mktemp -d /tmp/fnox-fwd.XXXXXX)"
 	SOCKET="$SOCKET_DIR/forward.sock"
 	SERVER_PID=""
+	# The remote's 1Password provider must fail without running a real `op`
+	mkdir -p op-stub
+	printf '#!/bin/sh\necho "[ERROR] stub op has no account" >&2\nexit 1\n' >op-stub/op
+	chmod +x op-stub/op
+	export PATH="$TEST_TEMP_DIR/op-stub:$PATH"
 	write_configs
 }
 
