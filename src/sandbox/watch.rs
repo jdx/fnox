@@ -200,8 +200,15 @@ impl Watcher {
                 match look(&view.root, path).map_err(failed)? {
                     Seen::Protected => *missing = None,
                     Seen::Exposed(file) => {
-                        view.protect(&file, protection.kind).map_err(failed)?;
-                        tracing::debug!(path = %path.display(), "protected a replaced path in the sandbox again");
+                        match view.protect(&file, protection.kind) {
+                            Ok(()) => {
+                                tracing::debug!(path = %path.display(), "protected a replaced path in the sandbox again")
+                            }
+                            // It was replaced or removed once more before the
+                            // mount, so look at what is there now.
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(failed(error)),
+                        }
                         *missing = None;
                         // It may have been replaced once more meanwhile.
                         changed = true;
@@ -212,8 +219,12 @@ impl Watcher {
                     Seen::Missing => {
                         let since = *missing.get_or_insert_with(Instant::now);
                         if since.elapsed() >= MISSING_GRACE {
-                            let point = MountPoint::acquire(path.clone()).map_err(failed)?;
-                            self.placeholders.extend(point);
+                            match MountPoint::acquire(path.clone()) {
+                                Ok(point) => self.placeholders.extend(point),
+                                // Something else just created it.
+                                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                                Err(error) => return Err(failed(error)),
+                            }
                             changed = true;
                         }
                     }
@@ -304,14 +315,12 @@ impl Watcher {
         if fds[1].revents != 0
             && let Some(events) = events
         {
-            // Every path is checked whatever the events say.
-            let mut buffer = [0u8; 4096];
-            // SAFETY: the buffer is as long as stated. The descriptor doesn't
-            // block, so this ends once it is empty.
-            while unsafe {
-                libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
-            } > 0
-            {}
+            // Every path is checked whatever the events say. One batch at a
+            // time, so a busy directory can't hold up the check; what is left
+            // ends the next wait at once.
+            let mut buffer = [0u8; 16 * 1024];
+            // SAFETY: the buffer is as long as stated.
+            unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
         }
         Ok(fds[0].revents != 0)
     }
