@@ -694,32 +694,29 @@ impl crate::providers::Provider for BitwardenProvider {
         let item = self
             .find_item_to_edit(item_name, folder_id.as_deref())
             .await?;
-        // A name, an ID and providers with different scopes can all lead to one item
-        let id = match item {
+        let entry = match item {
+            // A name, an ID and providers with different scopes can all lead to one item
             Some(mut item) => {
                 set_item_field(&mut item, item_name, field_name, "")?;
-                item["id"].as_str().map(str::to_string)
+                item["id"].as_str().unwrap_or_default().to_string()
             }
+            // A new item, which each scope of each login can have
             None => {
-                self.organization_for_new_item().await?;
-                None
-            }
-        };
-        Ok(WriteTarget {
-            entry: id.unwrap_or_else(|| {
-                // A new item, which each scope of each account can have
+                let organization = self.organization_for_new_item().await?;
                 format!(
                     "{:?}",
                     (
                         bw_session_token(),
-                        &self.profile,
                         &folder_id,
                         &self.collection,
-                        &self.organization_id,
+                        organization,
                         item_name,
                     )
                 )
-            }),
+            }
+        };
+        Ok(WriteTarget {
+            entry,
             names_store: true,
             field: Some(field.to_string()),
         })

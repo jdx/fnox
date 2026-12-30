@@ -607,8 +607,11 @@ impl crate::providers::Provider for KeePassProvider {
     async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let (entry_path, field) = Self::parse_reference(key);
         check_writable_field(field)?;
+        // A new database has no canonical path yet
+        let database =
+            std::fs::canonicalize(&self.database_path).unwrap_or(self.database_path.clone());
         Ok(WriteTarget {
-            entry: format!("{:?}", (&self.database_path, entry_path)),
+            entry: format!("{:?}", (database, entry_path)),
             field: Some(field.to_string()),
             names_store: true,
         })
@@ -881,6 +884,16 @@ mod tests {
         );
         assert!(!password.overlaps(&provider.write_target("db/username").await.unwrap()));
         assert!(provider.write_target("db/title").await.is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("a.kdbx"), "").unwrap();
+        let target = async |path: &str| {
+            let path = dir.path().join(path).display().to_string();
+            let provider = KeePassProvider::new(path, None, None).unwrap();
+            provider.write_target("db").await.unwrap()
+        };
+        assert_eq!(target("a.kdbx").await, target("sub/../a.kdbx").await);
     }
 
     #[test]

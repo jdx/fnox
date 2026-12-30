@@ -406,6 +406,20 @@ write_editor() {
 	done
 }
 
+@test "fnox edit sees that two providers would create the same item" {
+	write_config 'writable = true' 'collection = "coll-1"' 'profile = "a"' \
+		'[providers.same]' 'type = "bitwarden"' 'collection = "coll-1"' 'organization_id = "org-1"' \
+		'profile = "b"' 'writable = true' '[secrets]'
+	write_editor '/^\[secrets\]/a\
+ONE = { provider = "bw", value = "first" }\
+[profiles.dev.secrets]\
+ONE = { provider = "same", value = "second" }'
+	EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+	assert_failure
+	assert_output --partial "Cannot save secrets 'ONE' and 'ONE'"
+	assert_equal "$(cat "$VAULT")" "[]"
+}
+
 @test "fnox edit saves the same item name in the folder of each profile" {
 	write_config 'writable = true' 'folder = { secret = "FOLDER" }' '[providers.plain]' 'type = "plain"' \
 		'[secrets]' 'FOLDER = { provider = "plain", value = "One" }' \
