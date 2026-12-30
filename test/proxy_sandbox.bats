@@ -611,3 +611,22 @@ _wait_for() {
 	assert_line "created-netrc"
 	assert_line "created-aws"
 }
+
+@test "bwrap stops the command when a hidden path is created through a symlink" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	mkdir -p home/dotfiles/gh project
+	echo created-gh >home/dotfiles/gh/hosts.yml
+	mv fnox.toml decoy.txt project/
+	cd project
+	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox -- sh -c 'touch started; sleep 30; echo finished' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	ln -s dotfiles ../home/.config
+	local code=0
+	wait "$pid" || code=$?
+	run cat out
+	assert_equal "$code" 1
+	assert_output --partial "was created, replaced or removed while the command ran"
+	refute_line "finished"
+}
