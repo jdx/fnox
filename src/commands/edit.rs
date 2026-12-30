@@ -171,6 +171,17 @@ struct Credentials {
 }
 
 impl Credentials {
+    /// Put back the variables of `secrets` that were set before anything was
+    /// resolved. A secret can read its own variable, which resolving it for another
+    /// profile replaced, say with a `json_path` selection of it.
+    fn restore_initial(&self, secrets: &IndexMap<String, SecretConfig>) {
+        for key in secrets.keys() {
+            if let Some(Some(value)) = self.initial.get(key) {
+                env::set_var(key, value);
+            }
+        }
+    }
+
     /// Set the environment as it would be with only `profile` resolved
     fn apply(&self, config: &Config, profile: &[String]) {
         let mut profiles = config
@@ -1014,12 +1025,14 @@ impl EditCommand {
                 .iter()
                 .filter(|entry| entry.profile == profile_name)
                 .collect();
+            credentials.restore_initial(&batch);
             let mut result = Self::resolve_profile(config, &profile_stack, batch, &entries).await;
             for attempt in attempts {
                 let Err(e) = &result else {
                     break;
                 };
                 tracing::debug!("Resolving again with fewer fallbacks: {e}");
+                credentials.restore_initial(&attempt);
                 result = Self::resolve_profile(config, &profile_stack, attempt, &entries).await;
             }
             let (values, resolved) = result?;

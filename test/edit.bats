@@ -1676,3 +1676,18 @@ EOT
 
 	assert_edit_leaves_file_unchanged
 }
+
+@test "edit opens when a profile default references a json_path selection of a variable" {
+	write_plain_config <<'EOT'
+CREDS_PASSWORD = { json_path = "pw" }
+
+[profiles.dev.secrets]
+TOKEN = { default = "${CREDS_PASSWORD}" }
+EOT
+	export CREDS_PASSWORD='{"pw":"password"}'
+
+	run fnox -P dev get TOKEN
+	assert_success
+	assert_output "password"
+	assert_edit_leaves_file_unchanged
+}
