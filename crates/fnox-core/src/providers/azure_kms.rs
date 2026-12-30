@@ -262,3 +262,75 @@ impl crate::providers::Provider for AzureKeyVaultProvider {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Provider;
+    use crate::providers::azure_fake::{FakeVault, VAULT_URL, credential};
+    use azure_security_keyvault_keys::KeyClientOptions;
+    use std::sync::Arc;
+
+    fn provider(key_name: &str, vault: &Arc<FakeVault>) -> AzureKeyVaultProvider {
+        let provider = AzureKeyVaultProvider::new(
+            VAULT_URL.to_string(),
+            key_name.to_string(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let options = KeyClientOptions {
+            client_options: vault.client_options(),
+            ..Default::default()
+        };
+        let client = KeyClient::new(VAULT_URL, credential(), Some(options)).unwrap();
+        assert!(provider.client.set(client).is_ok());
+        provider
+    }
+
+    #[tokio::test]
+    async fn encrypted_values_decrypt_to_the_original() {
+        let provider = provider("stub-key", &Arc::default());
+        for plaintext in ["simple", "line 1\nline 2", "p@$$ \"quoted\" é"] {
+            let ciphertext = provider.encrypt(plaintext).await.unwrap();
+            assert_ne!(ciphertext, plaintext);
+            assert_eq!(provider.get_secret(&ciphertext).await.unwrap(), plaintext);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_ciphertexts_are_rejected() {
+        let provider = provider("stub-key", &Arc::default());
+        assert!(matches!(
+            provider.get_secret("not base64!").await.unwrap_err(),
+            FnoxError::ProviderInvalidResponse { .. }
+        ));
+        assert!(matches!(
+            provider.get_secret("/////w==").await.unwrap_err(),
+            FnoxError::ProviderApiError { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_is_reported_by_name() {
+        let provider = provider("other-key", &Arc::default());
+        for error in [
+            provider.get_secret("AAAA").await.unwrap_err(),
+            provider.test_connection().await.unwrap_err(),
+        ] {
+            match error {
+                FnoxError::ProviderSecretNotFound { secret, .. } => {
+                    assert_eq!(secret, "other-key")
+                }
+                other => panic!("expected ProviderSecretNotFound, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_reads_the_key() {
+        let provider = provider("stub-key", &Arc::default());
+        provider.test_connection().await.unwrap();
+    }
+}

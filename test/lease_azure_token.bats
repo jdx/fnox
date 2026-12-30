@@ -2,114 +2,97 @@
 #
 # Azure Token Lease Backend Tests
 #
-# These tests verify the Azure token acquisition lease backend.
-#
-# Prerequisites:
-#   1. Azure credentials configured (AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID)
-#      or az CLI logged in
-#   2. Run tests: mise run test:bats -- test/lease_azure_token.bats
-#
-# In CI, Azure credentials are decrypted by fnox exec from the project's fnox.toml.
-# The backend uses ClientSecretCredential when env vars are set (no az CLI needed).
-#
-# Note: Tests will automatically skip if Azure credentials are not available.
+# A stub `az` issues the token, so these run without the Azure CLI or an
+# account and never contact Azure. They cover how fnox calls `az` and handles
+# its output, not the real CLI or service.
 
 setup() {
 	load 'test_helper/common_setup'
 	_common_setup
 
-	# Determine if we're in CI with secrets access (not a forked PR)
-	local in_ci_with_secrets=false
-	if [ "${CI:-}" = "true" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
-		if [ -f ~/.config/fnox/age.txt ] || [ -n "${FNOX_AGE_KEY:-}" ]; then
-			in_ci_with_secrets=true
-		fi
-	fi
+	# With any of these set, the backend would sign in without `az`.
+	unset AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_FEDERATED_TOKEN_FILE
 
-	# Check if Azure credentials are available (env vars or az CLI)
-	if [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_CLIENT_SECRET:-}" ] && [ -n "${AZURE_TENANT_ID:-}" ]; then
-		# Service principal env vars are set — backend will use ClientSecretCredential
-		true
-	elif command -v az >/dev/null 2>&1 && az account show >/dev/null 2>&1; then
-		# az CLI is logged in — backend will use DeveloperToolsCredential
-		true
-	else
-		if [ "$in_ci_with_secrets" = "true" ]; then
-			echo "# ERROR: In CI with secrets access, but Azure credentials are not available!" >&3
-			return 1
-		fi
-		skip "Azure credentials not available. Run 'az login' or set AZURE_CLIENT_ID/SECRET/TENANT_ID."
-	fi
+	mkdir -p "$TEST_TEMP_DIR/bin"
+	cat >"$TEST_TEMP_DIR/bin/az" <<'STUB'
+#!/bin/sh
+echo "$*" >>"$AZ_STUB_LOG"
+case "$*" in
+*https://management.azure.com*)
+	echo '{"accessToken":"stub-azure-token","expires_on":4102444800,"tokenType":"Bearer"}'
+	;;
+*)
+	echo "ERROR: AADSTS500011: The resource principal was not found in the tenant." >&2
+	exit 1
+	;;
+esac
+STUB
+	# The backend tries the Azure Developer CLI when `az` fails.
+	printf '#!/bin/sh\necho "ERROR: not logged in" >&2\nexit 1\n' >"$TEST_TEMP_DIR/bin/azd"
+	chmod +x "$TEST_TEMP_DIR/bin/az" "$TEST_TEMP_DIR/bin/azd"
+	export PATH="$TEST_TEMP_DIR/bin:$PATH"
+	export AZ_STUB_LOG="$TEST_TEMP_DIR/az.log"
+	: >"$AZ_STUB_LOG"
 }
 
 teardown() {
 	_common_teardown
 }
 
-# Helper: create fnox config with Azure token lease backend
+# Write a config with an azure-token lease; extra lines come from $1.
 create_azure_token_config() {
-	cat >"$FNOX_CONFIG_FILE" <<EOF
+	cat >"$FNOX_CONFIG_FILE" <<TOML
 root = true
 
 [leases.test_azure]
 type = "azure-token"
 scope = "https://management.azure.com/.default"
-EOF
-}
-
-create_azure_token_config_custom_var() {
-	cat >"$FNOX_CONFIG_FILE" <<EOF
-root = true
-
-[leases.test_azure]
-type = "azure-token"
-scope = "https://management.azure.com/.default"
-env_var = "MY_AZURE_TOKEN"
-EOF
+${1:-}
+TOML
 }
 
 @test "azure-token lease: create outputs credentials in json format" {
-	skip "disabled: CI Azure client secret expired (AADSTS7000222)"
 	create_azure_token_config
 
-	run "$FNOX_BIN" lease create test_azure --duration 30m --format json
+	run "$FNOX_BIN" lease create test_azure --format json
 	assert_success
-	assert_output --partial "AZURE_ACCESS_TOKEN"
+	assert_output --partial '"AZURE_ACCESS_TOKEN": "stub-azure-token"'
 	assert_output --partial "lease_id"
+
+	run cat "$AZ_STUB_LOG"
+	assert_output --partial "account get-access-token"
+	assert_output --partial "https://management.azure.com/.default"
 }
 
 @test "azure-token lease: create outputs credentials in env format" {
-	skip "disabled: CI Azure client secret expired (AADSTS7000222)"
 	create_azure_token_config
 
-	run "$FNOX_BIN" lease create test_azure --duration 30m --format env
+	run "$FNOX_BIN" lease create test_azure --format env
 	assert_success
-	assert_output --partial "export AZURE_ACCESS_TOKEN="
+	assert_output --regexp "export AZURE_ACCESS_TOKEN=['\"]?stub-azure-token"
 }
 
 @test "azure-token lease: exec injects credentials into subprocess" {
-	skip "disabled: CI Azure client secret expired (AADSTS7000222)"
 	create_azure_token_config
 
-	run "$FNOX_BIN" exec -- env
+	run "$FNOX_BIN" exec --no-redact -- sh -c 'echo "token=$AZURE_ACCESS_TOKEN"'
 	assert_success
-	assert_output --partial "AZURE_ACCESS_TOKEN="
+	assert_output --partial "token=stub-azure-token"
 }
 
 @test "azure-token lease: custom env_var name" {
-	skip "disabled: CI Azure client secret expired (AADSTS7000222)"
-	create_azure_token_config_custom_var
+	create_azure_token_config 'env_var = "MY_AZURE_TOKEN"'
 
-	run "$FNOX_BIN" lease create test_azure --duration 30m --format json
+	run "$FNOX_BIN" lease create test_azure --format json
 	assert_success
-	assert_output --partial "MY_AZURE_TOKEN"
+	assert_output --partial '"MY_AZURE_TOKEN": "stub-azure-token"'
+	refute_output --partial "AZURE_ACCESS_TOKEN"
 }
 
 @test "azure-token lease: list shows created lease" {
-	skip "disabled: CI Azure client secret expired (AADSTS7000222)"
 	create_azure_token_config
 
-	run "$FNOX_BIN" lease create test_azure --duration 30m --format json
+	run "$FNOX_BIN" lease create test_azure --format json
 	assert_success
 
 	run "$FNOX_BIN" lease list --active
@@ -119,10 +102,9 @@ EOF
 }
 
 @test "azure-token lease: revoke is a no-op (succeeds silently)" {
-	skip "disabled: CI Azure client secret expired (AADSTS7000222)"
 	create_azure_token_config
 
-	run "$FNOX_BIN" lease create test_azure --duration 30m --format json
+	run "$FNOX_BIN" lease create test_azure --format json
 	assert_success
 
 	local lease_id
@@ -133,15 +115,17 @@ EOF
 	assert_output --partial "revoked"
 }
 
-@test "azure-token lease: bad scope fails gracefully" {
-	cat >"$FNOX_CONFIG_FILE" <<EOF
+@test "azure-token lease: bad scope reports the az error" {
+	cat >"$FNOX_CONFIG_FILE" <<TOML
 root = true
 
 [leases.test_bad_scope]
 type = "azure-token"
 scope = "https://nonexistent.example.com/.default"
-EOF
+TOML
 
-	run "$FNOX_BIN" lease create test_bad_scope --duration 15m --format json
+	run "$FNOX_BIN" lease create test_bad_scope --format json
 	assert_failure
+	assert_output --partial "AADSTS500011"
+	assert_output --partial "check the scope"
 }
