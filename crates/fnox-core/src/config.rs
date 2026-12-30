@@ -2908,6 +2908,25 @@ impl Config {
         profiles: &[String],
         no_defaults: bool,
     ) -> Result<IndexMap<String, SecretConfig>> {
+        let secrets = self.get_secrets_unvalidated(profiles, no_defaults)?;
+        let issues = secrets
+            .keys()
+            .filter(|name| !is_valid_secret_name(name))
+            .map(|name| invalid_secret_name_issue(name, None))
+            .collect::<Vec<_>>();
+        if !issues.is_empty() {
+            return Err(FnoxError::ConfigValidationFailed { issues });
+        }
+        Ok(secrets)
+    }
+
+    /// Like [`Self::get_secrets_with_no_defaults`], but keeps secrets with invalid
+    /// names, for `fnox edit`, which is where they can be renamed.
+    pub fn get_secrets_unvalidated(
+        &self,
+        profiles: &[String],
+        no_defaults: bool,
+    ) -> Result<IndexMap<String, SecretConfig>> {
         let profiles = self.resolve_profiles(profiles)?;
         let has_non_default = profiles.iter().any(|p| p != "default");
         let mut secrets = if !has_non_default || !no_defaults {
@@ -2920,15 +2939,6 @@ impl Config {
             if let Some(profile_config) = self.profiles.get(profile) {
                 overlay_secrets(&mut secrets, profile_config.secrets.clone());
             }
-        }
-
-        let issues = secrets
-            .keys()
-            .filter(|name| !is_valid_secret_name(name))
-            .map(|name| invalid_secret_name_issue(name, None))
-            .collect::<Vec<_>>();
-        if !issues.is_empty() {
-            return Err(FnoxError::ConfigValidationFailed { issues });
         }
 
         for secret in secrets.values_mut() {

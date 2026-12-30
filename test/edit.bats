@@ -1434,6 +1434,185 @@ SH
 	assert_output "alice"
 }
 
+@test "edit opens a profile whose default references a global secret" {
+	write_plain_config <<'EOT'
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+
+	assert_edit_leaves_file_unchanged
+	assert_edit_leaves_file_unchanged -P dev
+}
+
+@test "edit opens a profile whose default references an inherited secret" {
+	write_plain_config <<'EOT'
+
+[profiles.base.secrets]
+DEMO_HOST = { provider = "plain", value = "example.test" }
+DEMO_ORIGIN = { default = "https://${DEMO_HOST}" }
+
+[profiles.dev]
+inherits = ["base"]
+
+[profiles.dev.secrets]
+URL = { default = "${DEMO_ORIGIN}/path" }
+EOT
+
+	assert_edit_leaves_file_unchanged
+	assert_edit_leaves_file_unchanged -P dev
+}
+
+@test "edit saves a global secret that a profile default references" {
+	write_plain_config <<'EOT'
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+TOKEN = { provider = "plain", value = "dev-token" }
+EOT
+	cat >"$TEST_DIR/host-editor.sh" <<'SH'
+#!/usr/bin/env bash
+cp "$1" "$TEST_DIR/shown.toml"
+sed 's/example\.test/changed.test/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/host-editor.sh"
+	export TEST_DIR
+
+	EDITOR="$TEST_DIR/host-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	# The default is shown as written, not as the value it resolves to
+	run grep -F 'URL = { default = "https://${DEMO_HOST}" }' "$TEST_DIR/shown.toml"
+	assert_success
+	run fnox -P dev get URL
+	assert_output "https://changed.test"
+	run fnox -P dev get TOKEN
+	assert_output "dev-token"
+}
+
+@test "edit --no-defaults leaves out global secrets as get does" {
+	write_plain_config <<'EOT'
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+
+	run fnox -P dev --no-defaults get URL
+	assert_failure
+	assert_output --partial "references undefined secret"
+	EDITOR=true run fnox -P dev --no-defaults edit
+	assert_failure
+	assert_output --partial "references undefined secret"
+}
+
+@test "edit still fails when a profile default references an undefined secret" {
+	write_plain_config <<'EOT'
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+
+	EDITOR=true run fnox edit
+	assert_failure
+	assert_output --partial "references undefined secret"
+	assert_output --partial "DEMO_HOST"
+}
+
+@test "edit opens a config with an invalid secret name so it can be renamed" {
+	write_plain_config <<'EOT'
+my-secret = { provider = "plain", value = "stored" }
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
+EOT
+	cat >"$TEST_DIR/rename-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/my-secret/MY_SECRET/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/rename-editor.sh"
+
+	EDITOR="$TEST_DIR/rename-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox get MY_SECRET
+	assert_success
+	assert_output "stored"
+}
+
+@test "edit ignores a broken inherited secret that only an unused default references" {
+	write_plain_config <<'EOT'
+
+[providers.other]
+type = "plain"
+
+[profiles.base.secrets]
+HOST = { provider = "other", value = "example.test" }
+
+[profiles.dev]
+inherits = ["base"]
+
+[profiles.dev.providers.other]
+type = "age"
+recipients = []
+
+[profiles.dev.secrets]
+TOKEN = { provider = "plain", value = "stored", default = "${HOST}" }
+EOT
+
+	# HOST does not resolve in this profile
+	run fnox -P dev --if-missing error get HOST
+	assert_failure
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit saves with the credentials that opening resolved for the profile" {
+	write_plain_config <<'EOT'
+HOST = { default = "global" }
+KEEPASS_PASSWORD = { default = "${HOST}" }
+
+[providers.kp]
+type = "keepass"
+database = "child.kdbx"
+
+[profiles.child.secrets]
+HOST = { default = "child" }
+EOT
+	unset KEEPASS_PASSWORD FNOX_KEEPASS_PASSWORD
+	printf 'before' | KEEPASS_PASSWORD=child fnox -P child set ENTRY --provider kp
+	cat >"$TEST_DIR/entry-editor.sh" <<'SH'
+#!/usr/bin/env bash
+sed 's/value = "before"/value = "after"/' "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new"
+SH
+	chmod +x "$TEST_DIR/entry-editor.sh"
+
+	EDITOR="$TEST_DIR/entry-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run fnox -P child get ENTRY
+	assert_success
+	assert_output "after"
+}
+
+@test "edit uses a fallback that references a global secret when the provider fails" {
+	write_plain_config <<'EOT'
+HOST = { provider = "plain", value = "example.test" }
+
+[providers.kp]
+type = "keepass"
+database = "missing.kdbx"
+
+[profiles.dev.secrets]
+TOKEN = { provider = "kp", value = "entry", default = "${HOST}" }
+EOT
+	export KEEPASS_PASSWORD=unused
+
+	run fnox -P dev --if-missing error get TOKEN
+	assert_success
+	assert_output --partial "example.test"
+	assert_edit_leaves_file_unchanged
+}
+
 @test "edit decrypts and keeps secrets under quoted TOML names" {
 	for profile in demo demo-prod demo.prod; do
 		echo "value-$profile" | fnox -P "$profile" set TOKEN --provider age
@@ -1478,4 +1657,68 @@ SH
 	assert_output "new-value"
 	run grep '^OTHER' fnox.toml
 	assert_output "$other"
+}
+
+@test "edit opens when an unused fallback makes a cycle with an inherited credential" {
+	write_plain_config <<'EOT'
+TOKEN = { default = "stored" }
+KEEPASS_PASSWORD = { default = "${TOKEN}" }
+
+[providers.kp]
+type = "keepass"
+database = "dev.kdbx"
+
+[profiles.dev.secrets]
+TOKEN = { provider = "plain", value = "stored", default = "${KEEPASS_PASSWORD}" }
+EOT
+	unset KEEPASS_PASSWORD FNOX_KEEPASS_PASSWORD
+	printf 'entry' | KEEPASS_PASSWORD=stored fnox -P dev set ENTRY --provider kp
+
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit opens when a profile default references a json_path selection of a variable" {
+	write_plain_config <<'EOT'
+CREDS_PASSWORD = { json_path = "pw" }
+
+[profiles.dev.secrets]
+TOKEN = { default = "${CREDS_PASSWORD}" }
+EOT
+	export CREDS_PASSWORD='{"pw":"password"}'
+
+	run fnox -P dev get TOKEN
+	assert_success
+	assert_output "password"
+	assert_edit_leaves_file_unchanged
+}
+
+@test "edit opens a json_path entry whose provider reads a json_path credential" {
+	write_plain_config <<'EOT'
+KEEPASS_PASSWORD = { json_path = "pw" }
+
+[providers.kp]
+type = "keepass"
+database = "dev.kdbx"
+
+[profiles.dev.secrets]
+EOT
+	unset FNOX_KEEPASS_PASSWORD
+	for name in ENTRY OTHER; do
+		printf '{"user":"alice","id":"%s"}' "$name" | KEEPASS_PASSWORD=password fnox -P dev set "$name" --provider kp --json-path user
+	done
+	export KEEPASS_PASSWORD='{"pw":"password"}'
+	cat >"$TEST_DIR/show-editor.sh" <<SH
+#!/usr/bin/env bash
+cp "\$1" "$TEST_DIR/shown.toml"
+SH
+	chmod +x "$TEST_DIR/show-editor.sh"
+
+	run fnox -P dev get ENTRY
+	assert_success
+	assert_output "alice"
+	EDITOR="$TEST_DIR/show-editor.sh" VISUAL="" run fnox edit
+	assert_success
+	run cat shown.toml
+	assert_output --partial '{"user":"alice","id":"ENTRY"}'
+	assert_output --partial '{"user":"alice","id":"OTHER"}'
 }
