@@ -327,6 +327,14 @@ fn uses_root_secrets(
                 .is_some_and(|t| t.contains_key(secret_name)))
 }
 
+/// The effective provider entries, the files they come from, and what each
+/// file declared
+type LayeredProviders = (
+    IndexMap<String, ProviderConfig>,
+    HashMap<String, PathBuf>,
+    HashMap<String, ProviderLayer>,
+);
+
 /// Check whether a file is a profile-specific config file (e.g.
 /// `fnox.prod.toml` or `.fnox.prod.toml`). Such files use top-level
 /// `[secrets]` to represent the profile's secrets, rather than nesting
@@ -3237,19 +3245,34 @@ impl Config {
         Ok(self.layered_providers(profiles)?.0)
     }
 
+    /// The settings of the effective entry for `name`, with relative paths
+    /// resolved. Unlike the entries themselves, they can be compared between
+    /// directories.
+    pub fn provider_settings(
+        &self,
+        profiles: &[String],
+        name: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        let (entries, sources, layers) = self.layered_providers(profiles)?;
+        entries
+            .get(name)
+            .map(|entry| {
+                crate::provider_layers::with_absolute_paths(
+                    entry,
+                    sources.get(name).map(PathBuf::as_path),
+                    layers.get(name),
+                )
+            })
+            .transpose()
+    }
+
     /// What is known about where the fields of the effective entry for `name`
     /// came from
     pub(crate) fn provider_layer(&self, profiles: &[String], name: &str) -> Option<ProviderLayer> {
-        self.layered_providers(profiles).ok()?.1.remove(name)
+        self.layered_providers(profiles).ok()?.2.remove(name)
     }
 
-    fn layered_providers(
-        &self,
-        profiles: &[String],
-    ) -> Result<(
-        IndexMap<String, ProviderConfig>,
-        HashMap<String, ProviderLayer>,
-    )> {
+    fn layered_providers(&self, profiles: &[String]) -> Result<LayeredProviders> {
         let profiles = self.resolve_profiles(profiles)?;
         let mut entries = self.providers.clone();
         let mut sources = self.provider_sources.clone();
@@ -3273,7 +3296,7 @@ impl Config {
             }
         }
 
-        Ok((entries, layers))
+        Ok((entries, sources, layers))
     }
 
     /// Get the default provider for the active profile stack.

@@ -427,6 +427,62 @@ TOML
 	assert_equal "$(ls "$PASS_DIR")" ""
 }
 
+@test "renew refuses a secret whose provider means another file or secret here" {
+	cat >fnox.toml <<'TOML'
+[providers.vault]
+type = "keepass"
+database = "vault.kdbx"
+password = "example"
+
+[providers.pass]
+type = "password-store"
+store_dir = { secret = "STORE" }
+
+[secrets]
+STORE = { default = "one" }
+IN_VAULT = { provider = "vault", value = "mail" }
+IN_PASS = { provider = "pass", value = "mail" }
+TOML
+	mkdir same child
+	cat >child/fnox.toml <<'TOML'
+[providers.vault]
+type = "keepass"
+database = "vault.kdbx"
+password = "example"
+
+[secrets]
+STORE = { default = "two" }
+TOML
+	# The same settings, but the path starts at another directory
+	cd child
+	for key in IN_VAULT IN_PASS; do
+		run "$FNOX_BIN" renew "$key" --dry-run
+		assert_failure
+		assert_output --partial "overrides the provider"
+	done
+
+	# A directory that overrides nothing renews both
+	cd ../same
+	for key in IN_VAULT IN_PASS; do
+		run "$FNOX_BIN" renew "$key" --dry-run
+		assert_success
+	done
+}
+
+@test "renew stores a secret that a profile file defines" {
+	write_pass_config ''
+	cat >fnox.prod.toml <<'TOML'
+[secrets]
+PROD_TOKEN = { provider = "pass", value = "prod_mail" }
+TOML
+
+	run "$FNOX_BIN" -P prod renew PROD_TOKEN --expires 2099-01-01 <<<"new"
+	assert_success
+	run grep PROD_TOKEN fnox.prod.toml
+	assert_output --partial "2099-01-01"
+	assert_equal "$(cat "$PASS_DIR"/*prod_mail)" "new"
+}
+
 @test "renew offers to store a value again when the provider fails" {
 	write_pass_config ''
 

@@ -10,6 +10,7 @@ use chrono::{Months, NaiveDate};
 use demand::{Confirm, Input};
 use fnox_core::expiry::{Expires, command_flags, entry_flags};
 use indexmap::IndexMap;
+use std::collections::HashSet;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
@@ -562,12 +563,63 @@ fn provider_settings(
             None => return Ok(None),
         },
     };
-    let Some(settings) = config.get_providers(profiles)?.shift_remove(&name) else {
-        return Ok(None);
-    };
-    let settings = serde_json::to_value(settings)
-        .map_err(|err| FnoxError::Config(format!("Failed to read provider '{name}': {err}")))?;
-    Ok(Some((name, settings)))
+    Ok(config
+        .provider_settings(profiles, &name)?
+        .map(|settings| (name, settings)))
+}
+
+/// Everything that decides which place the secret's provider reads: its
+/// settings, the secrets that they refer to, and the providers of those
+fn provider_chain(
+    config: &Config,
+    profiles: &[String],
+    secret: &SecretConfig,
+) -> Result<Vec<serde_json::Value>> {
+    let secrets = config.get_secrets(profiles)?;
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pending = vec![secret.clone()];
+    while let Some(secret) = pending.pop() {
+        if !secret.needs_provider() {
+            continue;
+        }
+        let provider = provider_settings(config, profiles, &secret)?;
+        let mut names = Vec::new();
+        if let Some((_, settings)) = &provider {
+            referenced_secrets(settings, &mut names);
+        }
+        chain.push(serde_json::json!(provider));
+        for name in names {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let referenced = secrets.get(&name);
+            chain.push(serde_json::json!([
+                name,
+                referenced,
+                referenced.and_then(|secret| secret.source_path.as_ref())
+            ]));
+            pending.extend(referenced.cloned());
+        }
+    }
+    Ok(chain)
+}
+
+/// The names in every `{ secret = "NAME" }` of a provider's settings
+fn referenced_secrets(settings: &serde_json::Value, names: &mut Vec<String>) {
+    match settings {
+        serde_json::Value::Object(table) => {
+            if let (1, Some(name)) = (table.len(), table.get("secret").and_then(|n| n.as_str())) {
+                names.push(name.to_string());
+            } else {
+                table.values().for_each(|v| referenced_secrets(v, names));
+            }
+        }
+        serde_json::Value::Array(values) => {
+            values.iter().for_each(|v| referenced_secrets(v, names));
+        }
+        _ => {}
+    }
 }
 
 /// A new value is stored with the settings of the file and profile that define
@@ -594,8 +646,8 @@ fn stored_elsewhere(
         )));
     }
     let write_config = EditCommand::config_for_file(cli, config.clone(), &file)?;
-    let read = provider_settings(config, profiles, secret)?;
-    let write = provider_settings(&write_config, profiles, secret)?;
+    let read = provider_chain(config, profiles, secret)?;
+    let write = provider_chain(&write_config, profiles, secret)?;
     Ok((read != write).then(|| {
         format!(
             "this directory overrides the provider that it is stored with; run fnox renew where {} is",
