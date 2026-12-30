@@ -607,14 +607,7 @@ impl crate::providers::Provider for KeePassProvider {
     async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let (entry_path, field) = Self::parse_reference(key);
         check_writable_field(field)?;
-        let path = &self.database_path;
-        let database = std::fs::canonicalize(path)
-            // A write creates a missing database, so only its directory can be looked up
-            .or_else(|e| match (path.parent(), path.file_name()) {
-                (Some(dir), Some(name)) => Ok(std::fs::canonicalize(dir)?.join(name)),
-                _ => Err(e),
-            })
-            .unwrap_or_else(|_| path.clone());
+        let database = resolve_path(&self.database_path);
         Ok(WriteTarget {
             entry: format!("{:?}", (database, entry_path)),
             field: Some(field.to_string()),
@@ -710,6 +703,25 @@ fn keepass_password() -> Option<String> {
     std::env::var("FNOX_KEEPASS_PASSWORD")
         .or_else(|_| std::env::var("KEEPASS_PASSWORD"))
         .ok()
+}
+
+/// `path` without `..` and links. Unlike `canonicalize`, this accepts a path whose end does not
+/// exist yet, as a write creates a missing database and its directory.
+fn resolve_path(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            component => resolved.push(component),
+        }
+        if let Ok(real) = std::fs::canonicalize(&resolved) {
+            resolved = real;
+        }
+    }
+    resolved
 }
 
 fn check_writable_field(field: &str) -> Result<()> {
@@ -901,6 +913,22 @@ mod tests {
         assert_eq!(target("a.kdbx").await, target("sub/../a.kdbx").await);
         assert_eq!(target("new.kdbx").await, target("sub/../new.kdbx").await);
         assert_ne!(target("new.kdbx").await, target("sub/new.kdbx").await);
+        assert_eq!(
+            target("new/a.kdbx").await,
+            target("sub/../new/b/../a.kdbx").await
+        );
+        assert_ne!(
+            resolve_path(Path::new("../new.kdbx")),
+            resolve_path(Path::new("new.kdbx"))
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("link")).unwrap();
+            assert_eq!(
+                target("link/new/a.kdbx").await,
+                target("sub/new/a.kdbx").await
+            );
+        }
     }
 
     #[test]
