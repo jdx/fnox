@@ -472,8 +472,19 @@ TOML
 	assert_failure
 	assert_output --partial "overrides the provider"
 
-	# A directory that overrides nothing renews both
+	# Settings that don't affect the value are no override
 	cd ../same
+	cat >fnox.toml <<'TOML'
+env = false
+
+[secrets]
+BASE = { default = "one", description = "Where the store is" }
+TOML
+	run "$FNOX_BIN" renew IN_PASS --dry-run
+	assert_success
+	rm fnox.toml
+
+	# A directory that overrides nothing renews both
 	for key in IN_VAULT IN_PASS; do
 		run "$FNOX_BIN" renew "$key" --dry-run
 		assert_success

@@ -603,7 +603,15 @@ fn provider_chain(
             if let Some((_, settings)) = &provider {
                 referenced_secrets(settings, &mut names);
             }
-            let entry = serde_json::json!([provider, secret, secret.source_path]);
+            // Only what decides the value, not settings such as `env`
+            let entry = serde_json::json!([
+                provider,
+                secret.value(),
+                secret.default,
+                secret.json_path,
+                secret.line,
+                secret.sync,
+            ]);
             chain.insert(name.clone(), entry);
         }
         if names.is_empty() {
