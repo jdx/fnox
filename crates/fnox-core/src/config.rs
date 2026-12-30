@@ -3780,6 +3780,11 @@ impl SecretConfig {
         self.carry_inherited_env = true;
     }
 
+    /// Whether the global config's `env` default limits this secret.
+    pub fn has_env_limit(&self) -> bool {
+        self.env_limit.is_some()
+    }
+
     /// Whether this entry reads its value from where `other` does. The
     /// `default` counts only when there is no `value` to read first.
     fn has_same_source(&self, other: &Self) -> bool {

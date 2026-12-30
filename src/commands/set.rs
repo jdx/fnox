@@ -910,9 +910,14 @@ impl SetCommand {
             && self.key_name.is_none()
             && self.source.is_none();
         let updates_in_place = metadata_only && target_secret.is_some();
-        // Naming the default provider would stop the copy from matching the
-        // entry it came from, and lose the global `env` limit
-        let copies_entry = metadata_only && effective_secret.is_some();
+        // In a project, naming the default provider would stop the copy from
+        // matching the global entry it came from, and lose the global `env`
+        // limit. The global config may have another default, so name it there.
+        let copies_limited = metadata_only
+            && !self.global
+            && effective_secret
+                .as_ref()
+                .is_some_and(config::SecretConfig::has_env_limit);
         if let Some(target_secret) = target_secret.as_ref().filter(|_| metadata_only) {
             *secret_config = target_secret.clone();
         }
@@ -994,7 +999,7 @@ impl SetCommand {
         if let Some(ref provider) = self.provider {
             secret_config.set_provider(Some(provider.clone()));
         } else if !updates_in_place
-            && !copies_entry
+            && !copies_limited
             && provider_name_to_use.is_some()
             && secret_config.provider().is_none()
         {
