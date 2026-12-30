@@ -39,7 +39,7 @@ mod remote {
     use crate::commands::proxy::{AMBIENT_CREDENTIAL_ENV_VARS, set_proxy_env};
     use crate::commands::sandbox_bridge::{listen, offer_at_most};
     use crate::proxy::{ProxyEndpoint, ProxyListener, RemoteLink, RemoteStart};
-    use crate::sandbox::{OwnConfig, Sandbox, SandboxPolicy};
+    use crate::sandbox::{OwnConfig, Protections, Sandbox, SandboxPolicy};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
@@ -150,7 +150,7 @@ mod remote {
             offer_at_most(relay_limit(), listener, socket.clone())?;
         }
 
-        let (mut command, mount_points) = match &sandbox {
+        let (mut command, mount_points, protections) = match &sandbox {
             Some(sandbox) => {
                 let launch = sandbox.launch(&endpoint, &start.command)?;
                 let ca = launch.ca_path.to_string_lossy();
@@ -163,7 +163,7 @@ mod remote {
                 command.envs(launch.env);
                 set_proxy_env(&mut command, &start.env, &launch.proxy_url, &ca);
                 sandbox.confine(&mut command, &endpoint)?;
-                (command, launch.mount_points)
+                (command, launch.mount_points, launch.protections)
             }
             None => {
                 let mut command = tokio::process::Command::new(&start.command[0]);
@@ -176,7 +176,7 @@ mod remote {
                     &url,
                     &endpoint.ca.to_string_lossy(),
                 );
-                (command, Vec::new())
+                (command, Vec::new(), Protections::default())
             }
         };
         let contained = sandbox.as_ref().is_some_and(Sandbox::contains_processes);
@@ -204,7 +204,7 @@ mod remote {
         if cfg!(target_os = "macos") || sandbox.is_none() {
             command.process_group(0);
         }
-        let outcome = supervise(command, contained, &mut link, &mut signals).await;
+        let outcome = supervise(command, contained, protections, &mut link, &mut signals).await;
         let stopped = sandbox.as_ref().map_or(Ok(()), Sandbox::stop_remaining);
         let mut status = match outcome {
             Ok(status) => status,
@@ -422,6 +422,7 @@ mod remote {
     async fn supervise(
         mut command: tokio::process::Command,
         contained: bool,
+        protections: Protections,
         link: &mut RemoteLink,
         signals: &mut Signals,
     ) -> std::io::Result<i32> {
@@ -437,10 +438,16 @@ mod remote {
         // Closes this process's ends of the output pipes
         drop(command);
         let group = child.id().map(|pid| pid as libc::pid_t);
+        let mut watch = protections.watch(&child)?;
+        let mut exposed = None;
         let ended = tokio::select! {
             status = child.wait() => Ok(status?),
             () = link.lost() => Err(LOST),
             signal = signals.next() => Err(128 + signal),
+            error = watch.failed() => {
+                exposed = Some(error);
+                Err(1)
+            }
         };
         if ended.is_err() {
             if let (false, Some(group)) = (contained, group) {
@@ -448,7 +455,7 @@ mod remote {
             }
             let _ = child.start_kill();
             // After the kill: a stuck connection must not delay it
-            if matches!(ended, Err(LOST)) {
+            if exposed.is_none() && matches!(ended, Err(LOST)) {
                 say(format_args!(
                     "Error: lost the connection to the proxy; stopping the command"
                 ));
@@ -476,6 +483,9 @@ mod remote {
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+        }
+        if let Some(error) = exposed {
+            return Err(error);
         }
         Ok(match ended {
             Ok(status) => status

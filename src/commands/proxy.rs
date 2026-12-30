@@ -3,7 +3,7 @@ use crate::config::{Config, ProxyConfig, SecretConfig};
 use crate::error::{FnoxError, Result};
 use crate::lease_backends::LeaseBackendConfig;
 use crate::proxy::{ProxyListener, ProxyPlan, RunningProxy};
-use crate::sandbox::{Sandbox, SandboxBackend, SandboxPolicy};
+use crate::sandbox::{Protections, Sandbox, SandboxBackend, SandboxPolicy};
 use crate::secret_session::SecretSession;
 use indexmap::IndexMap;
 use std::process::Stdio;
@@ -674,11 +674,13 @@ impl ProxyRunCommand {
             .map(|_| SandboxSignals::new())
             .transpose()?;
         let mut mount_points = Vec::new();
+        let mut protections = Protections::default();
         let mut sandbox_env = Vec::new();
         let (program, args, proxy_url, ca_path) = match &sandbox {
             Some(sandbox) => {
                 let launch = sandbox.launch(&endpoint, &self.command)?;
                 mount_points = launch.mount_points;
+                protections = launch.protections;
                 sandbox_env = launch.env;
                 (
                     launch.program,
@@ -732,7 +734,7 @@ impl ProxyRunCommand {
         }
 
         let outcome = if let Some(signals) = signals {
-            run_until_interrupted(command, signals).await
+            run_until_interrupted(command, signals, protections).await
         } else {
             run_forwarding_signals(command).await
         };
@@ -870,27 +872,32 @@ impl SandboxSignals {
 async fn run_until_interrupted(
     mut command: tokio::process::Command,
     signals: SandboxSignals,
+    protections: Protections,
 ) -> std::io::Result<Outcome> {
     #[cfg(unix)]
     {
         let [mut interrupt, mut terminate, mut hangup] = signals.subscriptions;
         let mut child = command.spawn()?;
-        let number = tokio::select! {
+        // Stopped, along with its placeholder files, when this returns: the
+        // command has ended by then.
+        let mut watch = protections.watch(&child)?;
+        let stopped = tokio::select! {
             status = child.wait() => return status.map(Outcome::Exited),
-            _ = interrupt.recv() => libc::SIGINT,
-            _ = terminate.recv() => libc::SIGTERM,
-            _ = hangup.recv() => libc::SIGHUP,
+            _ = interrupt.recv() => Ok(Outcome::Interrupted(libc::SIGINT)),
+            _ = terminate.recv() => Ok(Outcome::Interrupted(libc::SIGTERM)),
+            _ = hangup.recv() => Ok(Outcome::Interrupted(libc::SIGHUP)),
+            error = watch.failed() => Err(error),
         };
         // A command stuck in the kernel may not exit at once even when
         // killed, so fnox stops waiting for it after a while. The sandbox's
         // cleanup then reports it if it is still running.
         let _ = child.start_kill();
         let _ = tokio::time::timeout(INTERRUPT_TIMEOUT, child.wait()).await;
-        Ok(Outcome::Interrupted(number))
+        stopped
     }
     #[cfg(not(unix))]
     {
-        let _ = signals;
+        let _ = (signals, protections);
         // Ctrl-C reaches the command through the shared console. fnox waits
         // for it to exit so it can still stop the proxy and revoke leases.
         crate::console::ignore_interrupts_while_child_runs();

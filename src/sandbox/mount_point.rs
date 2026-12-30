@@ -188,7 +188,12 @@ fn unused(lease: &File) -> io::Result<bool> {
 // single-component, no-follow opens. Keep the final directory pinned for
 // both creation and cleanup, even if the project tree is renamed.
 fn pinned_path(path: &Path) -> io::Result<(File, PathBuf)> {
-    let mut dir = File::open("/")?;
+    pinned_below(File::open("/")?, path)
+}
+
+/// Like [`pinned_path`], with `dir` as the root that `path` starts from. The
+/// returned path is valid while the returned directory is open.
+pub(super) fn pinned_below(mut dir: File, path: &Path) -> io::Result<(File, PathBuf)> {
     let invalid = || io::Error::other("invalid mount point path");
     let mut parts = path.components();
     if parts.next() != Some(std::path::Component::RootDir) {
@@ -202,13 +207,19 @@ fn pinned_path(path: &Path) -> io::Result<(File, PathBuf)> {
         let std::path::Component::Normal(part) = part else {
             return Err(invalid());
         };
-        dir = File::options()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(at(&dir).join(part))?;
+        dir = open_path(&at(&dir).join(part), libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
     }
     let leaf = at(&dir).join(name);
     Ok((dir, leaf))
+}
+
+/// Opens `path` without access to its contents, which needs no permission to
+/// read it and does nothing to a special file.
+pub(super) fn open_path(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | flags)
+        .open(path)
 }
 
 #[test]
@@ -232,13 +243,7 @@ impl MountPoint {
         let _registry = lock_registry()?;
         let name = blake3::hash(path.as_os_str().as_encoded_bytes());
         let (parent, path) = pinned_path(&path)?;
-        // O_PATH pins the inode without requiring read access or opening
-        // special files for I/O.
-        let (file, created) = match File::options()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(&path)
-        {
+        let (file, created) = match open_path(&path, libc::O_NOFOLLOW) {
             Ok(file) => (file, false),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (
                 File::options()

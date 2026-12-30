@@ -498,8 +498,21 @@ Like `bwrap`, it fails before any secret is resolved if the kernel can't run it.
 
 - The sandbox starts a new session on Linux so the command can't inject keystrokes into your terminal. Interactive programs still read and write the terminal, but Ctrl-C reaches fnox rather than the command, and fnox stops it.
 - On macOS the sandbox cannot hide other processes, and blocks only some Mach services: those of the [Keychain](#the-macos-keychain). `sandbox-exec` is deprecated by Apple but still works. The profile also blocks `open`, because an app it launched would run outside the sandbox. fnox keeps `deny_inspection` on its own memory.
+- With `bwrap`, a protected file that is replaced while the command runs is exposed for a moment. See [editing files during a run](#editing-files-during-a-run).
 - The command can still do whatever your rules allow: the sandbox limits where credentials can go, not what an allowed request says.
 - A kernel or sandbox vulnerability is out of scope, as is a command that tricks you into running something outside the sandbox later, such as editing a project file you then execute.
+
+### Editing files during a run
+
+You can edit `fnox.toml` and other hidden files while a sandboxed command runs. `fnox set` and other programs that write to the existing file never expose it. Many programs, such as `sed -i`, `git checkout` and some editors, put a new file in its place instead. What that does depends on the sandbox:
+
+- **Linux `bwrap`** hides a file by mounting over it, and Linux drops that mount when the file is replaced. fnox watches for this and hides the new file, usually within a few milliseconds. It also makes a replaced `.git` read-only again, and if a hidden file is removed from a directory the command can write, puts an empty placeholder there after a second. If fnox can't protect a path again, such as when a symlink replaced the file or the kernel is older than Linux 5.12, it stops the command.
+- **Linux `landlock`** doesn't let the command read a file created after it started, so the new file is never exposed.
+- **macOS** blocks the path, whatever file is there.
+
+With `bwrap`, a command that keeps trying to open the file can succeed in the moment before fnox hides it again. It can then read the new contents, or change them, and a file it managed to open stays open to it. The temporary and backup copies that some programs write next to a file, under another name, aren't hidden at all, with `bwrap` or on macOS. If you don't trust the command that far, change secrets with `fnox set`, stop the command before you edit the files, or use the `landlock` backend.
+
+Files that didn't exist when the command started are hidden only where the command could have created them. On `bwrap`, a new `~/.netrc`, for example, is readable until the next run.
 
 ### Isolating an agent without the sandbox
 

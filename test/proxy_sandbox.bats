@@ -446,3 +446,97 @@ PLIST
 	assert_failure
 	assert_output --partial "sandbox_allow_devices"
 }
+
+# Waits for the sandboxed command to create the file $1.
+_wait_for() {
+	for _ in $(seq 1 100); do
+		[[ -e "$1" ]] && return
+		sleep 0.1
+	done
+	fail "$1 was not created: $(cat out 2>/dev/null)"
+}
+
+@test "proxy run --sandbox keeps files hidden when they are replaced meanwhile" {
+	_require_sandbox
+	mkdir denied
+	sed 's|"decoy.txt"|"decoy.txt", "denied"|' fnox.toml >new.toml && mv new.toml fnox.toml
+	"$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch started
+		while [ ! -e replaced ]; do sleep 0.1; done
+		# Time for fnox to notice, far more than it needs.
+		sleep 2
+		for file in fnox.toml decoy.txt denied/key; do
+			cat "$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
+			# A hidden directory may be an empty one that takes writes, so
+			# whether they arrived is checked outside.
+			(echo "# appended" >>"$file") 2>/dev/null
+		done
+		echo finished
+	' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	# Renamed over, as `sed -i` and `git checkout` do.
+	{
+		cat fnox.toml
+		echo "# replaced-config"
+	} >new.toml
+	mv new.toml fnox.toml
+	# Moved aside and written again, as some editors do.
+	mv decoy.txt decoy.bak
+	echo replaced-decoy >decoy.txt
+	mv denied denied.bak
+	mkdir denied
+	echo replaced-key >denied/key
+	touch replaced
+	wait "$pid" || fail "the command failed: $(cat out)"
+	run cat out
+	assert_line "fnox.toml hidden"
+	assert_line "decoy.txt hidden"
+	assert_line "denied/key hidden"
+	assert_line "finished"
+	refute_output --partial "replaced-"
+	run cat fnox.toml decoy.txt denied/key
+	assert_line "# replaced-config"
+	refute_line "# appended"
+}
+
+@test "bwrap protects paths that are removed or recreated while the command runs" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	mkdir -p nested/.git/hooks
+	"$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch started
+		while [ ! -e replaced ]; do sleep 0.1; done
+		sleep 3
+		(echo hook >nested/.git/hooks/pre-commit) 2>/dev/null && echo hook-created || echo hook-blocked
+		(echo config >decoy.txt) 2>/dev/null && echo decoy-created || echo decoy-blocked
+	' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	rm -r nested decoy.txt
+	mkdir -p nested/.git/hooks
+	touch replaced
+	wait "$pid" || fail "the command failed: $(cat out)"
+	run cat out
+	assert_line "hook-blocked"
+	assert_line "decoy-blocked"
+	# The placeholder that kept it from being created is gone again.
+	assert_file_not_exists decoy.txt
+}
+
+@test "bwrap stops the command when a replaced file cannot be hidden again" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	"$FNOX_BIN" proxy run --sandbox -- sh -c 'touch started; sleep 30; echo finished' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	mv fnox.toml real.toml
+	ln -s real.toml fnox.toml
+	local code=0
+	wait "$pid" || code=$?
+	run cat out
+	assert_equal "$code" 1
+	assert_output --partial "fnox.toml was replaced while the command ran"
+	refute_line "finished"
+	assert_file_not_exists fnox.local.toml
+}
