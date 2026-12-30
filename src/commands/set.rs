@@ -846,9 +846,14 @@ impl SetCommand {
 
                         // With `--provider`, a value without one may be plain
                         // text that is moving there, so it is not a reference
-                        let default_provider = match self.provider {
-                            Some(_) => None,
-                            None => config.get_default_provider(&write_profile_stack)?,
+                        let names_provider = self.provider.is_some()
+                            || existing_secret
+                                .as_ref()
+                                .is_some_and(|secret| secret.provider().is_some());
+                        let default_provider = if names_provider {
+                            None
+                        } else {
+                            config.get_default_provider(&write_profile_stack)?
                         };
                         let key_name = resolve_remote_key_name(
                             self.key(),

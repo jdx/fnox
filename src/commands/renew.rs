@@ -7,10 +7,10 @@ use crate::error::{FnoxError, Result};
 use crate::push_targets::PushTargetConfig;
 use chrono::{Months, NaiveDate};
 use demand::{Confirm, Input};
-use fnox_core::expiry::Expires;
+use fnox_core::expiry::{Expires, command_flags, entry_flags};
 use indexmap::IndexMap;
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Replace secrets that expire soon, one after the other
 ///
@@ -70,6 +70,8 @@ struct Item {
     renew: bool,
     file: PathBuf,
     profile: String,
+    /// The entry in `file` when the questions began, to notice other edits
+    before: Option<serde_json::Value>,
 }
 
 impl Item {
@@ -99,10 +101,10 @@ impl RenewCommand {
         let targets = config.get_targets(&profiles)?;
 
         if self.revoked {
-            return self.confirm_revoked(&secrets);
+            return self.confirm_revoked(cli, &secrets);
         }
 
-        let items = self.items(&config, &secrets, &targets)?;
+        let items = self.items(cli, &config, &profiles, &secrets, &targets)?;
         if items.is_empty() {
             println!("Nothing to renew");
             return Ok(());
@@ -122,11 +124,15 @@ impl RenewCommand {
             return Ok(());
         }
 
-        let interactive = std::io::stdin().is_terminal() && !fnox_core::env::is_non_interactive();
-        if !interactive {
+        if !std::io::stdin().is_terminal() {
             return self
                 .renew_from_stdin(cli, &config, &targets, &items, expires)
                 .await;
+        }
+        if fnox_core::env::is_non_interactive() {
+            return Err(FnoxError::Config(
+                "fnox renew asks for each value, which non-interactive mode does not allow; name one secret and pipe its value in".into(),
+            ));
         }
 
         let mut renewed = 0;
@@ -141,7 +147,7 @@ impl RenewCommand {
             if let Some(description) = &item.secret.description {
                 eprintln!("{description}");
             }
-            if item.secret.revoke_old && !ask_revoked(item)? && item.renew {
+            if item.secret.revoke_old && !ask_revoked(cli, item)? && item.renew {
                 // Renewing again would lose track of the value that is still valid
                 eprintln!("Skipped; revoke the old value before renewing it again");
                 continue;
@@ -167,7 +173,9 @@ impl RenewCommand {
     /// The secrets to go through, checked before the first question is asked
     fn items(
         &self,
+        cli: &Cli,
         config: &Config,
+        profiles: &[String],
         secrets: &IndexMap<String, SecretConfig>,
         targets: &IndexMap<String, PushTargetConfig>,
     ) -> Result<Vec<Item>> {
@@ -179,11 +187,15 @@ impl RenewCommand {
                     .is_due()
             })
         };
+        let unsupported = |key: &str, secret: &SecretConfig| match unsupported(secret) {
+            Some(reason) => Ok(Some(reason)),
+            None => stored_elsewhere(cli, config, profiles, key, secret),
+        };
         let mut selected: Vec<(&String, &SecretConfig, bool)> = Vec::new();
         if self.keys.is_empty() {
             for (key, secret) in secrets {
                 let mut due = is_due(secret);
-                if due && let Some(reason) = unsupported(secret) {
+                if due && let Some(reason) = unsupported(key, secret)? {
                     eprintln!(
                         "{} skipping '{key}': {reason}",
                         console::style("warning:").yellow().bold()
@@ -198,7 +210,7 @@ impl RenewCommand {
         } else {
             for key in &self.keys {
                 let (key, secret) = secrets.get_key_value(key).ok_or_else(|| undefined(key))?;
-                if let Some(reason) = unsupported(secret) {
+                if let Some(reason) = unsupported(key, secret)? {
                     return Err(FnoxError::Config(format!("cannot renew '{key}': {reason}")));
                 }
                 if !selected.iter().any(|(selected, ..)| *selected == key) {
@@ -221,6 +233,7 @@ impl RenewCommand {
                     }
                 }
                 let (file, profile) = location(key, secret)?;
+                let before = snapshot(key, &file, &profile)?;
                 Ok(Item {
                     key: key.clone(),
                     secret: secret.clone(),
@@ -228,6 +241,7 @@ impl RenewCommand {
                     renew,
                     file,
                     profile,
+                    before,
                 })
             })
             .collect()
@@ -271,7 +285,7 @@ impl RenewCommand {
         {
             return Ok(Outcome::Failed);
         }
-        ask_revoked(item)?;
+        ask_revoked(cli, item)?;
         Ok(Outcome::Done)
     }
 
@@ -297,7 +311,7 @@ impl RenewCommand {
             return Err(FnoxError::Config(fnox_core::expiry::revoke_reminder(
                 &item.key,
                 item.secret.url.as_deref(),
-                item.secret.source_profile.as_deref(),
+                &entry_flags(&cli.config, Some(&item.profile)),
             )));
         }
         if item.targets.is_empty() && !item.stored() {
@@ -326,7 +340,7 @@ impl RenewCommand {
             fnox_core::expiry::revoke_reminder(
                 &item.key,
                 item.secret.url.as_deref(),
-                item.secret.source_profile.as_deref(),
+                &entry_flags(&cli.config, Some(&item.profile)),
             )
         );
         Ok(())
@@ -346,16 +360,35 @@ impl RenewCommand {
         can_retry: bool,
     ) -> Result<bool> {
         if item.stored() {
-            let config = EditCommand::config_for_file(cli, config.clone(), &item.file)?;
-            SetCommand::with_value(&item.key, value.to_string())
-                .store_at(
-                    config,
-                    std::slice::from_ref(&item.profile),
-                    Some(&item.profile),
-                    &item.file,
-                    true,
-                )
-                .await?;
+            // The whole entry is written back, so a change made while the prompts
+            // were open would be lost
+            if snapshot(&item.key, &item.file, &item.profile)? != item.before {
+                let message = format!(
+                    "'{}' was changed in {} in the meantime, so nothing was stored; run `{}` again",
+                    item.key,
+                    item.file.display(),
+                    command(cli, "renew", &item.key)
+                );
+                if !can_retry {
+                    return Err(FnoxError::Config(message));
+                }
+                eprintln!("{} {message}", console::style("error:").red().bold());
+                return Ok(false);
+            }
+            while let Err(err) = store(cli, config, item, value).await {
+                if !can_retry {
+                    return Err(err);
+                }
+                eprintln!("{} {err}", console::style("error:").red().bold());
+                // Only this process has the value, as below
+                if !confirm("Try to store it again?")? {
+                    eprintln!(
+                        "The date is unchanged; run `{}` again with the value",
+                        command(cli, "renew", &item.key)
+                    );
+                    return Ok(false);
+                }
+            }
             println!(
                 "{} {} stored",
                 console::style("✓").green(),
@@ -402,7 +435,7 @@ impl RenewCommand {
     }
 
     /// `--revoked`
-    fn confirm_revoked(&self, secrets: &IndexMap<String, SecretConfig>) -> Result<()> {
+    fn confirm_revoked(&self, cli: &Cli, secrets: &IndexMap<String, SecretConfig>) -> Result<()> {
         if self.keys.is_empty() {
             return Err(FnoxError::Config(
                 "name the secrets whose old values are revoked".into(),
@@ -424,12 +457,80 @@ impl RenewCommand {
                 println!("{key} has no old value to revoke");
                 continue;
             }
-            let (file, profile) = location(key, secret)?;
-            record_at(key, &file, &profile, |secret| secret.revoke_old = false)?;
+            record_revoked(cli, key, secret)?;
             println!("Recorded that the old value of {key} is revoked");
         }
         Ok(())
     }
+}
+
+/// Write the new value with the provider that the secret already uses
+async fn store(cli: &Cli, config: &Config, item: &Item, value: &str) -> Result<()> {
+    let config = EditCommand::config_for_file(cli, config.clone(), &item.file)?;
+    SetCommand::with_value(&item.key, value.to_string())
+        .store_at(
+            config,
+            std::slice::from_ref(&item.profile),
+            Some(&item.profile),
+            &item.file,
+            true,
+        )
+        .await?;
+    Ok(())
+}
+
+/// The entry as its file has it now, without the flag that renewing itself changes
+fn snapshot(key: &str, file: &Path, profile: &str) -> Result<Option<serde_json::Value>> {
+    Config::target_secret(file, profile, key)?
+        .map(|mut secret| {
+            secret.revoke_old = false;
+            serde_json::to_value(secret)
+        })
+        .transpose()
+        .map_err(|err| FnoxError::Config(format!("Failed to read secret '{key}': {err}")))
+}
+
+/// The provider and its settings that `profiles` use for the secret's value
+fn provider_settings(
+    config: &Config,
+    profiles: &[String],
+    secret: &SecretConfig,
+) -> Result<Option<(String, serde_json::Value)>> {
+    let name = match secret.provider() {
+        Some(name) => name.to_string(),
+        None => match config.get_default_provider(profiles)? {
+            Some(name) => name,
+            None => return Ok(None),
+        },
+    };
+    let Some(settings) = config.get_providers(profiles)?.shift_remove(&name) else {
+        return Ok(None);
+    };
+    let settings = serde_json::to_value(settings)
+        .map_err(|err| FnoxError::Config(format!("Failed to read provider '{name}': {err}")))?;
+    Ok(Some((name, settings)))
+}
+
+/// A new value is stored with the settings of the file and profile that define
+/// the secret. Refuse when the active profile or directory overrides them, since
+/// it would go on reading the old value.
+fn stored_elsewhere(
+    cli: &Cli,
+    config: &Config,
+    profiles: &[String],
+    key: &str,
+    secret: &SecretConfig,
+) -> Result<Option<&'static str>> {
+    if !secret.needs_provider() {
+        return Ok(None);
+    }
+    let (file, profile) = location(key, secret)?;
+    let write_config = EditCommand::config_for_file(cli, config.clone(), &file)?;
+    let read = provider_settings(config, profiles, secret)?;
+    let write = provider_settings(&write_config, &[profile], secret)?;
+    Ok((read != write).then_some(
+        "the active profile or directory overrides the provider that it is stored with; renew it with the profile and in the directory that define it, or give this one its own entry",
+    ))
 }
 
 /// Why `fnox renew` cannot replace this secret, if it can't
@@ -491,10 +592,30 @@ fn record(item: &Item, change: impl FnOnce(&mut SecretConfig)) -> Result<()> {
     record_at(&item.key, &item.file, &item.profile, change)
 }
 
+/// Record that the old value is revoked. A copy made by `fnox sync --local-file`
+/// gets its fields from the original on the next sync, so change that one too.
+fn record_revoked(cli: &Cli, key: &str, secret: &SecretConfig) -> Result<()> {
+    let mut places = vec![location(key, secret)?];
+    if secret.sync.as_ref().is_some_and(|sync| !sync.local_source) {
+        let config = Config::load_smart_without_local_sync(&cli.config)?;
+        let profiles = Config::get_profiles(cli.profile.as_slice());
+        if let Some(original) = config.get_secrets(&profiles)?.get(key) {
+            let original = location(key, original)?;
+            if !places.contains(&original) {
+                places.insert(0, original);
+            }
+        }
+    }
+    for (file, profile) in places {
+        record_at(key, &file, &profile, |secret| secret.revoke_old = false)?;
+    }
+    Ok(())
+}
+
 /// Change the entry as its own file has it, not as the merged config does
 fn record_at(
     key: &str,
-    file: &std::path::Path,
+    file: &Path,
     profile: &str,
     change: impl FnOnce(&mut SecretConfig),
 ) -> Result<()> {
@@ -511,26 +632,12 @@ fn record_at(
 /// `fnox <name> <key>` with the flags that select the same secrets and push
 /// targets as this run
 fn command(cli: &Cli, name: &str, key: &str) -> String {
-    use crate::shell::posix_quote;
-    let mut command = "fnox".to_string();
-    if cli.config != std::path::Path::new(crate::config::DEFAULT_CONFIG_FILENAME) {
-        let config = cli.config.to_string_lossy();
-        command.push_str(&format!(" -c {}", posix_quote(&config)));
-    }
     let profiles = Config::get_profiles(cli.profile.as_slice());
-    // Without `-P`, FNOX_PROFILE would decide
-    let bare = &*crate::env::FNOX_PROFILE;
-    let selects_default = bare.is_empty() || *bare == ["default"];
-    if profiles != ["default"] || !selects_default {
-        for profile in &profiles {
-            command.push_str(&format!(" -P {}", posix_quote(profile)));
-        }
-    }
+    let mut flags = command_flags(&cli.config, profiles.iter().map(String::as_str));
     if cli.no_defaults {
-        command.push_str(" --no-defaults");
+        flags.push_str(" --no-defaults");
     }
-    command.push_str(&format!(" {name} {}", posix_quote(key)));
-    command
+    format!("fnox{flags} {name} {}", crate::shell::posix_quote(key))
 }
 
 /// Ask for the new value; `None` skips the secret
@@ -559,7 +666,7 @@ fn ask_value(cli: &Cli, item: &Item) -> Result<Option<String>> {
 }
 
 /// Ask whether the old value is revoked, and record it if so
-fn ask_revoked(item: &Item) -> Result<bool> {
+fn ask_revoked(cli: &Cli, item: &Item) -> Result<bool> {
     let place = match &item.secret.url {
         Some(url) => format!(" at {url}"),
         None => String::new(),
@@ -567,7 +674,7 @@ fn ask_revoked(item: &Item) -> Result<bool> {
     eprintln!("Check that the new value works, then revoke the old one{place}");
     let revoked = confirm(&format!("Is the old value of {} revoked?", item.key))?;
     if revoked {
-        record(item, |secret| secret.revoke_old = false)?;
+        record_revoked(cli, &item.key, &item.secret)?;
     } else {
         eprintln!("fnox will remind you until you confirm it");
     }

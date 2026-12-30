@@ -353,3 +353,163 @@ SKIPPED = { expires = $(days_from_today 7), push = [\"gh\"] }"
 	run grep GPG_KEY fnox.toml
 	assert_output --partial "2099-01-01"
 }
+
+# A stub `pass` that keeps each value in a file, so what a read returns shows
+# where a write went. PASS_FAIL_ONCE makes the first write fail.
+stub_pass() {
+	export PASS_DIR="$BATS_TEST_TMPDIR/pass"
+	mkdir -p "$PASS_DIR"
+	cat >"$STUB_DIR/pass" <<'STUB'
+#!/usr/bin/env bash
+file="$PASS_DIR/$(printf '%s' "${!#}" | tr / _)"
+case "$1" in
+show) cat "$file" ;;
+insert)
+	if [ -n "$PASS_FAIL_ONCE" ] && [ ! -e "$PASS_DIR.failed" ]; then
+		touch "$PASS_DIR.failed"
+		echo "store is locked" >&2
+		exit 1
+	fi
+	cat >"$file"
+	;;
+esac
+STUB
+	chmod +x "$STUB_DIR/pass"
+}
+
+write_pass_config() {
+	stub_pass
+	cat >fnox.toml <<TOML
+root = true
+
+[providers.pass]
+type = "password-store"
+prefix = "dev/"
+
+[secrets]
+TOKEN = { provider = "pass", value = "mail", url = "https://example.com" }
+$1
+TOML
+}
+
+@test "renew refuses a secret that the active profile reads from another place" {
+	write_pass_config '
+[profiles.same]
+
+[profiles.prod.providers.pass]
+type = "password-store"
+prefix = "prod/"'
+	cp fnox.toml before.toml
+
+	run "$FNOX_BIN" -P prod renew TOKEN --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "overrides the provider"
+	run diff before.toml fnox.toml
+	assert_success
+	assert_equal "$(ls "$PASS_DIR")" ""
+
+	# A profile that changes nothing about the provider is fine
+	run "$FNOX_BIN" -P same renew TOKEN --expires 2099-01-01 <<<"new"
+	assert_success
+	assert_fnox_success -P same get TOKEN
+	assert_output "new"
+}
+
+@test "renew refuses a secret that the current directory reads from another place" {
+	write_pass_config ''
+	mkdir child
+	cat >child/fnox.toml <<'TOML'
+[providers.pass]
+type = "password-store"
+prefix = "child/"
+TOML
+	cd child
+
+	run "$FNOX_BIN" renew TOKEN --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "overrides the provider"
+	assert_equal "$(ls "$PASS_DIR")" ""
+}
+
+@test "renew offers to store a value again when the provider fails" {
+	write_pass_config ''
+
+	PASS_FAIL_ONCE=1 run in_terminal renew TOKEN -- "new" "=2099-01-01" "y" "y"
+	assert_success
+	assert_output --partial "store is locked"
+	assert_output --partial "Try to store it again?"
+	assert_equal "$(cat "$PASS_DIR/dev_mail")" "new"
+	run cat fnox.toml
+	assert_output --partial "2099-01-01"
+}
+
+@test "renew does not overwrite an entry that changed while it was asking" {
+	write_pass_config ''
+	# The page opens after fnox has read the config
+	cat >"$STUB_DIR/xdg-open" <<'STUB'
+#!/bin/sh
+sed 's|value = "mail"|value = "moved"|' fnox.toml >edited.toml && mv edited.toml fnox.toml
+STUB
+	cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
+
+	run in_terminal renew TOKEN -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "was changed in"
+	assert_equal "$(ls "$PASS_DIR")" ""
+	run cat fnox.toml
+	assert_output --partial 'value = "moved"'
+	refute_output --partial "2099-01-01"
+}
+
+@test "renew does not wait for input in a terminal without prompts" {
+	write_config 'API_KEY = { push = ["gh"] }'
+
+	run in_terminal --non-interactive renew API_KEY --expires 2099-01-01 --
+	assert_failure
+	assert_output --partial "non-interactive mode"
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "reminders name the config file and the profile of the secret" {
+	write_config 'API_KEY = { expires = 2020-01-01, revoke_old = true, push = ["gh"] }
+
+[profiles.production]'
+	mv fnox.toml custom.toml
+
+	assert_fnox_success -c custom.toml list
+	assert_output --partial "\`fnox -c custom.toml renew API_KEY\`"
+	assert_output --partial "\`fnox -c custom.toml renew API_KEY --revoked\`"
+
+	mv custom.toml fnox.toml
+	FNOX_PROFILE=production run "$FNOX_BIN" -P default check
+	assert_output --partial "\`fnox -P default renew API_KEY --revoked\`"
+}
+
+@test "renew --revoked also clears the original of a local sync copy" {
+	if ! command -v age-keygen >/dev/null 2>&1; then
+		skip "age-keygen not installed"
+	fi
+	write_pass_config ''
+	age-keygen -o key.txt 2>/dev/null
+	cat >>fnox.toml <<TOML
+
+[providers.age]
+type = "age"
+recipients = ["$(grep "public key" key.txt | cut -d' ' -f4)"]
+TOML
+	FNOX_AGE_KEY=$(grep "AGE-SECRET-KEY" key.txt)
+	export FNOX_AGE_KEY
+	printf 'old' >"$PASS_DIR/dev_mail"
+	run "$FNOX_BIN" renew TOKEN --expires 2099-01-01 <<<"new"
+	assert_success
+	assert_fnox_success sync --local-file -p age --force
+	run cat fnox.local.toml
+	assert_output --partial "revoke_old"
+
+	assert_fnox_success renew TOKEN --revoked
+	run cat fnox.toml fnox.local.toml
+	refute_output --partial "revoke_old"
+	assert_fnox_success sync --local-file -p age --force
+	run cat fnox.toml fnox.local.toml
+	refute_output --partial "revoke_old"
+}

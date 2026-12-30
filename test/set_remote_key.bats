@@ -146,3 +146,19 @@ EOF
 	assert_success
 	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f TOKEN"
 }
+
+@test "fnox set ignores a broken default provider for a secret that names its own" {
+	cat >fnox.toml <<EOF
+default_provider = "gone"
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+TOKEN = { provider = "pass", value = "custom-name" }
+EOF
+
+	run "$FNOX_BIN" set TOKEN "updated-value"
+	assert_success
+	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f custom-name"
+}

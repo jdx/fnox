@@ -59,6 +59,8 @@ pub struct ListCommand {
 struct Due<'a> {
     today: NaiveDate,
     config: &'a Config,
+    /// The `--config` value, for the commands that are suggested
+    config_path: &'a std::path::Path,
 }
 
 impl Due<'_> {
@@ -180,6 +182,7 @@ impl ListCommand {
         let due = Due {
             today: fnox_core::expiry::today(),
             config: &config,
+            config_path: &cli.config,
         };
 
         // Preserve insertion order from IndexMap
@@ -474,11 +477,13 @@ impl ListCommand {
         // The table shows the date; say what to do about the ones that are due
         for key in keys {
             let entry = &profile_secrets[*key];
+            let flags =
+                fnox_core::expiry::entry_flags(due.config_path, entry.source_profile.as_deref());
             if let Some((_, message)) = fnox_core::expiry::warning(
                 key,
                 entry.expires,
                 entry.url.as_deref(),
-                entry.source_profile.as_deref(),
+                &flags,
                 entry.has_value(),
                 due.today,
                 due.config.expires_warn_days(entry),
@@ -489,11 +494,7 @@ impl ListCommand {
                 eprintln!(
                     "{} {}",
                     console::style("warning:").yellow().bold(),
-                    fnox_core::expiry::revoke_reminder(
-                        key,
-                        entry.url.as_deref(),
-                        entry.source_profile.as_deref(),
-                    )
+                    fnox_core::expiry::revoke_reminder(key, entry.url.as_deref(), &flags,)
                 );
             }
         }
