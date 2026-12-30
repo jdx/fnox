@@ -530,6 +530,11 @@ pub struct SecretConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_warn_days: Option<u32>,
 
+    /// Whether the value from before the last `fnox renew` may still work.
+    /// fnox reminds you to revoke it until `fnox renew` is told that it is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revoke_old: bool,
+
     /// What to do if the secret is missing (error, warn, or ignore)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_missing: Option<IfMissing>,
@@ -3687,6 +3692,7 @@ impl SecretConfig {
             url: None,
             expires: None,
             expires_warn_days: None,
+            revoke_old: false,
             if_missing: None,
             default: None,
             provider: None,
@@ -3788,6 +3794,9 @@ impl SecretConfig {
         }
         if let Some(days) = self.expires_warn_days {
             inline.insert("expires_warn_days", toml_edit::Value::from(i64::from(days)));
+        }
+        if self.revoke_old {
+            inline.insert("revoke_old", toml_edit::Value::from(true));
         }
         if let Some(ref default) = self.default {
             inline.insert("default", toml_edit::Value::from(default.as_str()));
@@ -3894,6 +3903,11 @@ impl SecretConfig {
             "expires_warn_days",
             self.expires_warn_days
                 .map(|days| Value::from(i64::from(days))),
+        );
+        set_or_remove(
+            table,
+            "revoke_old",
+            self.revoke_old.then(|| Value::from(true)),
         );
         set_or_remove(table, "default", self.default.as_deref().map(Value::from));
         set_or_remove(

@@ -2646,7 +2646,7 @@
             "name": "due",
             "usage": "--due",
             "help": "Show only secrets whose `expires` date is due, soonest first",
-            "help_long": "Show only secrets whose `expires` date is due, soonest first\n\nA secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed.",
+            "help_long": "Show only secrets whose `expires` date is due, soonest first\n\nA secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed. Secrets whose old value still has to be revoked are shown as well.",
             "help_first_line": "Show only secrets whose `expires` date is due, soonest first",
             "short": [],
             "long": ["due"],
@@ -4976,6 +4976,117 @@
           }
         }
       },
+      "renew": {
+        "full_cmd": ["renew"],
+        "usage": "renew [FLAGS] [KEYS]…",
+        "subcommands": {},
+        "args": [
+          {
+            "name": "KEYS",
+            "usage": "[KEYS]…",
+            "help": "Renew only these secrets, whether or not they are due",
+            "help_first_line": "Renew only these secrets, whether or not they are due",
+            "required": false,
+            "double_dash": "Optional",
+            "var": true,
+            "hide": false
+          }
+        ],
+        "flags": [
+          {
+            "name": "dry-run",
+            "usage": "-n --dry-run",
+            "help": "List what would be renewed without asking for or changing anything",
+            "help_first_line": "List what would be renewed without asking for or changing anything",
+            "short": ["n"],
+            "long": ["dry-run"],
+            "hide": false,
+            "global": false
+          },
+          {
+            "name": "expires",
+            "usage": "--expires <DATE>",
+            "help": "Day the new values stop working, such as `2027-03-01`, instead of asking",
+            "help_first_line": "Day the new values stop working, such as `2027-03-01`, instead of asking",
+            "short": [],
+            "long": ["expires"],
+            "hide": false,
+            "global": false,
+            "arg": {
+              "name": "DATE",
+              "usage": "<DATE>",
+              "required": true,
+              "double_dash": "Optional",
+              "hide": false
+            }
+          },
+          {
+            "name": "revoked",
+            "usage": "--revoked",
+            "help": "Record that the old values of KEYS are revoked, and change nothing else",
+            "help_first_line": "Record that the old values of KEYS are revoked, and change nothing else",
+            "short": [],
+            "long": ["revoked"],
+            "hide": false,
+            "global": false
+          },
+          {
+            "name": "help",
+            "usage": "-h --help",
+            "help": "Print help",
+            "help_first_line": "Print help",
+            "short": ["h"],
+            "long": ["help"],
+            "hide": false,
+            "global": false,
+            "action": "help",
+            "builtin": true
+          }
+        ],
+        "mounts": [],
+        "unknown_flags": null,
+        "hide": false,
+        "args_override_self": true,
+        "help": "Replace secrets that expire soon, one after the other",
+        "help_long": "Replace secrets that expire soon, one after the other\n\nWithout KEYS, goes through the secrets that `fnox list --due` shows. For each one, fnox opens its `url`, asks for the new value with hidden input, writes it to every target in the secret's `push` field and records the new `expires` date.\n\nfnox stores the new value only when the secret already has a `provider` or a `value`. Otherwise it goes to the push targets and no copy is kept. A secret with neither is renewed by hand: fnox opens the page and asks for the new date.\n\nOnce the new value is in place, fnox asks whether the old one is revoked. Until you confirm that, it sets `revoke_old = true` on the secret, and `fnox check`, `fnox list` and the next `fnox renew` remind you.\n\nWith one key, the value can be piped in, which also works for values that span several lines, such as private keys. `--expires` is required then.",
+        "name": "renew",
+        "aliases": [],
+        "hidden_aliases": [],
+        "after_help_long": "See also:\n- Renewing secrets: https://fnox.jdx.dev/guide/renew\n- Push targets: https://fnox.jdx.dev/guide/push",
+        "examples": [
+          {
+            "code": "fnox renew",
+            "header": "Go through every secret that is due",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "fnox renew STRIPE_KEY",
+            "header": "Renew one secret, due or not",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "fnox renew --dry-run",
+            "header": "Show what is due and where it goes",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "fnox renew STRIPE_KEY --revoked",
+            "header": "Confirm that the old value no longer works",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "gpg --armor --export-secret-keys KEYID | fnox renew GPG_KEY --expires 2028-01-02",
+            "header": "Pipe in a value that spans several lines",
+            "help": null,
+            "lang": ""
+          }
+        ],
+        "headings": []
+      },
       "sandbox-bridge": {
         "full_cmd": ["sandbox-bridge"],
         "usage": "sandbox-bridge <FLAGS> [COMMAND]…",
@@ -6666,7 +6777,7 @@
     }
   },
   "about": "Load secrets from encrypted files, password managers, and cloud secret stores",
-  "about_long": "Load secrets from encrypted files, password managers, and cloud secret stores\n\nfnox reads `fnox.toml` from the current directory and its parents, resolves each secret through the provider it names, and hands the values to your shell or to the command you run.\n\nCommands by task:\n\n - Read and run: get, list, exec, env, export, render, check\n - Store and migrate: set, remove, rename, import, sync, push, reencrypt, edit, files\n - Configure: init, provider, plugin, profiles, config-files\n - Shell and tools: activate, deactivate, completion, tui, mcp, forward\n - Diagnose: doctor, scan\n - Cache and broker: daemon, lease, proxy\n\nPut fnox options before the `--` that starts a child command, as in `fnox -P prod exec -- npm start`. Everything after `--` belongs to the child command.",
+  "about_long": "Load secrets from encrypted files, password managers, and cloud secret stores\n\nfnox reads `fnox.toml` from the current directory and its parents, resolves each secret through the provider it names, and hands the values to your shell or to the command you run.\n\nCommands by task:\n\n - Read and run: get, list, exec, env, export, render, check\n - Store and migrate: set, remove, rename, import, sync, push, renew, reencrypt, edit, files\n - Configure: init, provider, plugin, profiles, config-files\n - Shell and tools: activate, deactivate, completion, tui, mcp, forward\n - Diagnose: doctor, scan\n - Cache and broker: daemon, lease, proxy\n\nPut fnox options before the `--` that starts a child command, as in `fnox -P prod exec -- npm start`. Everything after `--` belongs to the child command.",
   "after_help_long": "See also:\n- Quick start: https://fnox.jdx.dev/guide/quick-start\n- Configuration reference: https://fnox.jdx.dev/reference/configuration",
   "min_usage_version": "1.3",
   "examples": [

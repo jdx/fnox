@@ -53,20 +53,7 @@ impl PushCommand {
             println!("No secrets to push");
             return Ok(());
         }
-        // Check every target in use, so a config mistake stops the push (or
-        // dry run) before anything is written
-        for (name, target) in &targets {
-            if plan.values().flatten().any(|t| t == name) {
-                target.validate(name)?;
-            }
-        }
-        for (key, target_names) in &plan {
-            for name in target_names {
-                targets[name].target().validate_name(key).map_err(|msg| {
-                    FnoxError::Config(format!("cannot push '{key}' to target '{name}': {msg}"))
-                })?;
-            }
-        }
+        validate_plan(&plan, &targets)?;
 
         let pushes: usize = plan.values().map(Vec::len).sum();
         if self.dry_run {
@@ -104,7 +91,6 @@ impl PushCommand {
         let to_resolve = dependency_closure(&config, &profiles, &secrets, &roots)?;
         let resolved = resolve_secrets_batch(&config, &profiles, &to_resolve).await?;
 
-        let mut pushed = 0;
         let mut failed = Vec::new();
         // Group values by target, so a target can write them all at once
         let mut by_target: IndexMap<&str, Vec<(&str, &str)>> = IndexMap::new();
@@ -118,31 +104,14 @@ impl PushCommand {
                 by_target.entry(target_name).or_default().push((key, value));
             }
         }
-        for (target_name, values) in &by_target {
-            let results = targets[*target_name].target().push_all(values).await;
-            for ((key, _), result) in values.iter().zip(results) {
-                match result {
-                    Ok(()) => {
-                        pushed += 1;
-                        println!(
-                            "{} {} → {}",
-                            console::style("✓").green(),
-                            console::style(key).cyan(),
-                            target_name
-                        );
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "{} {} → {}: {e}",
-                            console::style("✗").red(),
-                            console::style(key).cyan(),
-                            target_name
-                        );
-                        failed.push(format!("{key} → {target_name}"));
-                    }
-                }
-            }
-        }
+        let write_failures = push_values(&targets, &by_target).await;
+        let writes: usize = by_target.values().map(Vec::len).sum();
+        let pushed = writes - write_failures.len();
+        failed.extend(
+            write_failures
+                .into_iter()
+                .map(|(key, target)| format!("{key} → {target}")),
+        );
 
         if failed.is_empty() {
             println!("Pushed {pushed} of {pushes}");
@@ -210,7 +179,60 @@ impl PushCommand {
     }
 }
 
-fn unknown_target(
+/// Check every target in use, so a config mistake stops the push (or dry run)
+/// before anything is written
+pub(super) fn validate_plan(
+    plan: &IndexMap<String, Vec<String>>,
+    targets: &IndexMap<String, PushTargetConfig>,
+) -> Result<()> {
+    for (name, target) in targets {
+        if plan.values().flatten().any(|t| t == name) {
+            target.validate(name)?;
+        }
+    }
+    for (key, target_names) in plan {
+        for name in target_names {
+            targets[name].target().validate_name(key).map_err(|msg| {
+                FnoxError::Config(format!("cannot push '{key}' to target '{name}': {msg}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Write each target's `(key, value)` pairs, printing one line per write, and
+/// return the `(key, target)` pairs that failed
+pub(super) async fn push_values(
+    targets: &IndexMap<String, PushTargetConfig>,
+    by_target: &IndexMap<&str, Vec<(&str, &str)>>,
+) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    for (target_name, values) in by_target {
+        let results = targets[*target_name].target().push_all(values).await;
+        for ((key, _), result) in values.iter().zip(results) {
+            match result {
+                Ok(()) => println!(
+                    "{} {} → {}",
+                    console::style("✓").green(),
+                    console::style(key).cyan(),
+                    target_name
+                ),
+                Err(e) => {
+                    eprintln!(
+                        "{} {} → {}: {e}",
+                        console::style("✗").red(),
+                        console::style(key).cyan(),
+                        target_name
+                    );
+                    failed.push((key.to_string(), target_name.to_string()));
+                }
+            }
+        }
+    }
+    failed
+}
+
+pub(super) fn unknown_target(
     name: &str,
     key: Option<&str>,
     targets: &IndexMap<String, PushTargetConfig>,
@@ -230,7 +252,10 @@ fn unknown_target(
     FnoxError::Config(format!("{subject}; {configured}"))
 }
 
-fn print_plan(plan: &IndexMap<String, Vec<String>>, targets: &IndexMap<String, PushTargetConfig>) {
+pub(super) fn print_plan(
+    plan: &IndexMap<String, Vec<String>>,
+    targets: &IndexMap<String, PushTargetConfig>,
+) {
     for (key, target_names) in plan {
         for name in target_names {
             println!(

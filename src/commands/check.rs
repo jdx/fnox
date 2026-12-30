@@ -103,11 +103,19 @@ impl CheckCommand {
                 // about to lapse is a warning
                 let today = fnox_core::expiry::today();
                 for (name, secret_config) in &secrets {
+                    if secret_config.revoke_old {
+                        warnings.push(fnox_core::expiry::revoke_reminder(
+                            name,
+                            secret_config.url.as_deref(),
+                            secret_config.source_profile.as_deref(),
+                        ));
+                    }
                     let Some((status, message)) = fnox_core::expiry::warning(
                         name,
                         secret_config.expires,
                         secret_config.url.as_deref(),
                         secret_config.source_profile.as_deref(),
+                        secret_config.has_value(),
                         today,
                         config.expires_warn_days(secret_config),
                     ) else {

@@ -1,0 +1,610 @@
+use crate::commands::Cli;
+use crate::commands::edit::EditCommand;
+use crate::commands::push::{print_plan, push_values, unknown_target, validate_plan};
+use crate::commands::set::SetCommand;
+use crate::config::{Config, SecretConfig};
+use crate::error::{FnoxError, Result};
+use crate::push_targets::PushTargetConfig;
+use chrono::{Months, NaiveDate};
+use demand::{Confirm, Input};
+use fnox_core::expiry::Expires;
+use indexmap::IndexMap;
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+
+/// Replace secrets that expire soon, one after the other
+///
+/// Without KEYS, goes through the secrets that `fnox list --due` shows. For each
+/// one, fnox opens its `url`, asks for the new value with hidden input, writes it
+/// to every target in the secret's `push` field and records the new `expires` date.
+///
+/// fnox stores the new value only when the secret already has a `provider` or a
+/// `value`. Otherwise it goes to the push targets and no copy is kept. A secret
+/// with neither is renewed by hand: fnox opens the page and asks for the new date.
+///
+/// Once the new value is in place, fnox asks whether the old one is revoked. Until
+/// you confirm that, it sets `revoke_old = true` on the secret, and `fnox check`,
+/// `fnox list` and the next `fnox renew` remind you.
+///
+/// With one key, the value can be piped in, which also works for values that span
+/// several lines, such as private keys. `--expires` is required then.
+#[derive(Debug, usage_rs::Args)]
+#[usage(
+    example("fnox renew", header = "Go through every secret that is due"),
+    example("fnox renew STRIPE_KEY", header = "Renew one secret, due or not"),
+    example("fnox renew --dry-run", header = "Show what is due and where it goes"),
+    example(
+        "fnox renew STRIPE_KEY --revoked",
+        header = "Confirm that the old value no longer works"
+    ),
+    example(
+        "gpg --armor --export-secret-keys KEYID | fnox renew GPG_KEY --expires 2028-01-02",
+        header = "Pipe in a value that spans several lines"
+    ),
+    after_long_help = "See also:\n- Renewing secrets: https://fnox.jdx.dev/guide/renew\n- Push targets: https://fnox.jdx.dev/guide/push"
+)]
+pub struct RenewCommand {
+    /// Renew only these secrets, whether or not they are due
+    keys: Vec<String>,
+
+    /// List what would be renewed without asking for or changing anything
+    #[usage(short = 'n', long)]
+    dry_run: bool,
+
+    /// Day the new values stop working, such as `2027-03-01`, instead of asking
+    #[usage(long, value_name = "DATE")]
+    expires: Option<String>,
+
+    /// Record that the old values of KEYS are revoked, and change nothing else
+    #[usage(long)]
+    revoked: bool,
+}
+
+/// One secret to go through
+struct Item {
+    key: String,
+    /// The effective entry, for what to show and where it is stored
+    secret: SecretConfig,
+    targets: Vec<String>,
+    /// Whether to ask for a new value or date, not only about the old value
+    renew: bool,
+    file: PathBuf,
+    profile: String,
+}
+
+impl Item {
+    /// Whether fnox keeps the value, so a new one has to be stored too
+    fn stored(&self) -> bool {
+        self.secret.needs_provider()
+    }
+}
+
+/// What happened to one secret
+enum Outcome {
+    Done,
+    Skipped,
+    /// Something did not work; fnox already said what
+    Failed,
+}
+
+impl RenewCommand {
+    pub async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+        let expires = self
+            .expires
+            .as_deref()
+            .map(|date| date.parse::<Expires>().map_err(FnoxError::Config))
+            .transpose()?;
+        let profiles = Config::get_profiles(cli.profile.as_slice());
+        let secrets = config.get_secrets(&profiles)?;
+        let targets = config.get_targets(&profiles)?;
+
+        if self.revoked {
+            return self.confirm_revoked(&secrets);
+        }
+
+        let items = self.items(&config, &secrets, &targets)?;
+        if items.is_empty() {
+            println!("No secrets are due");
+            return Ok(());
+        }
+        let plan: IndexMap<String, Vec<String>> = items
+            .iter()
+            .filter(|item| item.renew)
+            .map(|item| (item.key.clone(), item.targets.clone()))
+            .collect();
+        validate_plan(&plan, &targets)?;
+
+        if self.dry_run {
+            for item in &items {
+                println!("{}: {}", console::style(&item.key).cyan(), describe(item));
+            }
+            print_plan(&plan, &targets);
+            return Ok(());
+        }
+
+        let interactive = std::io::stdin().is_terminal() && !fnox_core::env::is_non_interactive();
+        if !interactive {
+            return self
+                .renew_from_stdin(cli, &config, &targets, &items, expires)
+                .await;
+        }
+
+        let mut renewed = 0;
+        let mut failed = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            eprintln!(
+                "\n{} {} {}",
+                console::style(format!("[{}/{}]", i + 1, items.len())).dim(),
+                console::style(&item.key).cyan().bold(),
+                describe(item)
+            );
+            if let Some(description) = &item.secret.description {
+                eprintln!("{description}");
+            }
+            if item.secret.revoke_old && !ask_revoked(item)? && item.renew {
+                // Renewing again would lose track of the value that is still valid
+                eprintln!("Skipped; revoke the old value before renewing it again");
+                continue;
+            }
+            if !item.renew {
+                continue;
+            }
+            match self
+                .renew_interactively(cli, &config, &targets, item, expires)
+                .await?
+            {
+                Outcome::Done => renewed += 1,
+                Outcome::Skipped => eprintln!("Skipped"),
+                Outcome::Failed => failed.push(item.key.clone()),
+            }
+        }
+        println!("\nRenewed {renewed} secrets");
+        report_failures(&failed)
+    }
+
+    /// The secrets to go through, checked before the first question is asked
+    fn items(
+        &self,
+        config: &Config,
+        secrets: &IndexMap<String, SecretConfig>,
+        targets: &IndexMap<String, PushTargetConfig>,
+    ) -> Result<Vec<Item>> {
+        let today = fnox_core::expiry::today();
+        let is_due = |secret: &SecretConfig| {
+            secret.expires.is_some_and(|expires| {
+                expires
+                    .status(today, config.expires_warn_days(secret))
+                    .is_due()
+            })
+        };
+        let mut selected: Vec<(&String, &SecretConfig, bool)> = Vec::new();
+        if self.keys.is_empty() {
+            for (key, secret) in secrets {
+                let due = is_due(secret);
+                if due && let Some(reason) = unsupported(secret) {
+                    eprintln!(
+                        "{} skipping '{key}': {reason}",
+                        console::style("warning:").yellow().bold()
+                    );
+                } else if due || secret.revoke_old {
+                    selected.push((key, secret, due));
+                }
+            }
+            selected.sort_by_key(|(_, secret, _)| secret.expires);
+        } else {
+            for key in &self.keys {
+                let (key, secret) = secrets.get_key_value(key).ok_or_else(|| undefined(key))?;
+                if let Some(reason) = unsupported(secret) {
+                    return Err(FnoxError::Config(format!("cannot renew '{key}': {reason}")));
+                }
+                if !selected.iter().any(|(selected, ..)| *selected == key) {
+                    selected.push((key, secret, true));
+                }
+            }
+        }
+
+        selected
+            .into_iter()
+            .map(|(key, secret, renew)| {
+                let mut names: Vec<String> = Vec::new();
+                for name in &secret.push {
+                    if !targets.contains_key(name) {
+                        return Err(unknown_target(name, Some(key), targets));
+                    }
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+                let (file, profile) = location(key, secret)?;
+                Ok(Item {
+                    key: key.clone(),
+                    secret: secret.clone(),
+                    targets: names,
+                    renew,
+                    file,
+                    profile,
+                })
+            })
+            .collect()
+    }
+
+    async fn renew_interactively(
+        &self,
+        cli: &Cli,
+        config: &Config,
+        targets: &IndexMap<String, PushTargetConfig>,
+        item: &Item,
+        expires: Option<Expires>,
+    ) -> Result<Outcome> {
+        if let Some(url) = &item.secret.url {
+            eprintln!("Opening {}", console::style(url).underlined());
+            if let Err(err) = fnox_core::browser::open_browser(url) {
+                tracing::debug!("Failed to open browser: {err}");
+            }
+        }
+
+        // Nothing here receives a value, so it is renewed wherever it lives
+        if item.targets.is_empty() && !item.stored() {
+            let question = format!("Have you renewed {}?", item.key);
+            if !confirm(&question)? {
+                return Ok(Outcome::Skipped);
+            }
+            let expires = ask_expires(expires)?;
+            record(item, |secret| secret.expires = Some(expires))?;
+            return Ok(Outcome::Done);
+        }
+
+        let value = Input::new(format!("New value for {}", item.key))
+            .description("Leave empty to skip")
+            .prompt("Value: ")
+            .password(true)
+            .run()
+            .map_err(input_error)?;
+        let value = value.trim();
+        if value.is_empty() {
+            return Ok(Outcome::Skipped);
+        }
+        if value.starts_with("-----BEGIN ") {
+            // The prompt ends at the first line break
+            discard_pending_input();
+            return Err(FnoxError::Config(format!(
+                "the prompt takes one line, and this value has more; pipe it in with `fnox renew {} --expires <date>`",
+                item.key
+            )));
+        }
+        // Asked before anything is written, so cancelling here changes nothing
+        let expires = ask_expires(expires)?;
+
+        if !self
+            .put(cli, config, targets, item, value, expires, true)
+            .await?
+        {
+            return Ok(Outcome::Failed);
+        }
+        ask_revoked(item)?;
+        Ok(Outcome::Done)
+    }
+
+    async fn renew_from_stdin(
+        &self,
+        cli: &Cli,
+        config: &Config,
+        targets: &IndexMap<String, PushTargetConfig>,
+        items: &[Item],
+        expires: Option<Expires>,
+    ) -> Result<()> {
+        let ([item], [_]) = (items, self.keys.as_slice()) else {
+            return Err(FnoxError::Config(
+                "fnox renew asks for each value, which needs an interactive terminal; to pipe a value in, name one secret".into(),
+            ));
+        };
+        let Some(expires) = expires else {
+            return Err(FnoxError::Config(
+                "--expires is required when the value is piped in".into(),
+            ));
+        };
+        if item.secret.revoke_old {
+            return Err(FnoxError::Config(fnox_core::expiry::revoke_reminder(
+                &item.key,
+                item.secret.url.as_deref(),
+                item.secret.source_profile.as_deref(),
+            )));
+        }
+        if item.targets.is_empty() && !item.stored() {
+            return Err(FnoxError::Config(format!(
+                "'{}' has no provider and no push targets, so there is nowhere to put a value; record its new date with `fnox set {} --expires {expires}`",
+                item.key, item.key
+            )));
+        }
+        let mut value = String::new();
+        std::io::stdin()
+            .read_to_string(&mut value)
+            .map_err(|source| FnoxError::StdinReadFailed { source })?;
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(FnoxError::Config("the piped value is empty".into()));
+        }
+        if !self
+            .put(cli, config, targets, item, value, expires, false)
+            .await?
+        {
+            return report_failures(std::slice::from_ref(&item.key));
+        }
+        eprintln!(
+            "{}",
+            fnox_core::expiry::revoke_reminder(
+                &item.key,
+                item.secret.url.as_deref(),
+                item.secret.source_profile.as_deref(),
+            )
+        );
+        Ok(())
+    }
+
+    /// Store the new value if fnox keeps this secret, push it to its targets and
+    /// record the date. Returns whether every write worked.
+    #[allow(clippy::too_many_arguments)]
+    async fn put(
+        &self,
+        cli: &Cli,
+        config: &Config,
+        targets: &IndexMap<String, PushTargetConfig>,
+        item: &Item,
+        value: &str,
+        expires: Expires,
+        can_retry: bool,
+    ) -> Result<bool> {
+        if item.stored() {
+            let config = EditCommand::config_for_file(cli, config.clone(), &item.file)?;
+            SetCommand::with_value(&item.key, value.to_string())
+                .store_at(
+                    config,
+                    std::slice::from_ref(&item.profile),
+                    Some(&item.profile),
+                    &item.file,
+                    true,
+                )
+                .await?;
+            println!(
+                "{} {} stored",
+                console::style("✓").green(),
+                console::style(&item.key).cyan()
+            );
+            // The new value is safe now, whatever happens to the pushes
+            record_renewed(item, expires)?;
+        }
+
+        let mut names: Vec<&str> = item.targets.iter().map(String::as_str).collect();
+        loop {
+            let by_target = names
+                .iter()
+                .map(|name| (*name, vec![(item.key.as_str(), value)]))
+                .collect();
+            let failed = push_values(targets, &by_target).await;
+            if failed.is_empty() {
+                break;
+            }
+            // Only this process has the value, so offer to fix the cause (such as
+            // an expired login) before it is gone
+            if can_retry && confirm("Try the failed writes again?")? {
+                names.retain(|name| failed.iter().any(|(_, target)| target == name));
+                continue;
+            }
+            let hint = if item.stored() {
+                format!("push the stored value with `fnox push {}`", item.key)
+            } else {
+                format!(
+                    "the date is unchanged; run `fnox renew {}` again with the value",
+                    item.key
+                )
+            };
+            eprintln!("Not every target has the new value; {hint}");
+            return Ok(false);
+        }
+        if !item.stored() {
+            record_renewed(item, expires)?;
+        }
+        Ok(true)
+    }
+
+    /// `--revoked`
+    fn confirm_revoked(&self, secrets: &IndexMap<String, SecretConfig>) -> Result<()> {
+        if self.keys.is_empty() {
+            return Err(FnoxError::Config(
+                "name the secrets whose old values are revoked".into(),
+            ));
+        }
+        if self.dry_run || self.expires.is_some() {
+            return Err(FnoxError::Config(
+                "--revoked cannot be combined with --dry-run or --expires".into(),
+            ));
+        }
+        for key in &self.keys {
+            if !secrets.contains_key(key) {
+                return Err(undefined(key));
+            }
+        }
+        for key in &self.keys {
+            let secret = &secrets[key];
+            if !secret.revoke_old {
+                println!("{key} has no old value to revoke");
+                continue;
+            }
+            let (file, profile) = location(key, secret)?;
+            record_at(key, &file, &profile, |secret| secret.revoke_old = false)?;
+            println!("Recorded that the old value of {key} is revoked");
+        }
+        Ok(())
+    }
+}
+
+/// Why `fnox renew` cannot replace this secret, if it can't
+fn unsupported(secret: &SecretConfig) -> Option<&'static str> {
+    if secret.is_read_only() {
+        Some("it is read-only, so renew it where it is managed")
+    } else if secret.json_path.is_some() || secret.line.is_some() {
+        Some("its value is one part of a stored item; change that part with `fnox edit`")
+    } else if secret.sync.is_some() {
+        Some("it is cached by `fnox sync`; store the new value with `fnox set`, then sync again")
+    } else {
+        None
+    }
+}
+
+fn undefined(key: &str) -> FnoxError {
+    FnoxError::Config(format!(
+        "secret '{key}' is not defined in the active profile"
+    ))
+}
+
+/// The file and profile that define the secret, which is where changes go
+fn location(key: &str, secret: &SecretConfig) -> Result<(PathBuf, String)> {
+    let file = secret.source_path.clone().ok_or_else(|| {
+        FnoxError::Config(format!("cannot tell which file defines secret '{key}'"))
+    })?;
+    let profile = secret
+        .source_profile
+        .clone()
+        .unwrap_or_else(|| "default".to_string());
+    Ok((file, profile))
+}
+
+fn describe(item: &Item) -> String {
+    let status = item.secret.expires.map(|expires| {
+        // The window only tells Soon from Later, which read the same
+        let status = expires.status(fnox_core::expiry::today(), 0);
+        format!("{} ({expires})", status.describe())
+    });
+    match (item.renew, status) {
+        (true, Some(status)) => status,
+        (true, None) => "has no expiry date".to_string(),
+        (false, _) => "the old value still has to be revoked".to_string(),
+    }
+}
+
+/// Record the new date, and that the old value is still out there, which holds
+/// until the user says otherwise
+fn record_renewed(item: &Item, expires: Expires) -> Result<()> {
+    record(item, |secret| {
+        secret.expires = Some(expires);
+        secret.revoke_old = true;
+    })
+}
+
+fn record(item: &Item, change: impl FnOnce(&mut SecretConfig)) -> Result<()> {
+    record_at(&item.key, &item.file, &item.profile, change)
+}
+
+/// Change the entry as its own file has it, not as the merged config does
+fn record_at(
+    key: &str,
+    file: &std::path::Path,
+    profile: &str,
+    change: impl FnOnce(&mut SecretConfig),
+) -> Result<()> {
+    let mut secret = Config::target_secret(file, profile, key)?.ok_or_else(|| {
+        FnoxError::Config(format!(
+            "secret '{key}' is no longer defined in {}",
+            file.display()
+        ))
+    })?;
+    change(&mut secret);
+    Config::new().save_secret_to_source(key, &secret, profile, file)
+}
+
+/// Ask whether the old value is revoked, and record it if so
+fn ask_revoked(item: &Item) -> Result<bool> {
+    let place = match &item.secret.url {
+        Some(url) => format!(" at {url}"),
+        None => String::new(),
+    };
+    eprintln!("Check that the new value works, then revoke the old one{place}");
+    let revoked = confirm(&format!("Is the old value of {} revoked?", item.key))?;
+    if revoked {
+        record(item, |secret| secret.revoke_old = false)?;
+    } else {
+        eprintln!("fnox will remind you until you confirm it");
+    }
+    Ok(revoked)
+}
+
+fn ask_expires(given: Option<Expires>) -> Result<Expires> {
+    if let Some(expires) = given {
+        return Ok(expires);
+    }
+    let suggestion = one_year_after(fnox_core::expiry::today()).to_string();
+    let answer = Input::new("When does it expire?")
+        .description("The date the page shows, or one year from today")
+        .prompt("Date: ")
+        .default_value(suggestion.clone())
+        .validation(|date| {
+            if date.trim().is_empty() {
+                return Ok(());
+            }
+            date.parse::<Expires>()
+                .map(|_| ())
+                .map_err(|_| "Enter a date such as 2027-03-01")
+        })
+        .run()
+        .map_err(input_error)?;
+    let answer = answer.trim();
+    let date = if answer.is_empty() {
+        &suggestion
+    } else {
+        answer
+    };
+    date.parse().map_err(FnoxError::Config)
+}
+
+fn one_year_after(today: NaiveDate) -> NaiveDate {
+    today.checked_add_months(Months::new(12)).unwrap_or(today)
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    Confirm::new(question)
+        .affirmative("Yes")
+        .negative("No")
+        .selected(false)
+        .run()
+        .map_err(input_error)
+}
+
+fn input_error(err: std::io::Error) -> FnoxError {
+    FnoxError::Config(format!("Failed to read input: {err}"))
+}
+
+/// Drop what is left of a paste, so the shell does not receive it as commands
+fn discard_pending_input() {
+    #[cfg(unix)]
+    {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // SAFETY: tcflush only takes a file descriptor and a flag
+        unsafe {
+            libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+        }
+    }
+}
+
+fn report_failures(failed: &[String]) -> Result<()> {
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(FnoxError::Config(format!(
+        "not fully renewed: {}",
+        failed.join(", ")
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_year_after_a_leap_day_is_a_real_date() {
+        let leap_day = NaiveDate::from_ymd_opt(2028, 2, 29).unwrap();
+        assert_eq!(
+            one_year_after(leap_day),
+            NaiveDate::from_ymd_opt(2029, 2, 28).unwrap()
+        );
+    }
+}

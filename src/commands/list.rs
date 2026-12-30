@@ -49,6 +49,7 @@ pub struct ListCommand {
     ///
     /// A secret is due from `expires_warn_days` before its date, 14 unless the
     /// secret or the config sets it, and stays due once the date has passed.
+    /// Secrets whose old value still has to be revoked are shown as well.
     #[usage(long)]
     pub due: bool,
 }
@@ -185,8 +186,8 @@ impl ListCommand {
         let mut keys: Vec<_> = profile_secrets.keys().collect();
         if self.due {
             keys.retain(|key| {
-                due.status(&profile_secrets[*key])
-                    .is_some_and(ExpiryStatus::is_due)
+                let secret = &profile_secrets[*key];
+                secret.revoke_old || due.status(secret).is_some_and(ExpiryStatus::is_due)
             });
             keys.sort_by_key(|key| profile_secrets[*key].expires);
         }
@@ -478,10 +479,22 @@ impl ListCommand {
                 entry.expires,
                 entry.url.as_deref(),
                 entry.source_profile.as_deref(),
+                entry.has_value(),
                 due.today,
                 due.config.expires_warn_days(entry),
             ) {
                 eprintln!("{} {}", console::style("warning:").yellow().bold(), message);
+            }
+            if entry.revoke_old {
+                eprintln!(
+                    "{} {}",
+                    console::style("warning:").yellow().bold(),
+                    fnox_core::expiry::revoke_reminder(
+                        key,
+                        entry.url.as_deref(),
+                        entry.source_profile.as_deref(),
+                    )
+                );
             }
         }
         Ok(())

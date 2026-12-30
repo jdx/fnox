@@ -2291,6 +2291,10 @@
           "format": "uint32",
           "minimum": 0
         },
+        "revoke_old": {
+          "description": "Whether the value from before the last `fnox renew` may still work.\nfnox reminds you to revoke it until `fnox renew` is told that it is.",
+          "type": "boolean"
+        },
         "if_missing": {
           "description": "What to do if the secret is missing (error, warn, or ignore)",
           "anyOf": [

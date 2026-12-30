@@ -52,6 +52,7 @@ const guide = [
       page("Secret files", "/guide/files"),
       page("Local sync cache", "/guide/sync"),
       page("Push targets", "/guide/push"),
+      page("Renew secrets", "/guide/renew"),
       page("Memory cache (daemon)", "/guide/daemon"),
       page("Forwarding over SSH", "/guide/forwarding"),
       page("Credential leases", "/guide/leases"),
@@ -159,6 +160,7 @@ const targets = [
     text: "Push targets",
     items: [
       page("Pushing secrets", "/guide/push"),
+      page("Renewing secrets", "/guide/renew"),
       page("Target catalog", "/targets/"),
     ],
   },
@@ -193,6 +195,7 @@ export function sidebar(commands) {
         "import",
         "sync",
         "push",
+        "renew",
         "reencrypt",
         "edit",
         "files",
