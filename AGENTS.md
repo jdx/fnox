@@ -60,6 +60,7 @@ mise run lint-fix       # Auto-fix lint issues
 **Provider test requirements** (all skip gracefully if credentials unavailable):
 
 - 1Password: none; tests use a stub `op` and never contact 1Password
+- Azure Key Vault, GCP Secret Manager, GCP KMS, `gcp-iam` lease: none; Rust unit tests in `fnox-core` use in-process fakes
 - Bitwarden: `BW_SESSION` env var (use `source ./test/setup-bitwarden-test.sh` for local vaultwarden)
 - Infisical: `INFISICAL_TOKEN` env var
 - KeePass: `KEEPASS_PASSWORD` env var (self-contained, no external services)

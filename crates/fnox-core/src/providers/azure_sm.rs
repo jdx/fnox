@@ -230,6 +230,63 @@ impl crate::providers::Provider for AzureSecretsManagerProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::Provider;
+    use crate::providers::azure_fake::{FakeVault, VAULT_URL, credential};
+    use azure_security_keyvault_secrets::SecretClientOptions;
+    use std::sync::Arc;
+
+    fn provider(prefix: Option<&str>, vault: &Arc<FakeVault>) -> AzureSecretsManagerProvider {
+        let provider = AzureSecretsManagerProvider::new(
+            VAULT_URL.to_string(),
+            prefix.map(String::from),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let options = SecretClientOptions {
+            client_options: vault.client_options(),
+            ..Default::default()
+        };
+        let client = SecretClient::new(VAULT_URL, credential(), Some(options)).unwrap();
+        assert!(provider.client.set(client).is_ok());
+        provider
+    }
+
+    #[tokio::test]
+    async fn get_returns_the_value_under_the_prefixed_name() {
+        let vault = FakeVault::with_secrets(&[("db", "plain"), ("app-db", "line 1\nline 2 é")]);
+        let get = async |prefix| provider(prefix, &vault).get_secret("db").await.unwrap();
+        assert_eq!(get(None).await, "plain");
+        assert_eq!(get(Some("app-")).await, "line 1\nline 2 é");
+    }
+
+    #[tokio::test]
+    async fn get_reports_a_missing_secret() {
+        let provider = provider(Some("app-"), &FakeVault::with_secrets(&[]));
+        match provider.get_secret("nope").await.unwrap_err() {
+            FnoxError::ProviderSecretNotFound { secret, .. } => assert_eq!(secret, "app-nope"),
+            other => panic!("expected ProviderSecretNotFound, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn put_creates_and_replaces_a_secret() {
+        let vault = FakeVault::with_secrets(&[]);
+        let provider = provider(Some("app-"), &vault);
+        for value in ["one", "two"] {
+            // The config keeps the key without the prefix.
+            let key = Provider::put_secret(&provider, "db", value).await.unwrap();
+            assert_eq!(key, "db");
+            assert_eq!(vault.secret("app-db").as_deref(), Some(value));
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_needs_no_secret_in_the_vault() {
+        let provider = provider(None, &FakeVault::with_secrets(&[]));
+        provider.test_connection().await.unwrap();
+    }
 
     fn http_error(status: StatusCode, error_code: &str) -> Error {
         Error::with_message(
