@@ -271,3 +271,38 @@ EOF
 	assert_success
 	refute_output --partial "global-value"
 }
+
+@test "fnox set on a profile copy of a global secret keeps the global env limit" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR" child
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+default_provider = "plain"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+GLOBAL_EXAMPLE = { value = "global-value" }
+EOF
+	cat >fnox.toml <<'EOF'
+root = true
+env = true
+
+[profiles.dev.secrets]
+GLOBAL_EXAMPLE = { value = "global-value" }
+EOF
+	touch child/fnox.toml
+	cd child
+
+	run "$FNOX_BIN" -P dev set GLOBAL_EXAMPLE --description "child"
+	assert_success
+	run grep GLOBAL_EXAMPLE fnox.toml
+	assert_success
+	run "$FNOX_BIN" -P dev export
+	assert_success
+	refute_output --partial "global-value"
+	run "$FNOX_BIN" -P dev exec -- printenv GLOBAL_EXAMPLE
+	assert_success
+	assert_output "global-value"
+}
