@@ -879,7 +879,7 @@ impl EditCommand {
             }
             tracing::debug!("Decrypting {} secrets", secrets.len());
             // In edit mode, override if_missing to "error" to get the actual error
-            let mut batch: IndexMap<String, SecretConfig> = secrets
+            let batch: IndexMap<String, SecretConfig> = secrets
                 .iter()
                 .map(|(key, secret)| {
                     let mut secret = secret.clone();
@@ -889,27 +889,35 @@ impl EditCommand {
                 .collect();
             let profile_stack = vec![profile_name.to_string()];
             // Add the global and inherited secrets that these ones refer to in a
-            // default or read provider credentials from, but nothing unrelated.
-            // Every profile is shown whatever is active, so `no_defaults` is not
-            // applied.
-            match config.get_secrets_with_no_defaults(&profile_stack, false) {
-                Ok(mut effective) => {
-                    for secret in effective.values_mut() {
-                        secret.if_missing = Some(crate::config::IfMissing::Error);
-                    }
-                    effective.extend(batch);
-                    let own_keys: Vec<String> = secrets.keys().cloned().collect();
-                    batch = secret_resolver::dependency_closure(
-                        config,
-                        &profile_stack,
-                        &effective,
-                        &own_keys,
-                    )?;
-                }
-                // The user may be here to rename a secret with an invalid name
-                Err(FnoxError::ConfigValidationFailed { .. }) => {}
-                Err(e) => return Err(e),
+            // default or read provider credentials from, but nothing unrelated
+            let mut effective =
+                config.get_secrets_unvalidated(&profile_stack, Settings::get().no_defaults)?;
+            for secret in effective.values_mut() {
+                secret.if_missing = Some(crate::config::IfMissing::Error);
             }
+            effective.extend(batch);
+            // A default that only backs up a stored value isn't needed, so what it
+            // refers to must not keep the editor from opening
+            let providers = config.get_providers(&profile_stack)?;
+            let default_provider = config.get_default_provider(&profile_stack).ok().flatten();
+            let mut needed = effective.clone();
+            for secret in needed.values_mut() {
+                let provider = match &secret.sync {
+                    Some(sync) => Some(sync.provider.as_str()),
+                    None if secret.value().is_some() => {
+                        secret.provider().or(default_provider.as_deref())
+                    }
+                    None => None,
+                };
+                if provider.is_some_and(|name| providers.contains_key(name)) {
+                    secret.default = None;
+                }
+            }
+            let own_keys: Vec<String> = secrets.keys().cloned().collect();
+            let needed =
+                secret_resolver::dependency_closure(config, &profile_stack, &needed, &own_keys)?;
+            effective.retain(|key, _| needed.contains_key(key));
+            let mut batch = effective;
             // Saving replaces the full stored value, so that is what to show, not a
             // `json_path`/`line` selection of it
             let mut full_values = Vec::new();

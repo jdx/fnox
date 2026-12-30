@@ -1491,7 +1491,7 @@ SH
 	assert_output "dev-token"
 }
 
-@test "edit opens a profile default that references a global secret under --no-defaults" {
+@test "edit --no-defaults leaves out global secrets as get does" {
 	write_plain_config <<'EOT'
 DEMO_HOST = { provider = "plain", value = "example.test" }
 
@@ -1499,7 +1499,12 @@ DEMO_HOST = { provider = "plain", value = "example.test" }
 URL = { default = "https://${DEMO_HOST}" }
 EOT
 
-	assert_edit_leaves_file_unchanged -P dev --no-defaults
+	run fnox -P dev --no-defaults get URL
+	assert_failure
+	assert_output --partial "references undefined secret"
+	EDITOR=true run fnox -P dev --no-defaults edit
+	assert_failure
+	assert_output --partial "references undefined secret"
 }
 
 @test "edit still fails when a profile default references an undefined secret" {
@@ -1518,6 +1523,10 @@ EOT
 @test "edit opens a config with an invalid secret name so it can be renamed" {
 	write_plain_config <<'EOT'
 my-secret = { provider = "plain", value = "stored" }
+DEMO_HOST = { provider = "plain", value = "example.test" }
+
+[profiles.dev.secrets]
+URL = { default = "https://${DEMO_HOST}" }
 EOT
 	cat >"$TEST_DIR/rename-editor.sh" <<'SH'
 #!/usr/bin/env bash
@@ -1530,4 +1539,30 @@ SH
 	run fnox get MY_SECRET
 	assert_success
 	assert_output "stored"
+}
+
+@test "edit ignores a broken inherited secret that only an unused default references" {
+	write_plain_config <<'EOT'
+
+[providers.other]
+type = "plain"
+
+[profiles.base.secrets]
+HOST = { provider = "other", value = "example.test" }
+
+[profiles.dev]
+inherits = ["base"]
+
+[profiles.dev.providers.other]
+type = "age"
+recipients = []
+
+[profiles.dev.secrets]
+TOKEN = { provider = "plain", value = "stored", default = "${HOST}" }
+EOT
+
+	# HOST does not resolve in this profile
+	run fnox -P dev --if-missing error get HOST
+	assert_failure
+	assert_edit_leaves_file_unchanged
 }
