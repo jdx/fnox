@@ -572,12 +572,15 @@ _wait_for() {
 	mkdir -p home/.docker home/links project
 	mv fnox.toml decoy.txt project/
 	ln -s links/npmrc home/.npmrc
+	# Links that a file and a directory replace.
+	ln -s missing/pypirc home/.pypirc
+	ln -s missing/kube home/.kube
 	cd project
 	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox -- sh -c '
 		touch started
 		while [ ! -e created ]; do sleep 0.1; done
 		cat ../home/notes.txt
-		set -- .netrc .npmrc links/npmrc .docker/config.json .config/gh/hosts.yml .aws/credentials
+		set -- .netrc .npmrc links/npmrc .docker/config.json .config/gh/hosts.yml .aws/credentials .pypirc .kube/config
 		# fnox needs a moment to notice.
 		for _ in $(seq 100); do
 			(cd ../home && cat "$@") 2>/dev/null | grep -q . || break
@@ -591,7 +594,7 @@ _wait_for() {
 	local pid=$!
 	_wait_for started
 	# fnox leaves no placeholder in the home directory.
-	run find ../home -mindepth 1 -not -name links -not -name .npmrc -not -name .docker
+	run find ../home -mindepth 1 -not -name links -not -type l -not -name .docker
 	refute_output --regexp 'netrc|config|aws'
 	echo notes-contents >../home/notes.txt
 	echo created-netrc >../home/.netrc
@@ -600,6 +603,11 @@ _wait_for() {
 	mkdir -p ../home/.config/gh ../home/.aws
 	echo created-gh >../home/.config/gh/hosts.yml
 	echo created-aws >../home/.aws/credentials
+	echo created-pypirc >../home/new
+	mv ../home/new ../home/.pypirc
+	rm ../home/.kube
+	mkdir ../home/.kube
+	echo created-kube >../home/.kube/config
 	touch created
 	wait "$pid" || fail "the command failed: $(cat out)"
 	run cat out

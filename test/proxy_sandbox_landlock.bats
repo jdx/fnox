@@ -418,12 +418,15 @@ while True:
 	mkdir -p home/.docker home/links home/work project/out
 	mv fnox.toml decoy.txt project/
 	ln -s links/npmrc home/.npmrc
+	# Links that a file and a directory replace.
+	ln -s missing/pypirc home/.pypirc
+	ln -s missing/kube home/.kube
 	cd project
 	HOME="$TEST_TEMP_DIR/home" "$FNOX_BIN" proxy run --sandbox-backend landlock -- sh -c '
 		touch out/started
 		while [ ! -e created ]; do sleep 0.1; done
 		cat ../home/work/notes.txt
-		for file in .netrc .npmrc links/npmrc .docker/config.json .config/gh/hosts.yml .aws/credentials; do
+		for file in .netrc .npmrc links/npmrc .docker/config.json .config/gh/hosts.yml .aws/credentials .pypirc .kube/config; do
 			cat "../home/$file" 2>/dev/null && echo "$file readable" || echo "$file hidden"
 		done
 		echo finished
@@ -442,6 +445,11 @@ while True:
 	mkdir -p ../home/.config/gh ../home/.aws
 	echo created-gh >../home/.config/gh/hosts.yml
 	echo created-aws >../home/.aws/credentials
+	echo created-pypirc >../home/new
+	mv ../home/new ../home/.pypirc
+	rm ../home/.kube
+	mkdir ../home/.kube
+	echo created-kube >../home/.kube/config
 	touch created
 	wait "$pid" || fail "the command failed: $(cat out/log)"
 	run cat out/log

@@ -311,9 +311,12 @@ impl SandboxPolicy {
         for path in candidates {
             let mut path = canonicalize_lossy(&path);
             let metadata = std::fs::metadata(&path).ok();
-            // A link to a missing target reveals what is created there. One
-            // the command can replace has to be protected itself.
+            // A link to a missing target reveals what is created there, and
+            // what replaces the link. One the command can replace has to be
+            // protected itself.
+            let mut links = Vec::new();
             if metadata.is_none() && !writable_path(&path) {
+                links = names_through_links(&path);
                 path = real(&path);
             }
             // The entries that name such a path may lead through links too.
@@ -329,6 +332,13 @@ impl SandboxPolicy {
                 }
                 continue;
             }
+            hide.extend(
+                links
+                    .into_iter()
+                    // What the command can put in a later link's place is its own.
+                    .filter(|path| !writable_path(path))
+                    .map(|path| HiddenPath { path, is_dir: true }),
+            );
             // Hidden even when missing: something outside the sandbox could
             // create it while the command runs. In a writable path the command
             // could too, and fnox or git would read it later.
@@ -1129,6 +1139,61 @@ fn follow_links(path: &Path) -> PathBuf {
         }
     }
     followed
+}
+
+/// A symlink on the way to a path.
+struct Link {
+    path: PathBuf,
+    target: PathBuf,
+    /// What the path names below the link.
+    rest: PathBuf,
+}
+
+/// The first symlink on the way to `path`.
+fn first_link(path: &Path) -> Option<Link> {
+    use std::path::Component;
+    let mut parts = path.components();
+    let mut walked = PathBuf::new();
+    while let Some(part) = parts.next() {
+        match part {
+            Component::CurDir => {}
+            // Everything before this is a directory, not a link.
+            Component::ParentDir => {
+                walked.pop();
+            }
+            part => {
+                walked.push(part);
+                if let Ok(target) = std::fs::read_link(&walked) {
+                    return Some(Link {
+                        path: walked,
+                        target,
+                        rest: parts.as_path().to_path_buf(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The names that lead to `path`'s target through symlinks, starting with
+/// `path` itself, without the target's own. Empty if there are none.
+fn names_through_links(path: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    let mut names: Vec<PathBuf> = Vec::new();
+    let mut path = path.to_path_buf();
+    // Bounded, as links can form a loop.
+    while names.len() < 40
+        && let Some(link) = first_link(&path)
+    {
+        // Collected, as joining an empty path would add a slash
+        names.push(link.path.iter().chain(link.rest.iter()).collect());
+        path.clone_from(&link.path);
+        path.pop();
+        path.extend(link.target.iter().chain(link.rest.iter()));
+    }
+    names.retain(|name| !name.components().any(|part| part == Component::ParentDir));
+    names
 }
 
 /// What to mount over so that `path` cannot be created: the first ancestor
@@ -2433,7 +2498,8 @@ mod tests {
         for path in [".netrc", ".aws", ".config/gh", "dotfiles/npmrc"] {
             assert!(hides(&policy, path), "{path}");
         }
-        assert!(!hides(&policy, ".npmrc"));
+        // So is what replaces the link itself.
+        assert!(hides(&policy, ".npmrc"));
         let args = argv(&policy).join(" ");
         assert!(!args.contains(home.to_str().unwrap()), "{args}");
         // The command could create this one, so it is mounted over.
@@ -2441,6 +2507,7 @@ mod tests {
 
         let policy = build(&["~/.netrc", "~/.npmrc"]);
         assert!(!hides(&policy, ".netrc"));
+        assert!(!hides(&policy, ".npmrc"));
         assert!(!hides(&policy, "dotfiles/npmrc"));
         assert!(hides(&policy, ".aws"));
     }
@@ -2808,11 +2875,11 @@ mod tests {
         assert!(!policy.exposes(Path::new("/proc/cpuinfo")));
         let args = argv(&policy);
         assert!(position(&args, &["--ro-bind", "/dev/null", "/dev/zero"]).is_some());
-        // Where /proc/cpuinfo is missing, as on macOS, the mask goes on the
-        // first missing ancestor instead.
-        let cpuinfo = mask_target(Path::new("/proc/cpuinfo"));
-        let cpuinfo = cpuinfo.to_string_lossy();
-        assert!(position(&args, &["--ro-bind", "/dev/null", &cpuinfo]).is_some());
+        // A missing path, as this one is on macOS, gets no mask.
+        assert_eq!(
+            position(&args, &["--ro-bind", "/dev/null", "/proc/cpuinfo"]).is_some(),
+            Path::new("/proc/cpuinfo").exists()
+        );
     }
 
     #[cfg(unix)]

@@ -16,8 +16,8 @@
 
 use super::processes::{children, is_gone};
 use super::{
-    Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, hidden_masks, mask_target, mount_point,
-    read_only_mounts, writable_mount_target,
+    Link, Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, first_link, follow_links, hidden_masks,
+    mask_target, mount_point, read_only_mounts, writable_mount_target,
 };
 use std::collections::HashSet;
 use std::ffi::{CString, OsStr, OsString};
@@ -51,13 +51,16 @@ enum Kind {
     ReadOnly,
 }
 
-#[derive(Debug)]
 struct Protection {
     path: PathBuf,
     kind: Kind,
     /// Whether the command could create the path if it went missing, and
     /// must not.
     keep: bool,
+    /// For a path that led through a symlink to a missing file at first: that
+    /// link. While it stays as it is, there is nothing to hide here, and the
+    /// file it leads to has a protection of its own.
+    link: Option<Link>,
 }
 
 /// The paths of one sandbox that need watching. The default has none.
@@ -70,8 +73,15 @@ impl Protections {
             .into_iter()
             .map(|mask| {
                 let (Mask::Mount(path, _) | Mask::WhenCreated(path)) = mask;
+                let target = follow_links(&path);
+                let covered = target != path
+                    && policy
+                        .hide
+                        .iter()
+                        .any(|hidden| target.starts_with(&hidden.path));
                 Protection {
                     keep: writable_mount_target(&path, policy).is_some(),
+                    link: first_link(&path).filter(|_| covered),
                     path,
                     kind: Kind::Hidden,
                 }
@@ -89,6 +99,7 @@ impl Protections {
                 // A placeholder would get in the way of `git init` or a new
                 // clone, and the command may create repositories anyway.
                 keep: !path.ends_with(".git") && writable_mount_target(path, policy).is_some(),
+                link: None,
                 path: if exists {
                     path.to_path_buf()
                 } else {
@@ -205,6 +216,11 @@ impl Watcher {
                         path.display()
                     ))
                 };
+                if let Some(link) = &protection.link
+                    && std::fs::read_link(&link.path).is_ok_and(|target| target == link.target)
+                {
+                    continue;
+                }
                 match look(&view.root, path).map_err(failed)? {
                     Seen::Protected => *missing = None,
                     Seen::Exposed(file) => {
@@ -697,6 +713,7 @@ fn only_events_for_protected_names_matter() {
         path: PathBuf::from("/home/me/.config/gh"),
         kind: Kind::Hidden,
         keep: false,
+        link: None,
     }]);
     let event = |name: &[u8]| {
         let mut event = vec![0u8; size_of::<libc::inotify_event>() - 4];
