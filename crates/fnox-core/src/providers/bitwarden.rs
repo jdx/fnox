@@ -1,6 +1,6 @@
 use crate::env;
 use crate::error::{FnoxError, Result};
-use crate::providers::{ProviderCapability, WriteTarget};
+use crate::providers::{Provider, ProviderCapability, WriteTarget};
 use async_trait::async_trait;
 use base64::Engine;
 use schemars::JsonSchema;
@@ -475,6 +475,35 @@ impl BitwardenProvider {
         select_entry("item", item_name, items)
     }
 
+    /// Takes the lock that a write holds from its lookup until it is saved, and updates the
+    /// local copy of the vault.
+    async fn begin_write(&self) -> Result<File> {
+        // Without the lock, another fnox could create the item twice or lose this change
+        let writing = lock_bw(WRITE_LOCK, true)
+            .await
+            .map_err(|e| write_lock_failed(&e))?;
+        // Each command takes this lock itself, but reads go on without it if it can't be
+        // taken. A write must not get as far as `bw sync` then.
+        drop(
+            lock_bw(COMMAND_LOCK, true)
+                .await
+                .map_err(|e| write_lock_failed(&e))?,
+        );
+
+        // `bw` works on a local copy of the vault. An old one would hide an item created
+        // elsewhere, or bring back old values of the fields that this write leaves alone.
+        self.refresh().await?;
+        Ok(writing)
+    }
+
+    /// The ID of the folder that writes are limited to, if one is configured.
+    async fn write_folder_id(&self) -> Result<Option<String>> {
+        match &self.folder {
+            Some(folder) => Ok(Some(self.exact_folder_id(folder).await?)),
+            None => Ok(None),
+        }
+    }
+
     /// Returns the full JSON of the item a write to `item_name` (a name or an ID) edits, or
     /// `None` if there is no such item in the provider's scope yet.
     ///
@@ -653,15 +682,32 @@ impl crate::providers::Provider for BitwardenProvider {
         Ok(())
     }
 
-    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+    async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let (item_name, field_name) = Self::parse_reference(key);
         check_writable_reference(key, item_name, field_name)?;
         let field = match field_name {
             "url" => "uri",
             field => field,
         };
+        let _writing = self.begin_write().await?;
+        let folder_id = self.write_folder_id().await?;
+        let item = self
+            .find_item_to_edit(item_name, folder_id.as_deref())
+            .await?;
+        // A name, an ID and providers with different scopes can all lead to one item
+        let id = match item {
+            Some(mut item) => {
+                set_item_field(&mut item, item_name, field_name, "")?;
+                item["id"].as_str().map(str::to_string)
+            }
+            None => {
+                self.organization_for_new_item().await?;
+                None
+            }
+        };
         Ok(WriteTarget {
-            entry: item_name.to_string(),
+            is_unique_id: id.is_some(),
+            entry: id.unwrap_or_else(|| item_name.to_string()),
             field: Some(field.to_string()),
         })
     }
@@ -676,26 +722,8 @@ impl crate::providers::Provider for BitwardenProvider {
         let (item_name, field_name) = Self::parse_reference(key);
         check_writable_reference(key, item_name, field_name)?;
 
-        // Without the lock, another fnox could create the item twice or lose this change
-        let _writing = lock_bw(WRITE_LOCK, true)
-            .await
-            .map_err(|e| write_lock_failed(&e))?;
-        // Each command below takes this lock itself, but reads go on without it if it can't be
-        // taken. A write must not get as far as `bw sync` then.
-        drop(
-            lock_bw(COMMAND_LOCK, true)
-                .await
-                .map_err(|e| write_lock_failed(&e))?,
-        );
-
-        // `bw` works on a local copy of the vault. An old one would hide an item created
-        // elsewhere, or bring back old values of the fields that this write leaves alone.
-        self.refresh().await?;
-
-        let folder_id = match &self.folder {
-            Some(folder) => Some(self.exact_folder_id(folder).await?),
-            None => None,
-        };
+        let _writing = self.begin_write().await?;
+        let folder_id = self.write_folder_id().await?;
         let (args, item) = match self
             .find_item_to_edit(item_name, folder_id.as_deref())
             .await?

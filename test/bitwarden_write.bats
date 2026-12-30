@@ -387,6 +387,25 @@ write_editor() {
 	assert_output '["alice","1"]'
 }
 
+@test "fnox edit sees that providers with different scopes reach the same item" {
+	id=11111111-2222-4333-8444-555555555555
+	write_config 'writable = true' '[providers.prod]' 'type = "bitwarden"' 'folder = "MyApp/Production"' \
+		'writable = true' '[secrets]' \
+		'ONE = { provider = "bw", value = "Database" }' \
+		'TWO = { provider = "prod", value = "Database" }' \
+		"THREE = { provider = \"bw\", value = \"$id\" }"
+	jq -n --arg id "$id" '[{id: $id, type: 1, name: "Database", folderId: "f-prod", login: {password: "old"}}]' >"$VAULT"
+	cp "$VAULT" before.json
+	for other in TWO THREE; do
+		write_editor "/^ONE/s/old/1/; /^$other/s/old/2/"
+		EDITOR="$TEST_TEMP_DIR/bin/editor" VISUAL="" run "$FNOX_BIN" edit
+		assert_failure
+		assert_output --partial "Cannot save secrets 'ONE' and '$other'"
+		run diff before.json "$VAULT"
+		assert_success
+	done
+}
+
 @test "fnox edit saves the same item name in the folder of each profile" {
 	write_config 'writable = true' 'folder = { secret = "FOLDER" }' '[providers.plain]' 'type = "plain"' \
 		'[secrets]' 'FOLDER = { provider = "plain", value = "One" }' \

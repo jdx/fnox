@@ -212,6 +212,8 @@ pub struct WriteTarget {
     pub entry: String,
     /// The part of the entry that is written, or `None` if all of it is replaced
     pub field: Option<String>,
+    /// `entry` is an ID that no other entry has, whichever provider settings lead to it
+    pub is_unique_id: bool,
 }
 
 impl WriteTarget {
@@ -310,11 +312,12 @@ pub trait Provider: Send + Sync {
     }
 
     /// What [`Provider::put_secret`] with `key` would change, the same for every way to
-    /// write a reference. Fails if a write with `key` is sure to fail. Asks no server.
-    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+    /// write a reference. Changes nothing, and fails if a write is known to fail.
+    async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         Ok(WriteTarget {
             entry: key.to_string(),
             field: None,
+            is_unique_id: false,
         })
     }
 

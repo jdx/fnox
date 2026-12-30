@@ -581,7 +581,7 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
         Ok(())
     }
 
-    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+    async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let reference = parse_secret_reference(key)?;
         Ok(WriteTarget {
             entry: self.get_secret_path(reference.secret),
@@ -589,6 +589,7 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
             field: reference
                 .explicit_field
                 .then(|| reference.field.to_string()),
+            is_unique_id: false,
         })
     }
 
@@ -747,18 +748,20 @@ mod tests {
         assert_eq!(parse("a#b#field"), ("a#b", "field", true, false));
     }
 
-    #[test]
-    fn write_targets_overlap_when_one_write_undoes_the_other() {
+    #[tokio::test]
+    async fn write_targets_overlap_when_one_write_undoes_the_other() {
         use crate::providers::Provider;
         let provider = HashiCorpVaultProvider::new(None, None, None, None, None).unwrap();
-        let overlap = |a, b| {
-            let target = |key| provider.write_target(key).unwrap();
-            target(a).overlaps(&target(b))
-        };
-        assert!(overlap("db#password", "db/password"));
-        assert!(overlap("db", "db#password"));
-        assert!(!overlap("db#user", "db#password"));
-        assert!(!overlap("db", "other"));
+        for (a, b, overlap) in [
+            ("db#password", "db/password", true),
+            ("db", "db#password", true),
+            ("db#user", "db#password", false),
+            ("db", "other", false),
+        ] {
+            let first = provider.write_target(a).await.unwrap();
+            let second = provider.write_target(b).await.unwrap();
+            assert_eq!(first.overlaps(&second), overlap, "{a} and {b}");
+        }
     }
 
     #[test]

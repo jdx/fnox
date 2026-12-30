@@ -1162,7 +1162,7 @@ impl EditCommand {
                 "Cannot save secret '{key}': provider '{provider_name}' is read-only"
             )));
         }
-        let target = provider.write_target(remote_key)?;
+        let target = provider.write_target(remote_key).await?;
         if let ResolvedProviderConfig::Bitwarden { backend, .. } = &mut settings {
             backend.get_or_insert(BitwardenBackend::Bw);
         }
@@ -1179,14 +1179,14 @@ impl EditCommand {
             plaintext: plaintext.to_string(),
         };
         let conflict = destinations.iter().find(|other| {
-            other.store == new.store
+            (other.store == new.store || other.target.is_unique_id && new.target.is_unique_id)
                 && other.target.overlaps(&new.target)
                 && (other.target != new.target || other.plaintext != new.plaintext)
         });
         if let Some(other) = conflict {
             return Err(FnoxError::Config(format!(
                 "Cannot save secrets '{}' and '{key}': both change '{}' in provider '{provider_name}', and one would undo the other. Change only one of them",
-                other.key, new.target.entry
+                other.key, remote_key
             )));
         }
         destinations.push(new);

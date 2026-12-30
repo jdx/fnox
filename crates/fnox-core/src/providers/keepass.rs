@@ -612,11 +612,12 @@ impl crate::providers::Provider for KeePassProvider {
             .collect()
     }
 
-    fn write_target(&self, key: &str) -> Result<WriteTarget> {
+    async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let (entry_path, field) = Self::parse_reference(key);
         Ok(WriteTarget {
             entry: entry_path.join("/"),
             field: Some(field.to_string()),
+            is_unique_id: false,
         })
     }
 
