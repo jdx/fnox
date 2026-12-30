@@ -20,6 +20,10 @@ const PROVIDER_NAME: &str = "GCP Secret Manager";
 pub struct GoogleSecretManagerProvider {
     project: String,
     prefix: Option<String>,
+    /// A local server that replaces the real API. There is no setting for it: a
+    /// config file could then send the user's Google token to any host.
+    #[cfg(test)]
+    test_endpoint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -53,7 +57,12 @@ impl From<GoogleSecretManagerCreateClientError> for FnoxError {
 
 impl GoogleSecretManagerProvider {
     pub fn new(project: String, prefix: Option<String>) -> Result<Self> {
-        Ok(Self { project, prefix })
+        Ok(Self {
+            project,
+            prefix,
+            #[cfg(test)]
+            test_endpoint: None,
+        })
     }
 
     /// Build the full secret name with optional prefix
@@ -69,7 +78,15 @@ impl GoogleSecretManagerProvider {
     async fn create_client(
         &self,
     ) -> std::result::Result<SecretManagerService, GoogleSecretManagerCreateClientError> {
-        SecretManagerService::builder().build().await.map_err(|e| {
+        let builder = SecretManagerService::builder();
+        #[cfg(test)]
+        let builder = match &self.test_endpoint {
+            Some(endpoint) => builder.with_endpoint(endpoint).with_credentials(
+                google_cloud_auth::credentials::anonymous::Builder::new().build(),
+            ),
+            None => builder,
+        };
+        builder.build().await.map_err(|e| {
             let details = e.to_string();
 
             if details.contains("credentials")
@@ -302,5 +319,162 @@ impl crate::providers::Provider for GoogleSecretManagerProvider {
         self.put_secret_value(&secret_id, value).await?;
         // Return the key name (without prefix) to store in config
         Ok(key.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Provider;
+    use crate::providers::gcp_fake::{error, serve};
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    /// Secret IDs with their versions, oldest first.
+    type Store = Arc<Mutex<BTreeMap<String, Vec<String>>>>;
+
+    /// A provider for project `stub`, backed by a local server holding `secrets`.
+    async fn provider(
+        prefix: Option<&str>,
+        secrets: &[(&str, &[&str])],
+    ) -> (GoogleSecretManagerProvider, Store) {
+        let store: Store = Arc::new(Mutex::new(
+            secrets
+                .iter()
+                .map(|(id, versions)| {
+                    let versions = versions.iter().map(|v| v.to_string()).collect();
+                    (id.to_string(), versions)
+                })
+                .collect(),
+        ));
+        let served = store.clone();
+        let endpoint = serve(move |method, path, body| {
+            let mut store = served.lock().unwrap();
+            let not_found = || error(404, "NOT_FOUND", "Secret was not found.");
+            let path = path.strip_prefix("/v1/projects/stub/secrets").unwrap();
+            let (path, query) = path.split_once('?').unwrap_or((path, ""));
+            if let Some(id) = path.strip_suffix("/versions/latest:access") {
+                assert_eq!(method, "GET");
+                return match store.get(&id[1..]).and_then(|versions| versions.last()) {
+                    Some(value) => (
+                        200,
+                        json!({ "payload": { "data": STANDARD.encode(value) } }),
+                    ),
+                    None => not_found(),
+                };
+            }
+            if let Some(id) = path.strip_suffix(":addVersion") {
+                assert_eq!(method, "POST");
+                let data = body["payload"]["data"].as_str().unwrap();
+                let value = String::from_utf8(STANDARD.decode(data).unwrap()).unwrap();
+                return match store.get_mut(&id[1..]) {
+                    Some(versions) => {
+                        versions.push(value);
+                        (200, json!({}))
+                    }
+                    None => not_found(),
+                };
+            }
+            assert_eq!(path, "");
+            if method == "GET" {
+                return (200, json!({ "secrets": [] }));
+            }
+            let id = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("secretId="))
+                .unwrap();
+            assert!(body["replication"]["automatic"].is_object());
+            store.insert(id.to_string(), Vec::new());
+            (200, json!({}))
+        })
+        .await;
+        (with_endpoint(prefix, endpoint), store)
+    }
+
+    fn with_endpoint(prefix: Option<&str>, endpoint: String) -> GoogleSecretManagerProvider {
+        let mut provider =
+            GoogleSecretManagerProvider::new("stub".to_string(), prefix.map(String::from)).unwrap();
+        provider.test_endpoint = Some(endpoint);
+        provider
+    }
+
+    #[tokio::test]
+    async fn get_returns_the_latest_version() {
+        let (provider, _) = provider(None, &[("db", &["old", "line 1\nline 2 é"])]).await;
+        assert_eq!(provider.get_secret("db").await.unwrap(), "line 1\nline 2 é");
+    }
+
+    #[tokio::test]
+    async fn get_prepends_the_prefix() {
+        let (provider, _) = provider(Some("app-"), &[("app-db", &["prefixed"])]).await;
+        assert_eq!(provider.get_secret("db").await.unwrap(), "prefixed");
+    }
+
+    #[tokio::test]
+    async fn get_reports_a_missing_secret() {
+        let (provider, _) = provider(None, &[]).await;
+        match provider.get_secret("nope").await.unwrap_err() {
+            FnoxError::ProviderSecretNotFound { secret, .. } => assert_eq!(secret, "nope"),
+            other => panic!("expected ProviderSecretNotFound, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_reports_each_secret_on_its_own() {
+        let (provider, _) = provider(None, &[("a", &["1"]), ("b", &["2"])]).await;
+        let secrets = ["a", "b", "nope"].map(|id| (id.to_uppercase(), id.to_string()));
+        let results = provider.get_secrets_batch(&secrets).await;
+        assert_eq!(results["A"].as_deref().unwrap(), "1");
+        assert_eq!(results["B"].as_deref().unwrap(), "2");
+        assert!(matches!(
+            results["NOPE"],
+            Err(FnoxError::ProviderSecretNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn put_creates_a_secret_and_then_adds_versions() {
+        let (provider, store) = provider(Some("app-"), &[]).await;
+        // The config keeps the key without the prefix.
+        assert_eq!(provider.put_secret("db", "one").await.unwrap(), "db");
+        provider.put_secret("db", "two").await.unwrap();
+        assert_eq!(store.lock().unwrap()["app-db"], ["one", "two"]);
+        assert_eq!(provider.get_secret("db").await.unwrap(), "two");
+    }
+
+    #[tokio::test]
+    async fn denied_requests_name_the_missing_permission() {
+        let endpoint = serve(|_, _, _| error(403, "PERMISSION_DENIED", "Denied.")).await;
+        let provider = with_endpoint(None, endpoint);
+        for (result, permission) in [
+            (
+                provider.get_secret("db").await.map(|_| ()),
+                "secretmanager.versions.access",
+            ),
+            (
+                provider.put_secret("db", "v").await.map(|_| ()),
+                "secretmanager.versions.add",
+            ),
+            (
+                provider.test_connection().await,
+                "secretmanager.secrets.list",
+            ),
+        ] {
+            match result.unwrap_err() {
+                FnoxError::ProviderAuthFailed { hint, .. } => {
+                    assert!(hint.contains(permission), "{hint}")
+                }
+                other => panic!("expected ProviderAuthFailed, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_lists_secrets() {
+        let (provider, _) = provider(None, &[]).await;
+        provider.test_connection().await.unwrap();
     }
 }

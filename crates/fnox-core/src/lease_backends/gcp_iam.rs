@@ -9,6 +9,7 @@ use indexmap::IndexMap;
 use std::time::Duration;
 
 const URL: &str = "https://fnox.jdx.dev/leases/gcp-iam";
+const IAM_CREDENTIALS_API: &str = "https://iamcredentials.googleapis.com";
 
 /// All env var names the GCP IAM backend may consume at runtime.
 pub const CONSUMED_ENV_VARS: &[&str] =
@@ -88,10 +89,29 @@ impl LeaseBackend for GcpIamBackend {
                 url: URL.to_string(),
             })?;
 
-        let bearer = token.as_str();
+        self.generate_access_token(IAM_CREDENTIALS_API, token.as_str(), duration)
+            .await
+    }
+
+    fn max_lease_duration(&self) -> Duration {
+        // GCP default max is 1 hour (3600s); can be extended to 12h with org policy
+        Duration::from_secs(3600)
+    }
+}
+
+#[cfg(feature = "gcp")]
+impl GcpIamBackend {
+    /// Ask the IAM Credentials API at `api` for a token of the impersonated
+    /// service account, authorized by the caller's token `bearer`.
+    async fn generate_access_token(
+        &self,
+        api: &str,
+        bearer: &str,
+        duration: Duration,
+    ) -> Result<Lease> {
         let lifetime = format!("{}s", duration.as_secs());
         let url = format!(
-            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{}:generateAccessToken",
+            "{api}/v1/projects/-/serviceAccounts/{}:generateAccessToken",
             self.service_account_email
         );
 
@@ -182,9 +202,84 @@ impl LeaseBackend for GcpIamBackend {
             metadata: Default::default(),
         })
     }
+}
 
-    fn max_lease_duration(&self) -> Duration {
-        // GCP default max is 1 hour (3600s); can be extended to 12h with org policy
-        Duration::from_secs(3600)
+#[cfg(all(test, feature = "gcp"))]
+mod tests {
+    use super::*;
+    use crate::providers::gcp_fake::{error, serve};
+    use serde_json::json;
+
+    fn backend() -> GcpIamBackend {
+        GcpIamBackend::new(
+            "deploy@stub.iam.gserviceaccount.com".to_string(),
+            vec!["scope-a".to_string()],
+            "MY_TOKEN".to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn lease_holds_the_impersonated_token() {
+        let api = serve(|method, path, body| {
+            assert_eq!(method, "POST");
+            assert_eq!(
+                path,
+                "/v1/projects/-/serviceAccounts/deploy@stub.iam.gserviceaccount.com:generateAccessToken"
+            );
+            assert_eq!(body, &json!({ "scope": ["scope-a"], "lifetime": "1800s" }));
+            (
+                200,
+                json!({ "accessToken": "stub-token", "expireTime": "2030-01-02T03:04:05Z" }),
+            )
+        })
+        .await;
+        let lease = backend()
+            .generate_access_token(&api, "caller", Duration::from_secs(1800))
+            .await
+            .unwrap();
+        assert_eq!(lease.credentials["MY_TOKEN"], "stub-token");
+        assert_eq!(
+            lease.expires_at.unwrap().to_rfc3339(),
+            "2030-01-02T03:04:05+00:00"
+        );
+        assert!(
+            lease
+                .lease_id
+                .starts_with("gcp-iam-deploy@stub.iam.gserviceaccount.com")
+        );
+    }
+
+    /// The error from an API that answers every request with `response`.
+    async fn error_for(response: (u16, serde_json::Value)) -> FnoxError {
+        let api = serve(move |_, _, _| response.clone()).await;
+        match backend()
+            .generate_access_token(&api, "caller", Duration::from_secs(900))
+            .await
+        {
+            Ok(_) => panic!("expected an error"),
+            Err(error) => error,
+        }
+    }
+
+    #[tokio::test]
+    async fn denied_impersonation_names_the_service_account() {
+        match error_for(error(403, "PERMISSION_DENIED", "Denied.")).await {
+            FnoxError::ProviderAuthFailed { hint, .. } => {
+                assert!(hint.contains("deploy@stub.iam.gserviceaccount.com"))
+            }
+            other => panic!("expected ProviderAuthFailed, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn other_failures_are_api_errors() {
+        assert!(matches!(
+            error_for(error(404, "NOT_FOUND", "Not found; Gaia id not found.")).await,
+            FnoxError::ProviderApiError { .. }
+        ));
+        assert!(matches!(
+            error_for((200, json!({}))).await,
+            FnoxError::ProviderInvalidResponse { .. }
+        ));
     }
 }

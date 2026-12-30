@@ -39,7 +39,7 @@ depends = ["test:cargo", "test:bats"]
 
 [tasks."test:cargo"]
 description = "Run cargo tests only"
-run = "cargo test"
+run = "cargo test --workspace"
 
 [tasks."test:bats"]
 description = "Run bats tests only"
@@ -63,7 +63,7 @@ run = "fnox exec -- bats --jobs 16 {{arg(name='test', var=true, default='test')}
 
 [tasks.cargo-test]
 description = "Run cargo tests only"
-run = "cargo test"
+run = "cargo test --workspace"
 
 [tasks.lint]
 run = "hk check --all --slow"

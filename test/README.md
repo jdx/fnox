@@ -34,6 +34,7 @@ Provider tests skip when required credentials or services are unavailable. A ski
 - [Bitwarden with Vaultwarden](BITWARDEN_TESTING.md): local Docker service and an unlocked `BW_SESSION`.
 - [HashiCorp Vault](VAULT_TESTING.md): local dev server and a test token.
 - 1Password: nothing to set up. Tests put a stub `op` on `PATH` and never contact 1Password, so they do not validate the real CLI or service.
+- Azure Key Vault, GCP Secret Manager and GCP KMS: no Bats tests. Unit tests in `crates/fnox-core/src/providers/` run the real SDK clients against in-process fakes. Run them with `mise run test:cargo`.
 - Infisical: `INFISICAL_TOKEN` or the credentials required by the test setup.
 - KeePass: tests create temporary databases and use test passwords.
 - Passwordstate: `PASSWORDSTATE_BASE_URL`, `PASSWORDSTATE_API_KEY`, and `PASSWORDSTATE_LIST_ID`.
