@@ -584,12 +584,20 @@ impl crate::providers::Provider for HashiCorpVaultProvider {
     async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let reference = parse_secret_reference(key)?;
         Ok(WriteTarget {
-            entry: self.get_secret_path(reference.secret),
+            entry: format!(
+                "{:?}",
+                (
+                    self.get_address()
+                        .map(|address| address.trim_end_matches('/').to_string()),
+                    self.namespace.clone().or_else(vault_namespace),
+                    self.get_secret_path(reference.secret),
+                )
+            ),
             // Without an explicit field, a write replaces the whole secret
             field: reference
                 .explicit_field
                 .then(|| reference.field.to_string()),
-            is_unique_id: false,
+            names_store: true,
         })
     }
 
@@ -762,6 +770,28 @@ mod tests {
             let second = provider.write_target(b).await.unwrap();
             assert_eq!(first.overlaps(&second), overlap, "{a} and {b}");
         }
+    }
+
+    #[tokio::test]
+    async fn write_targets_name_the_store() {
+        use crate::providers::Provider;
+        let target = async |address: &str, path: Option<&str>, token: &str| {
+            HashiCorpVaultProvider::new(
+                Some(address.to_string()),
+                path.map(str::to_string),
+                Some(token.to_string()),
+                Some("team".to_string()),
+                None,
+            )
+            .unwrap()
+            .write_target("db#password")
+            .await
+            .unwrap()
+        };
+        let first = target("https://vault", None, "a").await;
+        assert_eq!(first, target("https://vault/", Some("secret/"), "b").await);
+        assert_ne!(first, target("https://other", None, "a").await);
+        assert_ne!(first, target("https://vault", Some("kv"), "a").await);
     }
 
     #[test]

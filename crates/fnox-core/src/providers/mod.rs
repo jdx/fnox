@@ -212,8 +212,9 @@ pub struct WriteTarget {
     pub entry: String,
     /// The part of the entry that is written, or `None` if all of it is replaced
     pub field: Option<String>,
-    /// `entry` is an ID that no other entry has, whichever provider settings lead to it
-    pub is_unique_id: bool,
+    /// `entry` also identifies the store, so that two providers with different settings that
+    /// lead to one entry have equal targets
+    pub names_store: bool,
 }
 
 impl WriteTarget {
@@ -317,7 +318,7 @@ pub trait Provider: Send + Sync {
         Ok(WriteTarget {
             entry: key.to_string(),
             field: None,
-            is_unique_id: false,
+            names_store: false,
         })
     }
 

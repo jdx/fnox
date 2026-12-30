@@ -534,15 +534,7 @@ impl KeePassProvider {
             });
         }
 
-        // Reject writing to Title field as it's used for entry lookups
-        if field == "Title" {
-            return Err(FnoxError::ProviderInvalidResponse {
-                provider: "KeePass".to_string(),
-                details: "Cannot write to 'Title' field".to_string(),
-                hint: "The 'Title' field is used for entry identification. Use a different field name.".to_string(),
-                url: "https://fnox.jdx.dev/providers/keepass".to_string(),
-            });
-        }
+        check_writable_field(field)?;
 
         let entry_name = path[path.len() - 1];
         let group_path = &path[..path.len() - 1];
@@ -614,10 +606,11 @@ impl crate::providers::Provider for KeePassProvider {
 
     async fn write_target(&self, key: &str) -> Result<WriteTarget> {
         let (entry_path, field) = Self::parse_reference(key);
+        check_writable_field(field)?;
         Ok(WriteTarget {
-            entry: entry_path.join("/"),
+            entry: format!("{:?}", (&self.database_path, entry_path)),
             field: Some(field.to_string()),
-            is_unique_id: false,
+            names_store: true,
         })
     }
 
@@ -709,6 +702,20 @@ fn keepass_password() -> Option<String> {
     std::env::var("FNOX_KEEPASS_PASSWORD")
         .or_else(|_| std::env::var("KEEPASS_PASSWORD"))
         .ok()
+}
+
+fn check_writable_field(field: &str) -> Result<()> {
+    // Reject writing to Title field as it's used for entry lookups
+    if field == "Title" {
+        return Err(FnoxError::ProviderInvalidResponse {
+            provider: "KeePass".to_string(),
+            details: "Cannot write to 'Title' field".to_string(),
+            hint: "The 'Title' field is used for entry identification. Use a different field name."
+                .to_string(),
+            url: "https://fnox.jdx.dev/providers/keepass".to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -861,6 +868,19 @@ mod tests {
         let (path, field) = KeePassProvider::parse_reference("my-entry/notes");
         assert_eq!(path, vec!["my-entry"]);
         assert_eq!(field, "Notes");
+    }
+
+    #[tokio::test]
+    async fn write_target_is_the_entry_and_field() {
+        use crate::providers::Provider;
+        let provider = KeePassProvider::new("/tmp/a.kdbx".to_string(), None, None).unwrap();
+        let password = provider.write_target("db").await.unwrap();
+        assert_eq!(
+            password,
+            provider.write_target("db/password").await.unwrap()
+        );
+        assert!(!password.overlaps(&provider.write_target("db/username").await.unwrap()));
+        assert!(provider.write_target("db/title").await.is_err());
     }
 
     #[test]

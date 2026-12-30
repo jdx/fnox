@@ -706,8 +706,21 @@ impl crate::providers::Provider for BitwardenProvider {
             }
         };
         Ok(WriteTarget {
-            is_unique_id: id.is_some(),
-            entry: id.unwrap_or_else(|| item_name.to_string()),
+            entry: id.unwrap_or_else(|| {
+                // A new item, which each scope of each account can have
+                format!(
+                    "{:?}",
+                    (
+                        bw_session_token(),
+                        &self.profile,
+                        &folder_id,
+                        &self.collection,
+                        &self.organization_id,
+                        item_name,
+                    )
+                )
+            }),
+            names_store: true,
             field: Some(field.to_string()),
         })
     }

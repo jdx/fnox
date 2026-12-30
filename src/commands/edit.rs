@@ -17,8 +17,7 @@ use crate::env;
 use crate::error::{FnoxError, Result};
 use crate::generate::GenerateKind;
 use crate::providers::{
-    BitwardenBackend, ProviderCapability, ResolvedProviderConfig, WriteOptions, WriteTarget,
-    get_provider_and_settings, get_provider_resolved,
+    ProviderCapability, WriteOptions, WriteTarget, get_provider_and_settings, get_provider_resolved,
 };
 use crate::secret_resolver;
 use crate::settings::Settings;
@@ -1151,7 +1150,7 @@ impl EditCommand {
         remote_key: &str,
         (key, plaintext): (&str, &str),
     ) -> Result<()> {
-        let (provider, mut settings) =
+        let (provider, settings) =
             get_provider_and_settings(config, profile, provider_name, provider_config).await?;
         let capabilities = provider.capabilities();
         if capabilities.contains(&ProviderCapability::Encryption) {
@@ -1163,9 +1162,6 @@ impl EditCommand {
             )));
         }
         let target = provider.write_target(remote_key).await?;
-        if let ResolvedProviderConfig::Bitwarden { backend, .. } = &mut settings {
-            backend.get_or_insert(BitwardenBackend::Bw);
-        }
         // Other credentials can mean another account, with entries of its own
         let credentials: Vec<_> = provider_config
             .env_dependencies()
@@ -1179,7 +1175,7 @@ impl EditCommand {
             plaintext: plaintext.to_string(),
         };
         let conflict = destinations.iter().find(|other| {
-            (other.store == new.store || other.target.is_unique_id && new.target.is_unique_id)
+            (other.store == new.store || other.target.names_store && new.target.names_store)
                 && other.target.overlaps(&new.target)
                 && (other.target != new.target || other.plaintext != new.plaintext)
         });
