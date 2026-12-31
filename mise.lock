@@ -286,54 +286,54 @@ url = "https://github.com/foresterre/cargo-msrv/releases/download/v0.19.6/cargo-
 url_api = "https://api.github.com/repos/foresterre/cargo-msrv/releases/assets/664099616"
 
 [[tools.communique]]
-version = "1.14.3"
+version = "1.15.0"
 backend = "packslip:github.com/jdx/communique"
 specifiers = ["latest"]
 unsupported_platforms = ["macos-x64"]
 
 [tools.communique."platforms.linux-arm64"]
-checksum = "sha256:445bb810d49abf104f7ff3eb2445498917285c6d3811d446dea0c5d3ada85fa5"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:8a1cc690d768473502c666c268d3b9c5c51290c956cc0afd859c6d15abc32ac7"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.linux-arm64-musl"]
-checksum = "sha256:14a879ba16aec107691edd169df31cd70a681b5792c8ff392b852bd98d3ed241"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-aarch64-unknown-linux-musl.tar.gz"
+checksum = "sha256:e244de56ad8684f5f869c2efcd0dfd3e53d1b9ec1cc47cbbe16fdbf4b8271531"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-aarch64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.linux-x64"]
-checksum = "sha256:e2f82e8d77c01dd160e88098ffcfc9c27a8ec647d21c69116a961cb5f96eb3ec"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:97e3343deaff74cf7364115d4077c2b4df58925761c225999c55f35bfe3ccb42"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.linux-x64-baseline"]
-checksum = "sha256:e2f82e8d77c01dd160e88098ffcfc9c27a8ec647d21c69116a961cb5f96eb3ec"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:97e3343deaff74cf7364115d4077c2b4df58925761c225999c55f35bfe3ccb42"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.linux-x64-musl"]
-checksum = "sha256:875ef984ef3a472f413d76b7d2360f062ffbb1bdf65948e06dadc2db32db79a4"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:af876bd53f18c3ecb39752e6192f5f44497af546a1d523ba852bf8229e238ee8"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:875ef984ef3a472f413d76b7d2360f062ffbb1bdf65948e06dadc2db32db79a4"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:af876bd53f18c3ecb39752e6192f5f44497af546a1d523ba852bf8229e238ee8"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.macos-arm64"]
-checksum = "sha256:03d8e2c73d387400291246bbdf7a957d54c99156124ed9f4ca8d1bba842014d2"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:1a3a7bbb2b282281f82965517c2496ac0229caa4c054680caf90c51023f9774f"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.windows-x64"]
-checksum = "sha256:b3a81f4b6f101c537eaa88411f9d54ec1e1c6f8710a78829ff1532e9c7c0da00"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:cefb2952963616566271d5a00d3be05504cbe5a3365710be566a3939589c19cd"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [tools.communique."platforms.windows-x64-baseline"]
-checksum = "sha256:b3a81f4b6f101c537eaa88411f9d54ec1e1c6f8710a78829ff1532e9c7c0da00"
-url = "https://github.com/jdx/communique/releases/download/v1.14.3/communique-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:cefb2952963616566271d5a00d3be05504cbe5a3365710be566a3939589c19cd"
+url = "https://github.com/jdx/communique/releases/download/v1.15.0/communique-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/jdx/communique/.github/workflows/release.yml"
 
 [[tools.git-cliff]]
