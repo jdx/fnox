@@ -20,6 +20,26 @@ A [local sync cache](/guide/sync) stores an encrypted copy that fnox can read wi
 
 In [CI](/guide/ci), keep credentials out of jobs that run untrusted code, including code from forks. Use a separate, narrowly scoped CI identity and short-lived credentials when your provider supports them. Log masking and fnox output redaction can reduce accidental exposure, but they do not restrict what a command can do with a secret.
 
+## What the proxy sandbox protects against
+
+[`fnox proxy run --sandbox`](/guide/proxy#sandbox) is a security boundary against the command that it runs, such as a coding agent. A way for that command to do one of these, in a setup people really use, is a vulnerability:
+
+- read a file that the sandbox hides, or get the real value of a secret
+- connect to something other than the proxy and the ports you opened
+- write outside the paths it may write
+- change files that the [proxy guide](/guide/proxy#sandbox) says are protected, such as fnox config or a repository's hooks
+
+These are not vulnerabilities:
+
+- a limit that the proxy guide describes
+- a project file the command changed that you run yourself later, such as a build script
+- access that you gave it in the `sandbox_*` settings, or that your proxy rules allow
+- a bug in the kernel, `bwrap` or `sandbox-exec`
+
+Without `--sandbox`, the proxy only keeps real values out of the command's environment and traffic. It does not contain the command.
+
 ## Reporting a vulnerability
 
 Use [Report a vulnerability on GitHub](https://github.com/jdx/fnox/security/advisories/new) rather than a public issue or discussion. Include your fnox version and platform, the command and provider involved, what you expected to be protected, and what happened. Share only the relevant, redacted config and output. Do not include real secrets, credentials, or private keys.
+
+Check that the problem still happens with the latest release. We set the severity by what an attacker gains in a setup people really use. It is usually lower when it needs an uncommon setup, good timing, or something you do afterwards. We publish an advisory when users of a released version need to act on it.
