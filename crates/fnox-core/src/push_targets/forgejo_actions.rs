@@ -51,7 +51,11 @@ impl ForgejoActions {
 impl PushTarget for ForgejoActions {
     fn places(&self, name: &str) -> Vec<String> {
         // Repository and secret names are the same in any case
-        vec![format!("{}: {name}", self.describe()).to_lowercase()]
+        let place = format!("{:?} {:?}: {name}", self.org, self.repo).to_lowercase();
+        vec![format!(
+            "Forgejo {} {place}",
+            super::normalized_url(&self.url)
+        )]
     }
 
     fn describe(&self) -> String {

@@ -356,10 +356,12 @@ fn merge_env(
 #[async_trait]
 impl PushTarget for AzureContainerApps {
     fn places(&self, name: &str) -> Vec<String> {
+        // Azure ignores case in the names of resources, not of variables
+        let app = format!("{}/{}/{}", self.subscription, self.resource_group, self.app);
         vec![format!(
-            "{} {}: {name}",
-            self.subscription.to_lowercase(),
-            self.describe()
+            "Azure Container Apps {} {:?}: {name}",
+            app.to_lowercase(),
+            self.container
         )]
     }
 

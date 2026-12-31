@@ -40,6 +40,16 @@ impl CloudflareWorkers {
 
 #[async_trait]
 impl PushTarget for CloudflareWorkers {
+    fn places(&self, name: &str) -> Vec<String> {
+        // Wrangler adds the environment to a Worker name given on the command line
+        let worker = match (&self.worker, &self.environment) {
+            (Some(worker), Some(env)) => format!("Worker {worker}-{env}"),
+            (Some(worker), None) => format!("Worker {worker}"),
+            (None, env) => format!("current Worker {env:?}"),
+        };
+        vec![format!("Cloudflare {worker}: {name}")]
+    }
+
     fn describe(&self) -> String {
         let worker = match &self.worker {
             Some(worker) => format!("Worker {worker}"),

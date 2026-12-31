@@ -32,11 +32,11 @@ pub trait PushTarget: Send + Sync {
 
     /// Every place that a secret called `name` is written to. Two secrets that
     /// share one replace each other, so leave out settings that only change how
-    /// a value is stored, and ignore case where the service does. Not for
-    /// display.
-    fn places(&self, name: &str) -> Vec<String> {
-        vec![format!("{}: {name}", self.describe())]
-    }
+    /// a value is stored, and ignore case where the service does. Unlike
+    /// [`describe`], this has to tell any two places apart.
+    ///
+    /// [`describe`]: PushTarget::describe
+    fn places(&self, name: &str) -> Vec<String>;
 
     /// Reject a config that cannot work, before anything is pushed. Returns a
     /// message that the caller prefixes with the target name.
@@ -208,6 +208,13 @@ fn validate_identifier(name: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// A base URL in one form, whatever the case of its host, a default port or a
+/// slash at the end
+fn normalized_url(url: &str) -> String {
+    let url = reqwest::Url::parse(url).map_or_else(|_| url.to_string(), String::from);
+    url.trim_end_matches('/').to_string()
+}
+
 /// Documentation URL for a target type
 fn docs_url(target_type: &str) -> String {
     format!("https://fnox.jdx.dev/targets/{target_type}")
@@ -235,6 +242,11 @@ mod tests {
         let gitlab = "type = 'gitlab-ci'\nrepo = 'g/p'";
         let fly = "type = 'fly'\napp = 'a'";
         let vercel = "type = 'vercel'\nenvironments = ['production', 'preview']";
+        let azure =
+            "type = 'azure-container-apps'\nsubscription = 's'\nresource_group = 'rg'\napp = 'a'";
+        let worker = "type = 'cloudflare-workers'\nworker = 'api-preview'";
+        let forgejo =
+            "type = 'forgejo-actions'\nurl = 'https://git.example.com:3000'\nrepo = 'acme/api'";
         let with = |config: &str, line: &str| format!("{config}\n{line}");
 
         for (a, b) in [
@@ -242,7 +254,17 @@ mod tests {
             (gh, gh.replace("acme/api", "Acme/API")),
             (hcp, with(hcp, "description = 'other'\nsensitive = false")),
             (hcp, with(hcp, "url = 'https://app.terraform.io'")),
+            (hcp, with(hcp, "url = 'https://App.Terraform.io:443/'")),
+            (hcp, hcp.replace("'o'", "'O'")),
             (gitlab, with(gitlab, "environment = '*'\nmasked = true")),
+            (gitlab, gitlab.replace("g/p", "G/P")),
+            (azure, azure.replace("'rg'", "'RG'")),
+            (
+                worker,
+                "type = 'cloudflare-workers'\nworker = 'api'\nenvironment = 'preview'".into(),
+            ),
+            (forgejo, forgejo.replace(":3000", ":3000/")),
+            (forgejo, forgejo.replace("acme/api", "Acme/Api")),
             (fly, with(fly, "stage = true")),
             (
                 vercel,
@@ -257,6 +279,11 @@ mod tests {
             (gh, with(gh, "environment = 'production'")),
             (gh, with(gh, "app = 'dependabot'")),
             (hcp, hcp.replace("'env'", "'terraform'")),
+            (hcp, with(hcp, "url = 'https://tfe.example.com'")),
+            (forgejo, forgejo.replace(":3000", ":3001")),
+            (forgejo, forgejo.replace(":3000", ":3000/git")),
+            (azure, azure.replace("'s'", "'other'")),
+            (worker, worker.replace("api-preview", "api")),
             (gitlab, with(gitlab, "environment = 'production'")),
             (
                 vercel,
