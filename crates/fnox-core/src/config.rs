@@ -2169,7 +2169,7 @@ impl Config {
             .map_err(|e| FnoxError::Config(format!("Failed to parse TOML: {}", e)))?;
 
         // Convert secrets to inline tables
-        Self::convert_secrets_to_inline(&mut doc)?;
+        Self::convert_secrets_to_inline(&mut doc);
         clean_config.remove_unwritten_recipients(&mut doc);
 
         fs::write(path.as_ref(), doc.to_string()).map_err(|source| {
@@ -2223,63 +2223,35 @@ impl Config {
     }
 
     /// Convert all tables in [secrets] and [profiles.*.secrets] to inline tables
-    fn convert_secrets_to_inline(doc: &mut toml_edit::DocumentMut) -> Result<()> {
-        use toml_edit::{InlineTable, Item};
+    fn convert_secrets_to_inline(doc: &mut toml_edit::DocumentMut) {
+        use toml_edit::{InlineTable, Item, Value};
 
-        // Convert top-level [secrets]
-        if let Some(secrets_item) = doc.get_mut("secrets")
-            && let Some(secrets_table) = secrets_item.as_table_mut()
-        {
-            let keys: Vec<String> = secrets_table.iter().map(|(k, _)| k.to_string()).collect();
-            for key in keys {
-                if let Some(item) = secrets_table.get_mut(&key)
-                    && let Some(table) = item.as_table()
-                {
-                    let mut inline = InlineTable::new();
-                    for (k, v) in table.iter() {
-                        if let Some(value) = v.as_value() {
-                            inline.insert(k, value.clone());
-                        }
-                    }
-                    inline.fmt();
-                    *item = Item::Value(toml_edit::Value::InlineTable(inline));
-                }
-            }
-        }
-
-        // Convert [profiles.*.secrets]
-        if let Some(profiles_item) = doc.get_mut("profiles")
-            && let Some(profiles_table) = profiles_item.as_table_mut()
-        {
-            let profile_names: Vec<String> =
-                profiles_table.iter().map(|(k, _)| k.to_string()).collect();
-            for profile_name in profile_names {
-                if let Some(profile_item) = profiles_table.get_mut(&profile_name)
-                    && let Some(profile_table) = profile_item.as_table_mut()
-                    && let Some(secrets_item) = profile_table.get_mut("secrets")
-                    && let Some(secrets_table) = secrets_item.as_table_mut()
-                {
-                    let keys: Vec<String> =
-                        secrets_table.iter().map(|(k, _)| k.to_string()).collect();
-                    for key in keys {
-                        if let Some(item) = secrets_table.get_mut(&key)
-                            && let Some(table) = item.as_table()
-                        {
-                            let mut inline = InlineTable::new();
-                            for (k, v) in table.iter() {
-                                if let Some(value) = v.as_value() {
-                                    inline.insert(k, value.clone());
-                                }
-                            }
-                            inline.fmt();
-                            *item = Item::Value(toml_edit::Value::InlineTable(inline));
-                        }
+        let convert = |secrets: Option<&mut Item>| {
+            let Some(secrets) = secrets.and_then(Item::as_table_mut) else {
+                return;
+            };
+            for (_, item) in secrets.iter_mut() {
+                let Some(table) = item.as_table() else {
+                    continue;
+                };
+                let mut inline = InlineTable::new();
+                for (key, field) in table.iter() {
+                    // Fields such as `sync` and `push` can hold tables as well
+                    if let Ok(value) = field.clone().into_value() {
+                        inline.insert(key, value);
                     }
                 }
+                inline.fmt();
+                *item = Item::Value(Value::InlineTable(inline));
+            }
+        };
+
+        convert(doc.get_mut("secrets"));
+        if let Some(profiles) = doc.get_mut("profiles").and_then(Item::as_table_mut) {
+            for (_, profile) in profiles.iter_mut() {
+                convert(profile.get_mut("secrets"));
             }
         }
-
-        Ok(())
     }
 
     /// Whether `target` itself already has an entry for `secret_name`.

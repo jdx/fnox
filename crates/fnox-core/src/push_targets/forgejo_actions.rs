@@ -86,6 +86,10 @@ impl PushTarget for ForgejoActions {
         require_secure_url(TARGET_TYPE, "url", &self.url).map_err(|e| e.to_string())
     }
 
+    fn validate_name(&self, name: &str) -> std::result::Result<(), String> {
+        super::validate_identifier(name)
+    }
+
     async fn push(&self, name: &str, value: &str) -> Result<()> {
         let token = TOKEN_VARS
             .iter()

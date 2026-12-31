@@ -754,3 +754,25 @@ secret set TOKEN --repo jdx/fnox|new"
 	assert_output --partial "2099-01-01"
 	assert_output --partial '{ target = "gh", name = "TOKEN" }'
 }
+
+@test "renew stops when another secret takes the same name while it asks" {
+	cat >fnox.toml <<'TOML'
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+A = { url = "https://example.com", expires = 2020-01-01, push = [{ target = "gh", name = "TOKEN" }] }
+B = { push = [{ target = "gh", name = "OTHER" }] }
+TOML
+	# Opening the page happens before the value is entered
+	printf '#!/bin/sh\nsed "s/OTHER/TOKEN/" fnox.toml >edited.toml; mv edited.toml fnox.toml\n' >"$STUB_DIR/xdg-open"
+	cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
+
+	run in_terminal renew A -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "would both be stored as 'TOKEN'"
+	[ ! -e "$STUB_LOG" ]
+	run cat fnox.toml
+	refute_output --partial "2099-01-01"
+}

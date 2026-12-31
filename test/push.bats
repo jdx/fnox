@@ -295,6 +295,39 @@ TOML
 	assert_output --partial "new-value"
 }
 
+@test "push rejects a name that GitHub does not allow before pushing anything" {
+	sed -i.bak 's|push = \["gh-prod"\]|push = [{ target = "gh-prod", name = "deploy-token" }]|' fnox.toml
+	for args in --force --dry-run; do
+		run "$FNOX_BIN" push $args
+		assert_failure
+		assert_output --partial "may only use letters, digits and \`_\`"
+	done
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "saving the whole config keeps tables inside secrets" {
+	cat >fnox.toml <<'TOML'
+[providers.plain]
+type = "plain"
+
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+A = { provider = "plain", value = "a", push = [{ target = "gh", name = "ONE" }] }
+B = { provider = "plain", value = "b", sync = { provider = "plain", value = "cached" } }
+
+[profiles.prod.secrets]
+C = { provider = "plain", value = "c", push = [{ target = "gh", name = "TWO" }] }
+TOML
+	assert_fnox_success provider add extra age
+	run cat fnox.toml
+	assert_output --partial 'push = [{ target = "gh", name = "ONE" }]'
+	assert_output --partial 'sync = { provider = "plain", value = "cached" }'
+	assert_output --partial 'push = [{ target = "gh", name = "TWO" }]'
+}
+
 @test "fnox set keeps an existing secret's push targets" {
 	run "$FNOX_BIN" set API_KEY new-value --provider plain
 	assert_success

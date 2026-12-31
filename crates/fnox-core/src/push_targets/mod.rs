@@ -195,6 +195,19 @@ fn is_path_segment(segment: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Reject a name that isn't made of letters, digits and `_`, or that starts with
+/// a digit
+fn validate_identifier(name: &str) -> std::result::Result<(), String> {
+    if name.starts_with(|c: char| c.is_ascii_digit())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(format!(
+            "the name {name:?} may only use letters, digits and `_`, and cannot start with a digit"
+        ));
+    }
+    Ok(())
+}
+
 /// Documentation URL for a target type
 fn docs_url(target_type: &str) -> String {
     format!("https://fnox.jdx.dev/targets/{target_type}")

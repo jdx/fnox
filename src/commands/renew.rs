@@ -382,6 +382,9 @@ impl RenewCommand {
                     command(cli, "renew", &item.key)
                 )));
             }
+            // Another secret may go to the same place by now
+            let plan = Plan::from([(item.key.clone(), item.targets.clone())]);
+            validate_plan(&plan, targets, &config.get_secrets(&profiles)?)?;
             Ok(config)
         };
 
