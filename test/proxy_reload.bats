@@ -246,3 +246,31 @@ EOT
 	assert_line "import 502 403"
 	assert_output --partial "can't trust"
 }
+
+@test "proxy run --reload still works after a worktree is added during a sandboxed run" {
+	if ! "$FNOX_BIN" -c "$CONFIG" proxy run --sandbox -- true >/dev/null 2>&1; then
+		skip "sandbox unavailable"
+	fi
+	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	git init -q work
+	git -C work commit -q --allow-empty -m init
+	cd work
+	"$FNOX_BIN" -c "$CONFIG" proxy run --reload --sandbox -- sh -c '
+		touch started
+		for _ in $(seq 100); do [ -e changed ] && break; sleep 0.1; done
+		curl --noproxy "" -sS -o /dev/null -w "narrowed %{http_code}\n" \
+			-H "authorization: Bearer $API_TOKEN" https://127.0.0.1/v1/x
+	' >../out 2>&1 3>&- &
+	local pid=$!
+	for _ in $(seq 100); do
+		[[ -e started ]] && break
+		sleep 0.1
+	done
+	git worktree add -q new
+	write_config "$CONFIG" first-value '/v2/**'
+	touch changed
+	wait "$pid"
+	run cat ../out
+	assert_line "narrowed 403"
+	refute_output --partial "previous rules stay in effect"
+}

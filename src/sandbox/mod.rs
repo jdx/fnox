@@ -372,21 +372,7 @@ impl SandboxPolicy {
         if cwd.join(".git").is_dir() {
             read_only.extend([".git/hooks", ".git/config"].map(|path| cwd.join(path)));
         }
-        // The same goes for a repository that is writable as a whole, or whose
-        // Git metadata is, such as the one the working directory is below.
-        // Landlock refuses such a path, as it cannot leave these out of it.
-        let mut metadata: Vec<PathBuf> = writable
-            .iter()
-            .filter(|root| in_git(root))
-            .cloned()
-            .collect();
-        metadata.extend(
-            cwd.ancestors()
-                .chain(writable.iter().map(PathBuf::as_path))
-                .map(|dir| dir.join(".git"))
-                .filter(|git| writable_path(git) && git.symlink_metadata().is_ok()),
-        );
-        read_only.extend(scan_git(metadata).0);
+        read_only.extend(writable_git(&cwd, &writable));
         read_only.sort();
         read_only.dedup();
 
@@ -539,9 +525,13 @@ impl SandboxPolicy {
             .map(|hidden| &hidden.path)
             .find(|path| self.exposes(path) && !covered(path, &hidden))
             .or_else(|| {
-                new.read_only
-                    .iter()
-                    .find(|path| !covered(path, &self.read_only) && !covered(path, &hidden))
+                // A worktree added since the start is not the config's doing.
+                let git = writable_git(&new.cwd, &new.writable);
+                new.read_only.iter().find(|path| {
+                    !git.contains(*path)
+                        && !covered(path, &self.read_only)
+                        && !covered(path, &hidden)
+                })
             });
         match exposed {
             Some(path) => Err(FnoxError::Config(format!(
@@ -1200,24 +1190,32 @@ fn first_link(path: &Path) -> Option<Link> {
     None
 }
 
+/// Every symlink between `path` and its target, in order.
+fn links_on_the_way(path: &Path) -> Vec<Link> {
+    let mut links: Vec<Link> = Vec::new();
+    let mut path = path.to_path_buf();
+    // Bounded, as links can form a loop.
+    while links.len() < 40
+        && let Some(link) = first_link(&path)
+    {
+        path.clone_from(&link.path);
+        path.pop();
+        path.extend(link.target.iter().chain(link.rest.iter()));
+        links.push(link);
+    }
+    links
+}
+
 /// The names that lead to `path`'s target through symlinks, starting with
 /// `path` itself, without the target's own. Empty if there are none.
 fn names_through_links(path: &Path) -> Vec<PathBuf> {
     use std::path::Component;
-    let mut names: Vec<PathBuf> = Vec::new();
-    let mut path = path.to_path_buf();
-    // Bounded, as links can form a loop.
-    while names.len() < 40
-        && let Some(link) = first_link(&path)
-    {
+    links_on_the_way(path)
+        .iter()
         // Collected, as joining an empty path would add a slash
-        names.push(link.path.iter().chain(link.rest.iter()).collect());
-        path.clone_from(&link.path);
-        path.pop();
-        path.extend(link.target.iter().chain(link.rest.iter()));
-    }
-    names.retain(|name| !name.components().any(|part| part == Component::ParentDir));
-    names
+        .map(|link| link.path.iter().chain(link.rest.iter()).collect())
+        .filter(|name: &PathBuf| !name.components().any(|part| part == Component::ParentDir))
+        .collect()
 }
 
 /// Whether `path` leads through a symlink to something that one of `hidden`
@@ -1275,17 +1273,43 @@ const GIT_CODE_PATHS: [&str; 4] = ["hooks", "config", "config.worktree", "common
 
 /// Whether `dir` is the Git directory of a repository, worktree or submodule.
 /// One of these files is enough: the command can delete `HEAD` in one run and
-/// put it back in the next.
+/// put it back in the next. Directories don't count, as `.git/modules` holds
+/// one named `config` for a submodule of that name.
 fn holds_git_metadata(dir: &Path) -> bool {
     ["HEAD", "config", "commondir"]
         .iter()
-        .any(|name| dir.join(name).symlink_metadata().is_ok())
+        .any(|name| is_file_or_link(&dir.join(name)))
+}
+
+fn is_file_or_link(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| !metadata.is_dir())
 }
 
 /// Each repository adds several rules, and the time `sandbox-exec` takes grows
 /// with their square. It refuses a profile with a few times more than this.
 #[cfg(any(target_os = "macos", test))]
 const MAX_SEATBELT_GIT_DIRS: usize = 500;
+
+/// What could run code in a repository that is writable as a whole, or whose
+/// Git metadata is, such as the one that `cwd` is below. Landlock refuses such
+/// a path, as it cannot leave these out of it.
+fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+    let mut metadata: Vec<PathBuf> = writable
+        .iter()
+        .filter(|root| in_git(root))
+        .cloned()
+        .collect();
+    metadata.extend(
+        cwd.ancestors()
+            .chain(writable.iter().map(PathBuf::as_path))
+            .map(|dir| dir.join(".git"))
+            .filter(|git| {
+                writable.iter().any(|root| git.starts_with(root)) && git.symlink_metadata().is_ok()
+            }),
+    );
+    scan_git(metadata).0
+}
 
 /// Finds the repositories, worktrees and submodules in the writable trees and
 /// makes what could run code read-only. Unlike `bwrap`, `sandbox-exec` can do
@@ -1309,12 +1333,14 @@ fn in_git(path: &Path) -> bool {
     path.ancestors().any(|path| path.ends_with(".git"))
 }
 
-/// `path`, every name that links on the way give it, and where it leads. The
-/// command could replace any of the links, and a write through one is checked
-/// by where it leads.
+/// `path`, every link on the way with the name it gives `path`, and where it
+/// leads. The command could replace any of the links, and a write through one
+/// is checked by where it leads.
 fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
-    names_through_links(path)
+    links_on_the_way(path)
         .into_iter()
+        .map(|link| link.path)
+        .chain(names_through_links(path))
         .chain([path.to_path_buf(), canonicalize_lossy(&follow_links(path))])
 }
 
@@ -1381,7 +1407,7 @@ fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, us
             };
             let git_entry = !inside && entry.file_name() == ".git";
             if kind.is_symlink() && (git_entry || (inside && path.is_dir())) {
-                protect.extend(names_through_links(&path));
+                protect.extend(links_on_the_way(&path).into_iter().map(|link| link.path));
                 let target = canonicalize_lossy(&follow_links(&path));
                 if !target.is_dir() {
                     pointers += 1;
@@ -1403,7 +1429,11 @@ fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, us
                 && !(git_dir
                     && ["objects", "refs", "logs"]
                         .iter()
-                        .any(|name| entry.file_name() == *name))
+                        .any(|name| entry.file_name() == *name)
+                    // A submodule can have such a name too.
+                    && !["config", "commondir"]
+                        .iter()
+                        .any(|name| is_file_or_link(&path.join(name))))
             {
                 dirs.push((path, inside || git_entry));
             }
@@ -2620,6 +2650,11 @@ mod tests {
             ".git/objects/config",
             ".git/worktrees/wt",
             ".git/modules/a/lost",
+            ".git/modules/config/refs",
+            ".git/modules/objects",
+            "deep/child",
+            "deep/hooks",
+            "dotted/.git",
             ".worktrees/wt",
             "nested/.git",
             "real-git",
@@ -2631,6 +2666,8 @@ mod tests {
             ".git/HEAD",
             ".git/worktrees/wt/commondir",
             ".git/modules/a/lost/config",
+            ".git/modules/config/config",
+            ".git/modules/objects/config",
             ".worktrees/wt/.git",
         ] {
             std::fs::write(cwd.join(file), "").unwrap();
@@ -2641,6 +2678,8 @@ mod tests {
         std::fs::create_dir_all(cwd.join("shared/hooks")).unwrap();
         std::os::unix::fs::symlink("../../hook.sh", cwd.join("shared/hooks/pre-push")).unwrap();
         std::fs::write(cwd.join("hook.sh"), "").unwrap();
+        std::os::unix::fs::symlink("deep/child", cwd.join("jump")).unwrap();
+        std::os::unix::fs::symlink("../../jump/../hooks", cwd.join("dotted/.git/hooks")).unwrap();
         let mut policy = project(root.path(), &[], &ProxyConfig::default());
         protect_seatbelt_git(&mut policy).unwrap();
         for path in [
@@ -2654,6 +2693,10 @@ mod tests {
             ".git/worktrees/wt/commondir",
             ".git/worktrees/wt/config.worktree",
             ".git/modules/a/lost/hooks",
+            ".git/modules/config/config",
+            ".git/modules/objects/hooks",
+            "jump",
+            "deep/hooks",
             ".worktrees/wt/.git",
             "nested/.git/config",
             "linked/.git",
@@ -2662,7 +2705,12 @@ mod tests {
             assert!(policy.read_only.contains(&policy.cwd.join(path)), "{path}");
         }
         // Commits need the rest.
-        for path in [".git", ".git/objects/config", ".git/objects/hooks"] {
+        for path in [
+            ".git",
+            ".git/objects/config",
+            ".git/objects/hooks",
+            ".git/modules/config",
+        ] {
             assert!(!policy.read_only.contains(&policy.cwd.join(path)), "{path}");
         }
         let profile = seatbelt_profile(&policy, 1);
