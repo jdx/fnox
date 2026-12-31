@@ -65,6 +65,14 @@ pub trait LeaseBackend: Send + Sync {
     fn cacheable(&self) -> bool {
         true
     }
+
+    /// Whether an expired lease may still have something to revoke, such as a
+    /// database user or a listed token. The proxy keeps such leases to revoke
+    /// when it stops, and forgets the others once they expire, so a proxy that
+    /// runs for weeks doesn't collect dead tokens.
+    fn revocable_after_expiry(&self) -> bool {
+        true
+    }
 }
 
 /// Read a credential from the environment. An empty value counts as unset, so
@@ -257,8 +265,17 @@ pub enum LeaseBackendConfig {
     },
     /// GitHub App Installation Token
     GithubApp {
-        app_id: String,
-        installation_id: String,
+        /// Another `github-app` lease to take `app_id`, `installation_id`,
+        /// `private_key_file`, `permissions` and `api_base` from, unless they
+        /// are set here. Needs `repositories`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extends: Option<String>,
+        /// GitHub App ID. Required without `extends`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_id: Option<String>,
+        /// Installation to create the token for. Required without `extends`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installation_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         private_key_file: Option<String>,
         #[serde(default = "default_github_env_var")]
@@ -686,8 +703,8 @@ impl LeaseBackendConfig {
                 api_base,
                 ..
             } => Ok(Box::new(github_app::GitHubAppBackend::new(
-                app_id.clone(),
-                installation_id.clone(),
+                github_app::required("app_id", app_id)?,
+                github_app::required("installation_id", installation_id)?,
                 private_key_file.clone(),
                 env_var.clone(),
                 permissions.clone(),
@@ -807,6 +824,74 @@ impl LeaseBackendConfig {
                 )))
             }
         }
+    }
+
+    /// Fill in the settings that `github-app` leases take from the lease they
+    /// extend, and check that every one is complete. The result has no
+    /// `extends`, so a change to the extended lease changes the
+    /// [`config_hash`](Self::config_hash) of those that extend it.
+    pub fn resolve_extends(leases: &mut IndexMap<String, LeaseBackendConfig>) -> Result<()> {
+        let config_error = |message: String| crate::error::FnoxError::Config(message);
+        let declared = leases.clone();
+        for (name, lease) in leases.iter_mut() {
+            let LeaseBackendConfig::GithubApp {
+                extends,
+                app_id,
+                installation_id,
+                private_key_file,
+                permissions,
+                repositories,
+                api_base,
+                ..
+            } = lease
+            else {
+                continue;
+            };
+            if let Some(base) = extends.take() {
+                // Without this, forgetting it would silently give a token for
+                // every repository of the installation
+                if repositories.as_ref().is_none_or(Vec::is_empty) {
+                    return Err(config_error(format!(
+                        "lease '{name}' extends '{base}', so it needs `repositories`"
+                    )));
+                }
+                let Some(LeaseBackendConfig::GithubApp {
+                    extends: base_extends,
+                    app_id: base_app_id,
+                    installation_id: base_installation_id,
+                    private_key_file: base_private_key_file,
+                    permissions: base_permissions,
+                    api_base: base_api_base,
+                    ..
+                }) = declared.get(&base)
+                else {
+                    return Err(config_error(format!(
+                        "lease '{name}' extends '{base}', which is not a github-app lease in this config"
+                    )));
+                };
+                if base_extends.is_some() {
+                    return Err(config_error(format!(
+                        "lease '{name}' extends '{base}', which extends another lease itself"
+                    )));
+                }
+                fn inherit<T: Clone>(own: &mut Option<T>, base: &Option<T>) {
+                    if own.is_none() {
+                        own.clone_from(base);
+                    }
+                }
+                inherit(app_id, base_app_id);
+                inherit(installation_id, base_installation_id);
+                inherit(private_key_file, base_private_key_file);
+                inherit(permissions, base_permissions);
+                inherit(api_base, base_api_base);
+            }
+            for (field, value) in [("app_id", app_id), ("installation_id", installation_id)] {
+                if value.is_none() {
+                    return Err(config_error(format!("lease '{name}' needs `{field}`")));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Compute a stable hash of security-relevant backend configuration.
@@ -930,6 +1015,100 @@ mod tests {
             for key in &produced {
                 assert!(lease.produces_env_var(key));
             }
+        }
+    }
+
+    fn resolved(toml: &str) -> std::result::Result<IndexMap<String, LeaseBackendConfig>, String> {
+        let mut leases = toml_edit::de::from_str(toml).unwrap();
+        LeaseBackendConfig::resolve_extends(&mut leases)
+            .map(|()| leases)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn github_app_leases_take_settings_from_the_one_they_extend() {
+        let short = resolved(
+            r#"
+[app]
+type = "github-app"
+extends = "github"
+repositories = ["app"]
+[web]
+type = "github-app"
+extends = "github"
+repositories = ["web"]
+installation_id = "3"
+permissions = { contents = "read" }
+[github]
+type = "github-app"
+app_id = "1"
+installation_id = "2"
+private_key_file = "key.pem"
+api_base = "https://github.example.com/api/v3"
+permissions = { contents = "write", issues = "write" }
+repositories = ["ignored"]
+"#,
+        )
+        .unwrap();
+        let long = resolved(
+            r#"
+[app]
+type = "github-app"
+app_id = "1"
+installation_id = "2"
+private_key_file = "key.pem"
+api_base = "https://github.example.com/api/v3"
+permissions = { contents = "write", issues = "write" }
+repositories = ["app"]
+[web]
+type = "github-app"
+app_id = "1"
+installation_id = "3"
+private_key_file = "key.pem"
+api_base = "https://github.example.com/api/v3"
+permissions = { contents = "read" }
+repositories = ["web"]
+"#,
+        )
+        .unwrap();
+        for name in ["app", "web"] {
+            assert_eq!(
+                serde_json::to_value(&short[name]).unwrap(),
+                serde_json::to_value(&long[name]).unwrap()
+            );
+            assert_eq!(short[name].config_hash(), long[name].config_hash());
+        }
+    }
+
+    #[test]
+    fn incomplete_github_app_leases_are_refused() {
+        let base = "[github]\ntype = \"github-app\"\napp_id = \"1\"\ninstallation_id = \"2\"\n";
+        let app = "[app]\ntype = \"github-app\"\n";
+        for (toml, reason) in [
+            (app.to_string(), "'app' needs `app_id`"),
+            (
+                format!("{app}app_id = \"1\"\n"),
+                "'app' needs `installation_id`",
+            ),
+            (
+                format!("{base}{app}extends = \"github\"\n"),
+                "needs `repositories`",
+            ),
+            (
+                format!("{base}{app}extends = \"github\"\nrepositories = []\n"),
+                "needs `repositories`",
+            ),
+            (
+                format!("{app}extends = \"github\"\nrepositories = [\"app\"]\n"),
+                "not a github-app lease",
+            ),
+            (
+                format!("{app}extends = \"app\"\nrepositories = [\"app\"]\n"),
+                "extends another lease itself",
+            ),
+        ] {
+            let error = resolved(&toml).unwrap_err();
+            assert!(error.contains(reason), "{error}");
         }
     }
 

@@ -915,6 +915,11 @@ pub struct ProxyConfig {
     #[serde(default)]
     pub rules: Vec<ProxyRule>,
 
+    /// Set by `fnox proxy serve`, which starts no command: its rules need no
+    /// environment variables, so several may default to the same one.
+    #[serde(skip)]
+    pub without_command: bool,
+
     /// Domains tunneled without credentials or inspection, even when `egress`
     /// is `strict`. Patterns follow `rules[].domain`.
     #[serde(default)]
@@ -1013,6 +1018,7 @@ impl Default for ProxyConfig {
             egress: ProxyEgress::Strict,
             audit: true,
             rules: Vec::new(),
+            without_command: false,
             allow_domains: Vec::new(),
             max_body_bytes: None,
             allow_private: Vec::new(),
@@ -3179,7 +3185,8 @@ impl Config {
     /// Get effective lease backends for the active profile stack.
     ///
     /// Top-level leases form the base. Profile-specific leases are overlaid in
-    /// order, with later profiles taking precedence.
+    /// order, with later profiles taking precedence. A lease that extends
+    /// another gets its settings from the one that wins.
     pub fn get_leases(
         &self,
         profiles: &[String],
@@ -3193,6 +3200,7 @@ impl Config {
             }
         }
 
+        crate::lease_backends::LeaseBackendConfig::resolve_extends(&mut leases)?;
         Ok(leases)
     }
 
@@ -5270,6 +5278,33 @@ root = true
             config.profiles["staging"].provider_sources["imported"],
             imported
         );
+    }
+
+    #[test]
+    fn a_lease_extends_the_winning_definition() {
+        let config: Config = toml_edit::de::from_str(
+            r#"
+[leases.github]
+type = "github-app"
+app_id = "1"
+installation_id = "2"
+[leases.app]
+type = "github-app"
+extends = "github"
+repositories = ["app"]
+[profiles.staging.leases.github]
+type = "github-app"
+app_id = "9"
+installation_id = "2"
+"#,
+        )
+        .unwrap();
+        let app_id = |profiles: &[String]| {
+            let leases = config.get_leases(profiles).unwrap();
+            serde_json::to_value(&leases["app"]).unwrap()["app_id"].clone()
+        };
+        assert_eq!(app_id(&[]), "1");
+        assert_eq!(app_id(&["staging".to_string()]), "9");
     }
 
     #[test]

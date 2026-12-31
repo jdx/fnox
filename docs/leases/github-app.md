@@ -65,18 +65,20 @@ Generate a key under **Private keys** in the app's settings.
 
 ## Configuration
 
-| Field              | Required | Default                       | Description                                                                                 |
-| ------------------ | -------- | ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `app_id`           | Yes      | none                          | GitHub App ID, used as the JWT issuer.                                                      |
-| `installation_id`  | Yes      | none                          | Installation to create the token for.                                                       |
-| `private_key_file` | No\*     | none                          | Path to the app's PEM private key.                                                          |
-| `permissions`      | No       | all installation permissions  | Table of permission name to `"read"`, `"write"` or `"admin"`.                               |
-| `repositories`     | No       | all installation repositories | Repository names (without owner) to limit the token to.                                     |
-| `env_var`          | No       | `"GITHUB_TOKEN"`              | Variable that receives the token. Use `"GH_TOKEN"` for `gh` if you prefer.                  |
-| `api_base`         | No       | `"https://api.github.com"`    | API base URL, for example `https://github.example.com/api/v3` for GitHub Enterprise Server. |
-| `duration`         | No       | `"15m"`                       | Must be at most `"1h"`. Otherwise ignored; tokens always last about an hour.                |
+| Field              | Required | Default                       | Description                                                                                  |
+| ------------------ | -------- | ----------------------------- | -------------------------------------------------------------------------------------------- |
+| `app_id`           | Yes†     | none                          | GitHub App ID, used as the JWT issuer.                                                       |
+| `installation_id`  | Yes†     | none                          | Installation to create the token for.                                                        |
+| `extends`          | No       | none                          | Another `github-app` lease to take settings from. See [below](#several-tokens-from-one-app). |
+| `private_key_file` | No\*     | none                          | Path to the app's PEM private key.                                                           |
+| `permissions`      | No       | all installation permissions  | Table of permission name to `"read"`, `"write"` or `"admin"`.                                |
+| `repositories`     | No       | all installation repositories | Repository names (without owner) to limit the token to.                                      |
+| `env_var`          | No       | `"GITHUB_TOKEN"`              | Variable that receives the token. Use `"GH_TOKEN"` for `gh` if you prefer.                   |
+| `api_base`         | No       | `"https://api.github.com"`    | API base URL, for example `https://github.example.com/api/v3` for GitHub Enterprise Server.  |
+| `duration`         | No       | `"15m"`                       | Must be at most `"1h"`. Otherwise ignored; tokens always last about an hour.                 |
 
 \* Required unless `FNOX_GITHUB_APP_PRIVATE_KEY` is set.
+† Unless the lease has `extends`.
 
 `permissions` can only narrow what the installation already has. Names follow GitHub's [installation token API](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app), for example `contents`, `pull_requests`, `issues`, `actions` and `metadata`.
 
@@ -91,6 +93,33 @@ repositories = ["api", "frontend"]
 [leases.github.permissions]
 contents = "read"
 ```
+
+## Several tokens from one app
+
+To make a separate token for each repository, give each its own lease, and let them share the app's settings with `extends`:
+
+```toml
+[leases.github]
+type = "github-app"
+app_id = "12345"
+installation_id = "67890"
+permissions = { contents = "write", pull_requests = "write" }
+
+[leases.app]
+type = "github-app"
+extends = "github"
+repositories = ["app"]
+
+[leases.web]
+type = "github-app"
+extends = "github"
+repositories = ["web"]
+permissions = { contents = "read" }
+```
+
+A lease takes `app_id`, `installation_id`, `private_key_file`, `permissions` and `api_base` from the lease it extends, unless it sets them itself. Its own `permissions` replace the others as a whole. It must set `repositories`, so that it can't get access to all of them by mistake. The lease it extends can't have `extends` itself.
+
+`fnox exec` creates a token for every lease in the config, including `github` here, and gives each to the command in `env_var`. These leases are meant for the [shared credential proxy](/guide/shared-proxy#one-token-per-repository), which creates only those that its rules name.
 
 ## Granted permissions
 

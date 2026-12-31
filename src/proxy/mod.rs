@@ -39,6 +39,8 @@ mod ca;
 mod destination;
 #[cfg(all(test, unix))]
 mod git_tests;
+#[cfg(all(test, unix))]
+mod github_app_tests;
 mod handle;
 mod leases;
 #[cfg(unix)]

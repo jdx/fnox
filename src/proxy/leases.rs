@@ -27,11 +27,16 @@ const LEASE_TIMEOUT: Duration = Duration::from_secs(30);
 const LEDGER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long after a failed mint a request may try again
-const MINT_RETRY: Duration = Duration::from_secs(10);
+const MINT_RETRY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 /// Renew a lease when this much of it is left, or a quarter of its lifetime
 /// if that is shorter
 const RENEW_BEFORE: Duration = Duration::from_secs(lease::LEASE_REUSE_BUFFER_SECS as u64);
+
+/// How long after its expiry a lease is forgotten, if its backend has nothing
+/// to revoke by then. Leaves room for a clock that is ahead of the service's,
+/// and for responses that are still arriving.
+const FORGET_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 * 60 });
 
 /// The variable a lease rule injects: its `credential`, or the only variable
 /// its lease produces
@@ -123,7 +128,8 @@ struct SlotState {
     /// When to mint the next one; `None` while no lease is in use
     renew_at: Option<RenewAt>,
     last_failure: Option<Instant>,
-    /// Every lease minted this session, to revoke when it ends
+    /// The leases minted this session, to revoke when it ends, without those
+    /// that [`LeaseSlot::forget_expired`] dropped
     minted: Vec<Minted>,
 }
 
@@ -287,10 +293,11 @@ impl ProxyLeases {
         let mut slots = Vec::new();
         for (name, slot) in &self.slots {
             // Waits for a mint in flight, so its lease is revoked too
-            let state = slot.state.lock().await;
+            let mut state = slot.state.lock().await;
             for credential in &slot.credentials {
                 values.forget(&source(name, credential));
             }
+            slot.forget_expired(name, values, &mut state);
             slots.push((name, slot, state));
         }
         // All at once, so shutdown waits for the slowest backend rather than
@@ -587,6 +594,34 @@ impl LeaseSlot {
             }
             state.expires_at = None;
             state.renew_at = None;
+        }
+        // After the values above were replaced or dropped, so theirs go too
+        self.forget_expired(name, values, &mut state);
+    }
+
+    /// Drop the leases that expired more than [`FORGET_AFTER`] ago, unless
+    /// their backend may still have something to revoke. A session can last
+    /// for weeks and mint a lease every hour, and each one makes redacting
+    /// every response slower.
+    fn forget_expired(&self, name: &str, values: &SecretValues, state: &mut SlotState) {
+        if self.backend.revocable_after_expiry() {
+            return;
+        }
+        let cutoff = Utc::now() - chrono::Duration::from_std(FORGET_AFTER).unwrap_or_default();
+        let (expired, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.minted)
+            .into_iter()
+            .partition(|minted| minted.lease.expires_at.is_some_and(|at| at <= cutoff));
+        state.minted = kept;
+        if expired.is_empty() {
+            return;
+        }
+        for credential in &self.credentials {
+            let value = |minted: &Minted| minted.lease.credentials.get(credential).cloned();
+            // A backend may return the same value for two leases
+            let live: Vec<_> = state.minted.iter().filter_map(value).collect();
+            let expired: Vec<_> = expired.iter().filter_map(value).collect();
+            let expired: Vec<_> = expired.iter().filter(|v| !live.contains(v)).collect();
+            values.drop_retired(&source(name, credential), &expired);
         }
     }
 
