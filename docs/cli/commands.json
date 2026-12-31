@@ -4524,7 +4524,7 @@
         "hide": false,
         "args_override_self": true,
         "help": "Copy secrets into write-only stores such as GitHub Actions or Vercel",
-        "help_long": "Copy secrets into write-only stores such as GitHub Actions or Vercel\n\nEach secret's `push` field names targets from `[targets]`. fnox resolves the value through the secret's provider, as `fnox get` would, and writes it to every listed target. Targets that use a CLI receive the value on stdin.\n\nTargets cannot be read back, so fnox stays the source of truth: run push again after changing a value.",
+        "help_long": "Copy secrets into write-only stores such as GitHub Actions or Vercel\n\nEach secret's `push` field names targets from `[targets]`, optionally with another name for the secret there. fnox resolves the value through the secret's provider, as `fnox get` would, and writes it to every listed target. Targets that use a CLI receive the value on stdin.\n\nTargets cannot be read back, so fnox stays the source of truth: run push again after changing a value.",
         "name": "push",
         "aliases": [],
         "hidden_aliases": [],

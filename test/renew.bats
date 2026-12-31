@@ -733,3 +733,24 @@ TOML
 	run cat fnox.local.toml
 	refute_output --partial "revoke_old"
 }
+
+@test "renew pushes under another name and retries only that write" {
+	cat >fnox.toml <<'TOML'
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+TOKEN_FNOX = { expires = 2020-01-01, push = ["gh", { target = "gh", name = "TOKEN" }] }
+TOML
+	export STUB_FAIL="set TOKEN --repo" STUB_RECOVERS=1
+	run in_terminal renew TOKEN_FNOX -- "new" "=2099-01-01" "y" "y"
+	assert_success
+	assert_output --partial "TOKEN_FNOX → gh as TOKEN"
+	run cat "$STUB_LOG"
+	assert_output "secret set TOKEN_FNOX --repo jdx/fnox|new
+secret set TOKEN --repo jdx/fnox|new"
+	run cat fnox.toml
+	assert_output --partial "2099-01-01"
+	assert_output --partial '{ target = "gh", name = "TOKEN" }'
+}

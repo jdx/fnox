@@ -106,6 +106,76 @@ impl PushTargetConfig {
     }
 }
 
+/// One entry of a secret's `push` list
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    untagged,
+    expecting = "expected a target name or { target = \"<target>\", name = \"<name>\" }"
+)]
+pub enum PushEntry {
+    /// The target's name; the secret keeps its name there
+    Target(String),
+    /// A target where the secret has another name
+    Renamed(RenamedPush),
+}
+
+/// A push target where the secret has another name
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenamedPush {
+    /// The target's name
+    pub target: String,
+    /// The secret's name at the target
+    pub name: String,
+}
+
+impl PushEntry {
+    /// The name of the target under `[targets]`
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Target(target) => target,
+            Self::Renamed(renamed) => &renamed.target,
+        }
+    }
+
+    /// What the secret `key` is called at the target
+    pub fn name<'a>(&'a self, key: &'a str) -> &'a str {
+        match self {
+            Self::Target(_) => key,
+            Self::Renamed(renamed) => &renamed.name,
+        }
+    }
+
+    /// Reject a `name` that targets could misread, such as one that a CLI would
+    /// take for an option
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        match self {
+            Self::Renamed(RenamedPush { name, .. })
+                if name.starts_with('-') || !is_path_segment(name) =>
+            {
+                Err(format!(
+                    "the name {name:?} may only use letters, digits, `_`, `-` and `.`, and cannot start with `-`"
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The entry as written in a config file
+    pub fn to_toml_value(&self) -> toml_edit::Value {
+        match self {
+            Self::Target(target) => target.as_str().into(),
+            Self::Renamed(RenamedPush { target, name }) => {
+                let mut table = toml_edit::InlineTable::new();
+                table.insert("target", target.as_str().into());
+                table.insert("name", name.as_str().into());
+                table.fmt();
+                table.into()
+            }
+        }
+    }
+}
+
 /// Whether `segment` is safe to put in a URL path as one segment: a name made
 /// of letters, digits, `-`, `_` and `.`, other than `.` and `..`
 fn is_path_segment(segment: &str) -> bool {

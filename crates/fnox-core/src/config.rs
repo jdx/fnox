@@ -1,5 +1,6 @@
 use crate::env;
 use crate::error::{FnoxError, Result};
+use crate::push_targets::PushEntry;
 use crate::settings::Settings;
 use crate::source_registry;
 use crate::spanned::SpannedValue;
@@ -630,7 +631,7 @@ pub struct SecretConfig {
 
     /// Push targets that `fnox push` copies this secret's value into
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub push: Vec<String>,
+    pub push: Vec<PushEntry>,
 
     /// Path to the config file where this secret was defined (not serialized)
     #[serde(skip)]
@@ -4526,8 +4527,8 @@ fn same_toml_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
     }
 }
 
-fn push_array(targets: &[String]) -> toml_edit::Value {
-    toml_edit::Value::Array(targets.iter().map(String::as_str).collect())
+fn push_array(entries: &[PushEntry]) -> toml_edit::Value {
+    toml_edit::Value::Array(entries.iter().map(PushEntry::to_toml_value).collect())
 }
 
 impl Default for SecretConfig {
