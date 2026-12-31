@@ -1316,7 +1316,20 @@ fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<
                 writable.iter().any(|root| git.starts_with(root)) && git.symlink_metadata().is_ok()
             }),
     );
-    scan_git(metadata).protect
+    let mut protect = scan_git(metadata).protect;
+    // A path elsewhere can be granted that a hook or the config links to.
+    protect.extend(
+        cwd.ancestors()
+            .map(|dir| dir.join(".git"))
+            .filter(|git| git.is_dir())
+            .flat_map(|git| git_code(&git))
+            .filter(|path| {
+                writable
+                    .iter()
+                    .any(|root| root.starts_with(path) || path.starts_with(root))
+            }),
+    );
+    protect
 }
 
 /// Finds the repositories, worktrees and submodules in the writable trees and
@@ -1367,6 +1380,25 @@ fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|link| link.path)
         .chain(names_through_links(path))
         .chain([path.to_path_buf(), canonicalize_lossy(&follow_links(path))])
+}
+
+/// What could run code in the Git directory `dir`, and where links there lead.
+fn git_code(dir: &Path) -> Vec<PathBuf> {
+    let mut code: Vec<PathBuf> = GIT_CODE_PATHS
+        .iter()
+        .flat_map(|name| with_links(&dir.join(name)).collect::<Vec<_>>())
+        .collect();
+    // A hook can be a link to a file of the project.
+    for hook in std::fs::read_dir(dir.join("hooks"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if hook.path().is_symlink() {
+            code.extend(with_links(&hook.path()));
+        }
+    }
+    code
 }
 
 /// The Git metadata at or below some paths.
@@ -1479,18 +1511,7 @@ fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
         }
     }
     for dir in &git_dirs {
-        for name in GIT_CODE_PATHS {
-            protect.extend(with_links(&dir.join(name)));
-        }
-        // A hook can be a link to a file of the project.
-        for hook in std::fs::read_dir(dir.join("hooks")).into_iter().flatten() {
-            let hook = hook.map(|hook| hook.path());
-            if let Ok(hook) = hook.as_ref().map(PathBuf::as_path)
-                && hook.is_symlink()
-            {
-                protect.extend(with_links(hook));
-            }
-        }
+        protect.extend(git_code(dir));
     }
     GitScan {
         protect,
