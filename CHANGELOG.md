@@ -1,5 +1,61 @@
 # Changelog
 
+## [1.59.0](https://github.com/jdx/fnox/compare/v1.58.0..v1.59.0) - 2026-12-31
+
+### 🚀 Features
+
+- **(bitwarden)** create and edit vault items with fnox set by [@jdx](https://github.com/jdx) in [#1472](https://github.com/jdx/fnox/pull/1472)
+- **(list)** set the expiry warning per secret and list what is due by [@jdx](https://github.com/jdx) in [#1498](https://github.com/jdx/fnox/pull/1498)
+- **(proxy)** reload secrets and rules without restarting the command by [@jdx](https://github.com/jdx) in [#1476](https://github.com/jdx/fnox/pull/1476)
+- **(push)** store a secret under another name at a target by [@jdx](https://github.com/jdx) in [#1514](https://github.com/jdx/fnox/pull/1514)
+- **(renew)** replace expiring secrets and push the new values by [@jdx](https://github.com/jdx) in [#1501](https://github.com/jdx/fnox/pull/1501)
+
+### 🐛 Bug Fixes
+
+- **(azure)** report denied Key Vault requests as auth failures by [@jdx](https://github.com/jdx) in [#1503](https://github.com/jdx/fnox/pull/1503)
+- **(config)** keep global exec-only secrets out of the shell when a project sets env = true by [@jdx](https://github.com/jdx) in [#1508](https://github.com/jdx/fnox/pull/1508)
+- **(edit)** decrypt secrets under quoted TOML names by [@jdx](https://github.com/jdx) in [#1487](https://github.com/jdx/fnox/pull/1487)
+- **(edit)** resolve global and inherited secrets in profile defaults by [@jdx](https://github.com/jdx) in [#1486](https://github.com/jdx/fnox/pull/1486)
+- **(keychain)** start Touch ID without clicking the approval panel by [@jdx](https://github.com/jdx) in [#1490](https://github.com/jdx/fnox/pull/1490)
+- **(proxy)** keep files hidden in the bwrap sandbox when they are replaced by [@jdx](https://github.com/jdx) in [#1477](https://github.com/jdx/fnox/pull/1477)
+- **(proxy)** hide credential files created while a sandboxed command runs by [@jdx](https://github.com/jdx) in [#1478](https://github.com/jdx/fnox/pull/1478)
+- **(proxy)** hide files that replace symlinks while a sandboxed command runs by [@jdx](https://github.com/jdx) in [#1479](https://github.com/jdx/fnox/pull/1479)
+
+### 🧪 Testing
+
+- **(1password)** replace the real account with a stub CLI by [@jdx](https://github.com/jdx) in [#1495](https://github.com/jdx/fnox/pull/1495)
+- **(azure)** drop the Azure and AWS credentials and stub az by [@jdx](https://github.com/jdx) in [#1497](https://github.com/jdx/fnox/pull/1497)
+- **(gcp-iam)** check that the caller's token is sent by [@jdx](https://github.com/jdx) in [#1507](https://github.com/jdx/fnox/pull/1507)
+- replace the real GCP and Azure accounts with fakes by [@jdx](https://github.com/jdx) in [#1502](https://github.com/jdx/fnox/pull/1502)
+- run Bitwarden SM, Proton Pass and Passwordstate tests without accounts by [@jdx](https://github.com/jdx) in [#1500](https://github.com/jdx/fnox/pull/1500)
+- write valid provider configs under macOS bash 3.2 by [@jdx](https://github.com/jdx) in [#1515](https://github.com/jdx/fnox/pull/1515)
+
+### 🛡️ Security
+
+- **(agents)** make .claude/skills a link to .agents/skills by [@jdx](https://github.com/jdx) in [#1513](https://github.com/jdx/fnox/pull/1513)
+
+### 🔍 Other Changes
+
+- **(release)** sign in to Claude without a stored API key by [@jdx](https://github.com/jdx) in [#1511](https://github.com/jdx/fnox/pull/1511)
+
+### 📦️ Dependency Updates
+
+- update xx to v3 by [@jdx](https://github.com/jdx) in [#1468](https://github.com/jdx/fnox/pull/1468)
+- update usage to v8 by [@jdx](https://github.com/jdx) in [#1473](https://github.com/jdx/fnox/pull/1473)
+- update dependency usage to v8 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1483](https://github.com/jdx/fnox/pull/1483)
+- update github actions by [@renovate[bot]](https://github.com/renovate[bot]) in [#1481](https://github.com/jdx/fnox/pull/1481)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1484](https://github.com/jdx/fnox/pull/1484)
+- update mise tools to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1482](https://github.com/jdx/fnox/pull/1482)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1489](https://github.com/jdx/fnox/pull/1489)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1491](https://github.com/jdx/fnox/pull/1491)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1493](https://github.com/jdx/fnox/pull/1493)
+- update dependency communique to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1492](https://github.com/jdx/fnox/pull/1492)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1494](https://github.com/jdx/fnox/pull/1494)
+- update dependency communique to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1496](https://github.com/jdx/fnox/pull/1496)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1499](https://github.com/jdx/fnox/pull/1499)
+- update jdx/mise-action action to v5.7.0 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1512](https://github.com/jdx/fnox/pull/1512)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1510](https://github.com/jdx/fnox/pull/1510)
+
 ## [1.58.0](https://github.com/jdx/fnox/compare/v1.57.0..v1.58.0) - 2026-12-29
 
 ### 🚀 Features
