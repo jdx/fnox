@@ -826,6 +826,15 @@ impl LeaseBackendConfig {
         }
     }
 
+    /// The lease this one takes settings from, until
+    /// [`Self::resolve_extends`] has filled them in.
+    pub fn extends(&self) -> Option<&str> {
+        match self {
+            LeaseBackendConfig::GithubApp { extends, .. } => extends.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Fill in the settings that `github-app` leases take from the lease they
     /// extend, and check that every one is complete. The result has no
     /// `extends`, so a change to the extended lease changes the

@@ -291,6 +291,7 @@ minted web {"contents": "write"}'
 	assert_output "revoked Bearer ghs_real_app
 revoked Bearer ghs_real_web"
 	run "$FNOX_BIN" lease list --active
+	assert_success
 	refute_output --partial "github-app-"
 	refute grep -q "ghs_real" serve.log
 }

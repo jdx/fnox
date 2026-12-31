@@ -612,6 +612,8 @@ pub struct DefinitionFiles {
     profile: Vec<String>,
     /// The config file of each lease backend, by backend name.
     leases: HashMap<String, PathBuf>,
+    /// The lease backend each one extends, by backend name.
+    lease_bases: HashMap<String, String>,
     /// [`Config::global_config_files`]
     global: HashSet<PathBuf>,
 }
@@ -621,6 +623,7 @@ impl DefinitionFiles {
         Ok(Self {
             profile: profile.to_vec(),
             leases: config.get_lease_sources(profile)?,
+            lease_bases: config.get_lease_bases(profile)?,
             global: Config::global_config_files(),
         })
     }
@@ -628,7 +631,7 @@ impl DefinitionFiles {
     /// The file whose definition of `key` wins, unless something that can supply all or part
     /// of its value is global: then the first such file, marked global. That covers every
     /// lease that produces the key (exec skips a lease that lacks its inputs, and a shell
-    /// runs none), a secret of the same name, and the secrets its `default` interpolates.
+    /// runs none), a lease such a lease extends, a secret of the same name, and the secrets its `default` interpolates.
     fn key_source(
         &self,
         key: &str,
@@ -645,8 +648,13 @@ impl DefinitionFiles {
             Some(lease) => self.source(lease_file(lease)),
             None => self.source(secret_file(key)),
         };
-        let mut candidates: Vec<Option<&Path>> =
-            producers.iter().map(|lease| lease_file(lease)).collect();
+        let mut candidates: Vec<Option<&Path>> = producers
+            .iter()
+            .flat_map(|lease| {
+                let base = self.lease_bases.get(*lease);
+                [lease_file(lease), base.and_then(|base| lease_file(base))]
+            })
+            .collect();
         // the same-name secret and, transitively, what its default interpolates
         let mut seen: HashSet<&str> = HashSet::new();
         let mut queue = vec![key];

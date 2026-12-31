@@ -3191,6 +3191,27 @@ impl Config {
         &self,
         profiles: &[String],
     ) -> Result<IndexMap<String, crate::lease_backends::LeaseBackendConfig>> {
+        let mut leases = self.merged_leases(profiles)?;
+        crate::lease_backends::LeaseBackendConfig::resolve_extends(&mut leases)?;
+        Ok(leases)
+    }
+
+    /// The lease that each lease in [`Self::get_leases`] extends, by name.
+    /// Leases that extend nothing are left out.
+    pub fn get_lease_bases(&self, profiles: &[String]) -> Result<HashMap<String, String>> {
+        Ok(self
+            .merged_leases(profiles)?
+            .into_iter()
+            .filter_map(|(name, lease)| Some((name, lease.extends()?.to_string())))
+            .collect())
+    }
+
+    /// The leases of the active profile stack, as written: `extends` is not
+    /// resolved yet.
+    fn merged_leases(
+        &self,
+        profiles: &[String],
+    ) -> Result<IndexMap<String, crate::lease_backends::LeaseBackendConfig>> {
         let profiles = self.resolve_profiles(profiles)?;
         let mut leases = self.leases.clone();
 
@@ -3200,7 +3221,6 @@ impl Config {
             }
         }
 
-        crate::lease_backends::LeaseBackendConfig::resolve_extends(&mut leases)?;
         Ok(leases)
     }
 
