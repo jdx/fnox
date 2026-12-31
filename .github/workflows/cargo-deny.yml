@@ -55,7 +55,7 @@ jobs:
       # cargo-deny-action bundles its own cargo-deny, which drifted behind:
       # before 0.22, cargo-deny reports every transitive unmaintained crate,
       # while 0.22 reports only those the workspace depends on directly.
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           min_version: 2026.12.0
           install_args: cargo-deny
