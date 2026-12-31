@@ -88,3 +88,17 @@ create_test_dir_structure() {
 replace_in_file() {
 	OLD="$2" NEW="$3" perl -i -pe 's/\Q$ENV{OLD}\E/$ENV{NEW}/' "$1"
 }
+
+# Runs a command in a session and process group of its own. Only for the
+# background, where it replaces the subshell, so $! is the command itself:
+#
+#   in_own_session some-command 3>&- &
+#
+# Needed for a process that a test stops with SIGSTOP. `bats --jobs` runs a
+# whole test file in one process group, and the kernel sends SIGHUP to every
+# process of a group that it finds orphaned with a stopped member. On macOS
+# that has killed bats itself, and with it the rest of the file.
+# macOS has no `setsid` command.
+in_own_session() {
+	exec perl -MPOSIX -e 'POSIX::setsid() != -1 or die "setsid: $!\n"; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"
+}
