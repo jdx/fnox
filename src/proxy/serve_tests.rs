@@ -36,7 +36,7 @@ fn config(text: &str) -> ProxyConfig {
     toml_edit::de::from_str(text).unwrap()
 }
 
-async fn soon<F: std::future::IntoFuture>(future: F) -> F::Output {
+pub(super) async fn soon<F: std::future::IntoFuture>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(20), future)
         .await
         .expect("timed out")
@@ -149,16 +149,7 @@ impl Setup {
 
     /// Connects as `fnox proxy accept MACHINE` does
     async fn connect(&self, machine: &str) -> Machine {
-        let address = "192.0.2.7".to_string();
-        let stream = soon(greet_server(&self.dir.path().join("s"), machine, address))
-            .await
-            .unwrap();
-        let (sender, connection) =
-            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
-                .await
-                .unwrap();
-        tokio::spawn(connection);
-        Machine(sender)
+        Machine::connect(&self.dir.path().join("s"), machine).await
     }
 
     async fn refusal(&self, machine: &str) -> String {
@@ -184,11 +175,23 @@ impl Setup {
 }
 
 #[derive(Clone)]
-struct Machine(SendRequest<String>);
+pub(super) struct Machine(SendRequest<String>);
 
 type Tunnel = TokioIo<hyper::upgrade::Upgraded>;
 
 impl Machine {
+    /// Connects to `socket` as `fnox proxy accept MACHINE` does
+    pub(super) async fn connect(socket: &std::path::Path, machine: &str) -> Self {
+        let address = "192.0.2.7".to_string();
+        let stream = soon(greet_server(socket, machine, address)).await.unwrap();
+        let (sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        Machine(sender)
+    }
+
     async fn open(
         &mut self,
         target: &str,
@@ -212,7 +215,7 @@ impl Machine {
     }
 
     /// Sends a request with these header lines to `host` and returns the reply
-    async fn send(&mut self, host: &str, request: &str, headers: &str) -> String {
+    pub(super) async fn send(&mut self, host: &str, request: &str, headers: &str) -> String {
         let protocol = [(PROTOCOL_HEADER, PROTOCOL)];
         let mut tunnel = self.open(&format!("{host}:443"), &protocol).await.unwrap();
         let text = format!("{request} HTTP/1.1\r\nhost: {host}\r\n{headers}\r\n");

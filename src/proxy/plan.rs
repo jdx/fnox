@@ -289,7 +289,8 @@ pub(super) fn prepare_rules(
 
         let env_name = rule.env.as_deref().unwrap_or(&default_env);
         check_env_name(rule, env_name)?;
-        if let Some(existing) = env_values.get(env_name)
+        if !config.without_command
+            && let Some(existing) = env_values.get(env_name)
             && existing != &placeholder
         {
             return Err(proxy_error(format!(

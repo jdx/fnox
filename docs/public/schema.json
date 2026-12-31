@@ -342,11 +342,17 @@
               "type": "string",
               "const": "github-app"
             },
+            "extends": {
+              "description": "Another `github-app` lease to take `app_id`, `installation_id`,\n`private_key_file`, `permissions` and `api_base` from, unless they\nare set here. Needs `repositories`.",
+              "type": ["string", "null"]
+            },
             "app_id": {
-              "type": "string"
+              "description": "GitHub App ID. Required without `extends`.",
+              "type": ["string", "null"]
             },
             "installation_id": {
-              "type": "string"
+              "description": "Installation to create the token for. Required without `extends`.",
+              "type": ["string", "null"]
             },
             "private_key_file": {
               "type": ["string", "null"]
@@ -375,7 +381,7 @@
               "type": ["string", "null"]
             }
           },
-          "required": ["type", "app_id", "installation_id"]
+          "required": ["type"]
         },
         {
           "description": "GitHub App User Access Token via OAuth Device Flow",

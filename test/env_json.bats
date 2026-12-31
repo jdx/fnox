@@ -465,6 +465,18 @@ type = "github-app"
 app_id = "1"
 installation_id = "2"
 env_var = "LEASED"
+
+[leases.one_repo]
+type = "github-app"
+extends = "gh"
+repositories = ["app"]
+env_var = "EXTENDED"
+
+[leases.one_proj_repo]
+type = "github-app"
+extends = "proj"
+repositories = ["app"]
+env_var = "EXTENDED_PROJECT"
 TOML
 
 	run_env env --json --describe
@@ -480,6 +492,9 @@ TOML
 	assert_equal "$(source_of SHADOWED)" '{"global":false,"file":"fnox.toml"}'
 	# a shell gets the global secret, not the project's lease, so the key is the user's
 	assert_equal "$(source_of LEASED)" '{"global":true,"file":"config.toml"}'
+	# a project lease that extends a global one uses the user's app and key
+	assert_equal "$(source_of EXTENDED)" '{"global":true,"file":"config.toml"}'
+	assert_equal "$(source_of EXTENDED_PROJECT)" '{"global":false,"file":"fnox.toml"}'
 	# a project secret whose value interpolates a global one carries the user's value
 	assert_equal "$(source_of LEAK)" '{"global":true,"file":"config.toml"}'
 
