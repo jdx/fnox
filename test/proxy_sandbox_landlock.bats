@@ -101,6 +101,77 @@ teardown() {
 	assert_output --partial "sandbox_allow_write"
 }
 
+@test "landlock sandbox refuses a repository's Git directory from a subdirectory" {
+	mkdir -p .git/hooks sub
+	for grant in .git .git/hooks; do
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/$grant\"]|" fnox.toml >sub/refused.toml
+		run env -C sub "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+	done
+}
+
+@test "landlock sandbox refuses what a repository's hooks link to" {
+	mkdir -p .git sub hooks/more scripts other
+	ln -s ../hooks .git/hooks
+	touch scripts/check
+	ln -s ../scripts/check hooks/pre-commit
+	for grant in hooks hooks/more scripts; do
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/$grant\"]|" fnox.toml >sub/refused.toml
+		run env -C sub "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+	done
+	sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/other\"]|" fnox.toml >sub/allowed.toml
+	run env -C sub "$FNOX_BIN" -c allowed.toml proxy run --sandbox-backend landlock -- true
+	assert_success
+}
+
+@test "landlock sandbox refuses what hooks link to from a worktree and a submodule" {
+	git init -q main
+	git -C main -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+	git -C main worktree add -q "$PWD/tree"
+	mkdir main/.git/modules
+	git init -q --separate-git-dir main/.git/modules/module module
+	mkdir -p scripts other
+	touch scripts/check
+	local hooks
+	for hooks in main/.git/hooks main/.git/modules/module/hooks; do
+		mkdir -p "$hooks"
+		ln -s "$PWD/scripts/check" "$hooks/pre-commit"
+	done
+	for dir in tree module; do
+		[[ -f "$dir/.git" ]] || fail "$dir/.git is not a file"
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/scripts\"]|" fnox.toml >"$dir/refused.toml"
+		run env -C "$dir" "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/other\"]|" fnox.toml >"$dir/allowed.toml"
+		run env -C "$dir" "$FNOX_BIN" -c allowed.toml proxy run --sandbox-backend landlock -- true
+		assert_success
+	done
+}
+
+@test "landlock sandbox refuses a link on the way to a worktree's Git directory" {
+	mkdir tree links
+	mkdir -p main/.git/worktrees/tree main/.git/hooks
+	ln -s "$PWD/main" links/main
+	for pointer in "$PWD/links/main" ../links/main; do
+		echo "gitdir: $pointer/.git/worktrees/tree" >tree/.git
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/links\"]|" fnox.toml >tree/refused.toml
+		run env -C tree "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+	done
+}
+
+@test "landlock sandbox does not wait for a pipe in Git metadata" {
+	mkdir .git
+	mkfifo .git/commondir
+	run timeout 20 "$FNOX_BIN" proxy run --sandbox-backend landlock -- true
+	assert_success
+}
+
 @test "landlock sandbox refuses a writable path inside a hidden one" {
 	mkdir -p secrets/cache
 	sed -i 's/^sandbox_deny_read = .*/sandbox_deny_read = ["decoy.txt", "secrets"]/; s/^sandbox_allow_write = .*/sandbox_allow_write = ["secrets\/cache"]/' fnox.toml

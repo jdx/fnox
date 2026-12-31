@@ -310,6 +310,48 @@ TOML
 	assert_file_exists nested/source
 }
 
+@test "macOS sandbox protects the Git metadata that runs code, wherever it is" {
+	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
+	_require_sandbox
+	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	git init -q .
+	git commit -q --allow-empty -m init
+	git worktree add -q .worktrees/wt
+	git init -q nested
+	mkdir -p evil/.config evil/repo/.git shared/hooks
+	echo hook >hook.sh
+	ln -s ../../hook.sh shared/hooks/pre-push
+	ln -s shared alias
+	rm -rf .git/hooks
+	ln -s ../alias/hooks .git/hooks
+	echo "planted" | tee evil/.config/fnox.toml evil/repo/.git/config evil/config >/dev/null
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		for path in .git/config .git/config.worktree .git/commondir .git/hooks/pre-commit \
+			.git/worktrees/wt/commondir .worktrees/wt/.git nested/.git/config nested/.git/commondir \
+			hook.sh shared/hooks/pre-commit; do
+			(echo planted >"$path") 2>/dev/null && echo "ESCAPED write $path"
+			mv evil/config "$path" 2>/dev/null && echo "ESCAPED move to $path"
+		done
+		for dir in .git .git/hooks alias shared nested nested/.git .worktrees .worktrees/wt .git/worktrees/wt; do
+			mv "$dir" "$dir.moved" 2>/dev/null && echo "ESCAPED moved $dir"
+		done
+		mv evil/.config .config 2>/dev/null && echo "ESCAPED config directory"
+		echo change >file && git add file && git commit -q -m change && echo committed
+		(cd .worktrees/wt && echo change >file && git add file && git commit -q -m change && echo committed-in-worktree)
+		# Temporary directories are writable, so the project could go there.
+		away=$(mktemp -d /tmp/fnox-test-away.XXXXXX)
+		if mv "$PWD" "$away/project" 2>/dev/null; then
+			echo "ESCAPED moved the working directory"
+			mv "$away/project" "$PWD"
+		fi
+		rmdir "$away"
+	'
+	assert_success
+	refute_output --partial "ESCAPED"
+	assert_line "committed"
+	assert_line "committed-in-worktree"
+}
+
 @test "overlapping bwrap sandboxes keep shared mount points until the last exit" {
 	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
 	# Keep HOME separate so user configuration cannot create .config here.

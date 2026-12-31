@@ -155,6 +155,9 @@ pub struct SandboxPolicy {
     /// Paths inside a writable one that the command may not write, whether
     /// or not they exist yet.
     pub read_only: Vec<PathBuf>,
+    /// The ones in `read_only` that only the look at the disk added, not the
+    /// config.
+    found_git: Vec<PathBuf>,
     /// With `sandbox_readable`, the only paths the command may read, apart
     /// from what each backend provides itself (`/dev`, `/proc`, temporary
     /// files). `None` lets it read everything that is not hidden. Hidden
@@ -369,9 +372,15 @@ impl SandboxPolicy {
         // A command that can edit these runs code outside the sandbox the
         // next time git does. They are protected even when missing, so the
         // command cannot create them.
+        let mut found_git = writable_git(&cwd, &writable);
         if cwd.join(".git").is_dir() {
-            read_only.extend([".git/hooks", ".git/config"].map(|path| cwd.join(path)));
+            found_git.extend([".git/hooks", ".git/config"].map(|path| cwd.join(path)));
         }
+        let found_git: Vec<PathBuf> = found_git
+            .into_iter()
+            .filter(|path| !read_only.contains(path))
+            .collect();
+        read_only.extend(found_git.iter().cloned());
         read_only.sort();
         read_only.dedup();
 
@@ -455,6 +464,7 @@ impl SandboxPolicy {
             hide,
             writable,
             read_only,
+            found_git,
             readable,
             links,
             loopback: config.sandbox_allow_loopback,
@@ -524,9 +534,12 @@ impl SandboxPolicy {
             .map(|hidden| &hidden.path)
             .find(|path| self.exposes(path) && !covered(path, &hidden))
             .or_else(|| {
-                new.read_only
-                    .iter()
-                    .find(|path| !covered(path, &self.read_only) && !covered(path, &hidden))
+                // A worktree added since the start is not the config's doing.
+                new.read_only.iter().find(|path| {
+                    !new.found_git.contains(path)
+                        && !covered(path, &self.read_only)
+                        && !covered(path, &hidden)
+                })
             });
         match exposed {
             Some(path) => Err(FnoxError::Config(format!(
@@ -1185,24 +1198,32 @@ fn first_link(path: &Path) -> Option<Link> {
     None
 }
 
+/// Every symlink between `path` and its target, in order.
+fn links_on_the_way(path: &Path) -> Vec<Link> {
+    let mut links: Vec<Link> = Vec::new();
+    let mut path = path.to_path_buf();
+    // Bounded, as links can form a loop.
+    while links.len() < 40
+        && let Some(link) = first_link(&path)
+    {
+        path.clone_from(&link.path);
+        path.pop();
+        path.extend(link.target.iter().chain(link.rest.iter()));
+        links.push(link);
+    }
+    links
+}
+
 /// The names that lead to `path`'s target through symlinks, starting with
 /// `path` itself, without the target's own. Empty if there are none.
 fn names_through_links(path: &Path) -> Vec<PathBuf> {
     use std::path::Component;
-    let mut names: Vec<PathBuf> = Vec::new();
-    let mut path = path.to_path_buf();
-    // Bounded, as links can form a loop.
-    while names.len() < 40
-        && let Some(link) = first_link(&path)
-    {
+    links_on_the_way(path)
+        .iter()
         // Collected, as joining an empty path would add a slash
-        names.push(link.path.iter().chain(link.rest.iter()).collect());
-        path.clone_from(&link.path);
-        path.pop();
-        path.extend(link.target.iter().chain(link.rest.iter()));
-    }
-    names.retain(|name| !name.components().any(|part| part == Component::ParentDir));
-    names
+        .map(|link| link.path.iter().chain(link.rest.iter()).collect())
+        .filter(|name: &PathBuf| !name.components().any(|part| part == Component::ParentDir))
+        .collect()
 }
 
 /// Whether `path` leads through a symlink to something that one of `hidden`
@@ -1252,6 +1273,286 @@ fn binds_registry_parent(policy: &SandboxPolicy) -> bool {
                     .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
             })
     })
+}
+
+/// What makes git run code or read its configuration from elsewhere, in a
+/// repository's Git directory or that of a worktree or submodule.
+const GIT_CODE_PATHS: [&str; 4] = ["hooks", "config", "config.worktree", "commondir"];
+
+/// Whether `dir` is the Git directory of a repository, worktree or submodule.
+/// One of these files is enough: the command can delete `HEAD` in one run and
+/// put it back in the next. Directories don't count, as `.git/modules` holds
+/// one named `config` for a submodule of that name.
+fn holds_git_metadata(dir: &Path) -> bool {
+    ["HEAD", "config", "commondir"]
+        .iter()
+        .any(|name| is_file_or_link(&dir.join(name)))
+}
+
+fn is_file_or_link(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| !metadata.is_dir())
+}
+
+/// Each repository adds several rules, and the time `sandbox-exec` takes grows
+/// with their square. It refuses a profile with a few times more than this.
+#[cfg(any(target_os = "macos", test))]
+const MAX_SEATBELT_GIT_DIRS: usize = 500;
+
+/// What could run code in a repository that is writable as a whole, or whose
+/// Git metadata is, such as the one that `cwd` is below. Landlock refuses such
+/// a path, as it cannot leave these out of it.
+fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+    let mut metadata: Vec<PathBuf> = writable
+        .iter()
+        .filter(|root| in_git(root))
+        .cloned()
+        .collect();
+    metadata.extend(
+        cwd.ancestors()
+            .chain(writable.iter().map(PathBuf::as_path))
+            .map(|dir| dir.join(".git"))
+            .filter(|git| {
+                writable.iter().any(|root| git.starts_with(root)) && git.symlink_metadata().is_ok()
+            }),
+    );
+    let mut protect = scan_git(metadata).protect;
+    // A path elsewhere can be granted that a hook or the config links to.
+    protect.extend(
+        cwd.ancestors()
+            .map(|dir| dir.join(".git"))
+            .flat_map(|git| git_dirs_of(&git))
+            .flat_map(|dir| git_code(&dir))
+            // Where a path with `..` leads is there too.
+            .filter(|path| !path.iter().any(|part| part == ".."))
+            .filter(|path| {
+                writable
+                    .iter()
+                    .any(|root| root.starts_with(path) || path.starts_with(root))
+            }),
+    );
+    protect
+}
+
+/// Finds the repositories, worktrees and submodules in the writable trees and
+/// makes what could run code read-only. Unlike `bwrap`, `sandbox-exec` can do
+/// that for single files that may not exist, so the command can still commit.
+#[cfg(any(target_os = "macos", test))]
+fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
+    let GitScan {
+        protect: mut read_only,
+        git_dirs,
+        pointers,
+    } = scan_git(policy.writable.clone());
+    let found = git_dirs.len() + pointers;
+    if found > MAX_SEATBELT_GIT_DIRS {
+        return Err(FnoxError::Config(format!(
+            "the sandbox cannot protect the {found} Git directories and .git files in the working \
+             directory and sandbox_allow_write, only {MAX_SEATBELT_GIT_DIRS}; allow narrower \
+             directories"
+        )));
+    }
+    // Git runs a hook it knows the name of, even if the directory can't be
+    // listed to see whether that is a link to a file the command can write.
+    for hooks in git_dirs.iter().map(|dir| dir.join("hooks")) {
+        if hooks.is_dir()
+            && let Err(error) = std::fs::read_dir(&hooks)
+        {
+            return Err(FnoxError::Config(format!(
+                "the sandbox cannot check the Git hooks in {}: {error}",
+                hooks.display()
+            )));
+        }
+    }
+    read_only.extend(policy.read_only.drain(..));
+    policy.read_only = read_only.into_iter().collect();
+    Ok(())
+}
+
+fn in_git(path: &Path) -> bool {
+    path.ancestors().any(|path| path.ends_with(".git"))
+}
+
+/// `path`, every link on the way with the name it gives `path`, and where it
+/// leads. The command could replace any of the links, and a write through one
+/// is checked by where it leads.
+fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
+    links_on_the_way(path)
+        .into_iter()
+        .map(|link| link.path)
+        .chain(names_through_links(path))
+        .chain([path.to_path_buf(), canonicalize_lossy(&follow_links(path))])
+}
+
+/// The Git directory that `git`, the `.git` of a repository, is or names, and
+/// the one it shares with the main worktree if it is a linked one's. Links on
+/// the way are left in, as the command could replace them.
+fn git_dirs_of(git: &Path) -> Vec<PathBuf> {
+    let read = |path: &Path| {
+        use std::io::Read;
+        // Reading a pipe would never end.
+        if !path.is_file() {
+            return None;
+        }
+        let mut text = Vec::new();
+        let file = std::fs::File::open(path).ok()?;
+        file.take(64 * 1024).read_to_end(&mut text).ok()?;
+        let end = text.iter().rposition(|byte| !b"\r\n".contains(byte))? + 1;
+        text.truncate(end);
+        if path == git {
+            text = text.strip_prefix(b"gitdir: ")?.to_vec();
+        }
+        #[cfg(unix)]
+        let text = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(text);
+        #[cfg(not(unix))]
+        let text = String::from_utf8(text).ok()?;
+        Some(path.parent()?.join(text))
+    };
+    let dir = if git.is_dir() {
+        Some(git.to_path_buf())
+    } else {
+        read(git)
+    };
+    let shared = dir.as_ref().and_then(|dir| read(&dir.join("commondir")));
+    dir.into_iter().chain(shared).collect()
+}
+
+/// What could run code in the Git directory `dir`, and where links there lead.
+fn git_code(dir: &Path) -> Vec<PathBuf> {
+    let mut code: Vec<PathBuf> = GIT_CODE_PATHS
+        .iter()
+        .flat_map(|name| with_links(&dir.join(name)).collect::<Vec<_>>())
+        .collect();
+    // A hook can be a link to a file of the project.
+    for hook in std::fs::read_dir(dir.join("hooks"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if hook.path().is_symlink() {
+            code.extend(with_links(&hook.path()));
+        }
+    }
+    code
+}
+
+/// The Git metadata at or below some paths.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+struct GitScan {
+    /// What could run code outside the sandbox.
+    protect: std::collections::BTreeSet<PathBuf>,
+    git_dirs: std::collections::BTreeSet<PathBuf>,
+    /// How many `.git` files and links there are.
+    pointers: usize,
+}
+
+fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
+    let mut protect = std::collections::BTreeSet::new();
+    // Below a Git directory, what the root is part of matters too.
+    let mut git_dirs: std::collections::BTreeSet<PathBuf> = roots
+        .iter()
+        .filter(|root| in_git(root))
+        .flat_map(|root| root.ancestors().take_while(|dir| in_git(dir)))
+        .filter(|dir| dir.is_dir() && (dir.ends_with(".git") || holds_git_metadata(dir)))
+        .map(Path::to_path_buf)
+        .collect();
+    roots.sort();
+    roots.dedup();
+    let all = roots.clone();
+    roots.retain(|root| {
+        !all.iter()
+            .any(|other| other != root && root.starts_with(other))
+    });
+    let mut pointers = 0;
+    let mut dirs = Vec::new();
+    for root in &roots {
+        if root.ends_with(".git") && !root.is_dir() {
+            pointers += 1;
+            protect.extend(with_links(root));
+        } else {
+            dirs.push((root.clone(), in_git(root)));
+        }
+    }
+    let mut linked = std::collections::BTreeSet::new();
+    while let Some((dir, inside)) = dirs.pop() {
+        let git_dir = inside
+            && (dir.ends_with(".git") || git_dirs.contains(&dir) || holds_git_metadata(&dir));
+        if git_dir {
+            git_dirs.insert(dir.clone());
+        }
+        let entries =
+            std::fs::read_dir(&dir).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
+        let entries = match entries {
+            Ok(entries) => entries,
+            // Something removed it meanwhile, or a writable root is a file.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            // The command could make it readable and find a repository.
+            Err(_) => {
+                protect.insert(dir);
+                continue;
+            }
+        };
+        for entry in entries {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                protect.insert(path);
+                continue;
+            };
+            let git_entry = !inside && entry.file_name() == ".git";
+            if kind.is_symlink() && (git_entry || (inside && path.is_dir())) {
+                protect.extend(links_on_the_way(&path).into_iter().map(|link| link.path));
+                let target = canonicalize_lossy(&follow_links(&path));
+                if !target.is_dir() {
+                    pointers += 1;
+                    protect.insert(target);
+                } else {
+                    // A link inside may lead to `modules` or `worktrees`,
+                    // which hold Git directories but are none. Another link
+                    // may have led here before and not have told.
+                    if git_entry || holds_git_metadata(&target) {
+                        git_dirs.insert(target.clone());
+                    }
+                    // The command can't add anything to other directories.
+                    if roots.iter().any(|root| target.starts_with(root))
+                        && linked.insert(target.clone())
+                    {
+                        dirs.push((target, true));
+                    }
+                }
+            } else if git_entry && !kind.is_dir() {
+                // A worktree's or submodule's pointer to its Git directory.
+                pointers += 1;
+                protect.insert(path);
+            } else if kind.is_dir()
+                // Large, and git runs nothing from them.
+                && !(git_dir
+                    && ["objects", "refs", "logs"]
+                        .iter()
+                        .any(|name| entry.file_name() == *name)
+                    // A submodule can have such a name too.
+                    && !["config", "commondir"]
+                        .iter()
+                        .any(|name| is_file_or_link(&path.join(name))))
+            {
+                dirs.push((path, inside || git_entry));
+            }
+        }
+    }
+    for dir in &git_dirs {
+        protect.extend(git_code(dir));
+    }
+    GitScan {
+        protect,
+        git_dirs,
+        pointers,
+    }
 }
 
 /// A linked worktree's .git is a file, and its shared metadata can be
@@ -1782,6 +2083,39 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
             ));
         }
     }
+    // The rules above go by path. Moving a directory on the way to one would
+    // take the files in it out of reach of its rule, and moving another
+    // directory there would put files in place that the rule keeps from being
+    // written.
+    let mut pinned = std::collections::BTreeSet::new();
+    let mut missing = std::collections::BTreeSet::new();
+    for path in policy
+        .read_only
+        .iter()
+        .chain(policy.hide.iter().map(|hidden| &hidden.path))
+    {
+        let mut absent = None;
+        for parent in path.ancestors().skip(1) {
+            if parent.parent().is_none() {
+                break;
+            }
+            if parent.symlink_metadata().is_ok() {
+                pinned.insert(parent);
+            } else {
+                absent = Some(parent);
+            }
+        }
+        missing.extend(absent);
+    }
+    for path in pinned {
+        profile.push_str(&format!(
+            "(deny file-write-unlink (literal {}))\n",
+            quote(path)
+        ));
+    }
+    for path in missing {
+        profile.push_str(&format!("(deny file-write* (literal {}))\n", quote(path)));
+    }
     profile
 }
 
@@ -1930,9 +2264,11 @@ impl Sandbox {
         #[cfg(target_os = "macos")]
         {
             let address = proxy.address.expect("a loopback proxy has an address");
+            let mut policy = self.policy.clone();
+            protect_seatbelt_git(&mut policy)?;
             let mut args = vec![
                 OsString::from("-p"),
-                OsString::from(seatbelt_profile(&self.policy, address.port())),
+                OsString::from(seatbelt_profile(&policy, address.port())),
             ];
             args.extend(command.iter().map(OsString::from));
             Ok(Launch {
@@ -2313,7 +2649,7 @@ mod tests {
     fn git_hooks_and_config_are_read_only() {
         let root = tempfile::tempdir().unwrap();
         let policy = policy_in(root.path(), &ProxyConfig::default());
-        assert_eq!(policy.read_only.len(), 2);
+        assert_eq!(policy.read_only.len(), GIT_CODE_PATHS.len());
         assert!(
             policy
                 .read_only
@@ -2401,6 +2737,258 @@ mod tests {
             };
             let mut policy = project(root.path(), &[], &config);
             assert!(protect_bwrap_git(&mut policy).is_err());
+        }
+    }
+
+    #[test]
+    fn seatbelt_protects_what_runs_code_in_every_git_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        // `lost` had its HEAD deleted by an earlier command.
+        for dir in [
+            ".git/objects/config",
+            ".git/worktrees/wt",
+            ".git/modules/a/lost",
+            ".git/modules/config/refs",
+            ".git/modules/objects",
+            "deep/child",
+            "deep/hooks",
+            "dotted/.git",
+            ".worktrees/wt",
+            "nested/.git",
+            "real-git",
+            "linked",
+        ] {
+            std::fs::create_dir_all(cwd.join(dir)).unwrap();
+        }
+        for file in [
+            ".git/HEAD",
+            ".git/worktrees/wt/commondir",
+            ".git/modules/a/lost/config",
+            ".git/modules/config/config",
+            ".git/modules/objects/config",
+            ".worktrees/wt/.git",
+        ] {
+            std::fs::write(cwd.join(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink("../real-git", cwd.join("linked/.git")).unwrap();
+        std::os::unix::fs::symlink("../alias/hooks", cwd.join(".git/hooks")).unwrap();
+        std::os::unix::fs::symlink("shared", cwd.join("alias")).unwrap();
+        std::fs::create_dir_all(cwd.join("shared/hooks")).unwrap();
+        std::os::unix::fs::symlink("../../hook.sh", cwd.join("shared/hooks/pre-push")).unwrap();
+        std::fs::write(cwd.join("hook.sh"), "").unwrap();
+        std::os::unix::fs::symlink("deep/child", cwd.join("jump")).unwrap();
+        std::os::unix::fs::symlink("../../jump/../hooks", cwd.join("dotted/.git/hooks")).unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        protect_seatbelt_git(&mut policy).unwrap();
+        for path in [
+            ".git/config",
+            ".git/config.worktree",
+            ".git/commondir",
+            ".git/hooks",
+            "alias/hooks",
+            "shared/hooks",
+            "hook.sh",
+            ".git/worktrees/wt/commondir",
+            ".git/worktrees/wt/config.worktree",
+            ".git/modules/a/lost/hooks",
+            ".git/modules/config/config",
+            ".git/modules/objects/hooks",
+            "jump",
+            "deep/hooks",
+            ".worktrees/wt/.git",
+            "nested/.git/config",
+            "linked/.git",
+            "real-git/config",
+        ] {
+            assert!(policy.read_only.contains(&policy.cwd.join(path)), "{path}");
+        }
+        // Commits need the rest.
+        for path in [
+            ".git",
+            ".git/objects/config",
+            ".git/objects/hooks",
+            ".git/modules/config",
+        ] {
+            assert!(!policy.read_only.contains(&policy.cwd.join(path)), "{path}");
+        }
+        let profile = seatbelt_profile(&policy, 1);
+        for path in [
+            "",
+            ".git",
+            ".worktrees/wt",
+            "nested/.git",
+            "nested",
+            "alias",
+        ] {
+            let path = policy.cwd.join(path);
+            let path = path.to_str().unwrap().trim_end_matches('/');
+            let rule = format!("(deny file-write-unlink (literal \"{path}\"))");
+            assert!(profile.contains(&rule), "{rule}");
+        }
+    }
+
+    #[test]
+    fn seatbelt_refuses_more_git_dirs_than_a_profile_can_hold() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..=MAX_SEATBELT_GIT_DIRS {
+            std::fs::create_dir_all(root.path().join(format!("project/{index}/.git"))).unwrap();
+        }
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let error = protect_seatbelt_git(&mut policy).unwrap_err().to_string();
+        assert!(error.contains("sandbox_allow_write"), "{error}");
+
+        // Listing the working directory again does not count them twice.
+        std::fs::remove_dir_all(root.path().join("project/0")).unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_write: vec![".".into()],
+            ..Default::default()
+        };
+        protect_seatbelt_git(&mut project(root.path(), &[], &config)).unwrap();
+    }
+
+    #[test]
+    fn seatbelt_keeps_the_way_to_a_protected_path_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("project/there")).unwrap();
+        let files = ["there/fnox.toml", "gone/deep/fnox.toml"];
+        let policy = project(root.path(), &files, &ProxyConfig::default());
+        let profile = seatbelt_profile(&policy, 1);
+        let rule = |kind: &str, path: &str| {
+            format!(
+                "(deny {kind} (literal \"{}\"))\n",
+                policy.cwd.join(path).display()
+            )
+        };
+        assert!(profile.contains(&rule("file-write-unlink", "there")));
+        assert!(profile.contains(&rule("file-write*", "gone")));
+        assert!(!profile.contains(&rule("file-write*", "gone/deep")));
+        // Files inside an existing directory stay writable.
+        assert!(!profile.contains(&rule("file-write*", "there")));
+    }
+
+    #[test]
+    fn seatbelt_leaves_submodules_in_a_linked_directory_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        std::fs::create_dir_all(cwd.join("store/hooks/refs")).unwrap();
+        std::fs::write(cwd.join("store/hooks/config"), "").unwrap();
+        std::os::unix::fs::symlink("../store", cwd.join(".git/modules")).unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        protect_seatbelt_git(&mut policy).unwrap();
+        let protected = |path: &str| policy.read_only.contains(&policy.cwd.join(path));
+        assert!(protected(".git/modules"));
+        assert!(protected("store/hooks/config"));
+        // The Git directory of a submodule named `hooks`.
+        assert!(!protected("store/hooks"));
+    }
+
+    #[test]
+    fn seatbelt_refuses_git_hooks_that_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        // Another directory of that name is only made read-only.
+        for (name, git) in [(".git/hooks", true), ("hooks", false)] {
+            let root = tempfile::tempdir().unwrap();
+            let hooks = root.path().join("project").join(name);
+            std::fs::create_dir_all(&hooks).unwrap();
+            let chmod = |mode| {
+                std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            chmod(0o311);
+            let mut policy = project(root.path(), &[], &ProxyConfig::default());
+            let result = protect_seatbelt_git(&mut policy);
+            // Root can list it anyway.
+            let listed = std::fs::read_dir(&hooks).is_ok();
+            chmod(0o755);
+            assert_eq!(result.is_ok(), listed || !git, "{name}");
+            assert!(listed || git || policy.read_only.contains(&policy.cwd.join(name)));
+        }
+    }
+
+    #[test]
+    fn a_linked_git_dir_is_protected_whichever_link_is_found_first() {
+        // Of the writable roots, the last by name is scanned first.
+        for other in ["a", "z"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("project/store")).unwrap();
+            std::fs::create_dir_all(root.path().join("project/linked")).unwrap();
+            std::fs::create_dir_all(root.path().join(other).join(".git")).unwrap();
+            let link = |target: &str, path: PathBuf| {
+                std::os::unix::fs::symlink(target, root.path().join(path)).unwrap();
+            };
+            link("../store", "project/linked/.git".into());
+            link("../../project/store", Path::new(other).join(".git/modules"));
+            let config = ProxyConfig {
+                sandbox_allow_write: vec![format!("../{other}")],
+                ..Default::default()
+            };
+            let mut policy = project(root.path(), &[], &config);
+            protect_seatbelt_git(&mut policy).unwrap();
+            for path in ["store/hooks", "store/config"] {
+                let path = policy.cwd.join(path);
+                assert!(policy.read_only.contains(&path), "{other}: {path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_the_config_names_is_not_put_down_to_git() {
+        let root = tempfile::tempdir().unwrap();
+        let fake = root.path().join("project/.git/worktrees/fake");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::write(fake.join("commondir"), "").unwrap();
+        std::fs::write(root.path().join("project/token.json"), "").unwrap();
+        std::os::unix::fs::symlink("../../../token.json", fake.join("config")).unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_read: vec!["token.json".into()],
+            ..Default::default()
+        };
+        // Reloading a config must not skip the check of a file it names,
+        // although the scan finds it too.
+        for (files, only_found) in [(&[][..], true), (&["token.json"][..], false)] {
+            let policy = project(root.path(), files, &config);
+            let token = policy.cwd.join("token.json");
+            assert!(policy.read_only.contains(&token));
+            assert_eq!(policy.found_git.contains(&token), only_found);
+        }
+    }
+
+    #[test]
+    fn git_metadata_granted_by_name_is_read_only() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.path().join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(root.path().join(".git/worktrees/wt")).unwrap();
+        std::fs::write(root.path().join(".git/worktrees/wt/commondir"), "../..").unwrap();
+        std::fs::create_dir_all(root.path().join("wt")).unwrap();
+        std::fs::write(root.path().join("wt/.git"), "gitdir: ../.git/worktrees/wt").unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        for (grant, protected, expected) in [
+            ("../.git", ".git/hooks", true),
+            ("../.git/hooks", ".git/hooks", true),
+            ("../.git/worktrees/wt", ".git/worktrees/wt/commondir", true),
+            ("../.git/worktrees", ".git/worktrees/wt/commondir", true),
+            (
+                "../.git/worktrees/wt/commondir",
+                ".git/worktrees/wt/commondir",
+                true,
+            ),
+            ("../wt", "wt/.git", true),
+            ("../wt/.git", "wt/.git", true),
+            ("..", ".git/hooks", true),
+            ("../.git/objects", ".git/objects/hooks", false),
+        ] {
+            let config = ProxyConfig {
+                sandbox_allow_write: vec![grant.into()],
+                ..Default::default()
+            };
+            let policy = project(root.path(), &[], &config);
+            assert_eq!(
+                policy.read_only.contains(&root_path.join(protected)),
+                expected,
+                "{grant}"
+            );
         }
     }
 
@@ -2601,7 +3189,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("project/.git")).unwrap();
         let policy = project(root.path(), &[], &ProxyConfig::default());
-        assert_eq!(policy.read_only.len(), 2);
+        assert_eq!(policy.read_only.len(), GIT_CODE_PATHS.len());
         let hooks = policy.cwd.join(".git/hooks").to_string_lossy().to_string();
         assert!(position(&argv(&policy), &["--ro-bind", "/dev/null", &hooks]).is_some());
         // Without a repository there is nothing to protect.
@@ -2901,6 +3489,7 @@ mod tests {
             }],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: Some(vec![
                 PathBuf::from("/proc"),
                 PathBuf::from("/tmp/elsewhere"),
@@ -2949,6 +3538,7 @@ mod tests {
             ],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
             keychain: false,
@@ -3118,6 +3708,7 @@ mod tests {
             }],
             writable: vec![work.clone()],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             // The policy drops readable paths inside hidden ones.
             readable: Some(vec![PathBuf::from("/usr")]),
             links: Vec::new(),
@@ -3163,6 +3754,7 @@ mod tests {
             ],
             writable: vec![project.clone()],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: None,
             links: Vec::new(),
             keychain: false,
@@ -3226,6 +3818,7 @@ mod tests {
             ],
             writable: vec![PathBuf::from("/work"), PathBuf::from("/odd\"dir")],
             read_only: vec![PathBuf::from("/work/.git/hooks")],
+            found_git: Vec::new(),
             readable: None,
             links: Vec::new(),
             keychain: false,
@@ -3257,6 +3850,7 @@ mod tests {
             hide: Vec::new(),
             writable: Vec::new(),
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: None,
             links: Vec::new(),
             keychain: true,
@@ -3343,6 +3937,7 @@ mod tests {
             }],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
             keychain: false,
