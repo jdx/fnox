@@ -266,7 +266,7 @@ impl RenewCommand {
                 return Ok(Outcome::Skipped);
             }
             let expires = ask_expires(expires)?;
-            record(item, |secret| secret.expires = Some(expires))?;
+            record(item, |secret| secret.expires = expires)?;
             return Ok(Outcome::Done);
         }
 
@@ -322,7 +322,10 @@ impl RenewCommand {
         if value.is_empty() {
             return Err(FnoxError::Config("the piped value is empty".into()));
         }
-        if !self.put(cli, targets, item, value, expires, false).await? {
+        if !self
+            .put(cli, targets, item, value, Some(expires), false)
+            .await?
+        {
             return report_failures(std::slice::from_ref(&item.key));
         }
         eprintln!(
@@ -345,7 +348,7 @@ impl RenewCommand {
         targets: &IndexMap<String, PushTargetConfig>,
         item: &Item,
         value: &str,
-        expires: Expires,
+        expires: Option<Expires>,
         can_retry: bool,
     ) -> Result<bool> {
         let profiles = Config::get_profiles(cli.profile.as_slice());
@@ -766,11 +769,11 @@ fn describe(item: &Item) -> String {
     }
 }
 
-/// Record the new date, and that the old value is still out there, which holds
-/// until the user says otherwise
-fn record_renewed(item: &Item, expires: Expires) -> Result<()> {
+/// Record the new date, or that there is none, and that the old value is still
+/// out there, which holds until the user says otherwise
+fn record_renewed(item: &Item, expires: Option<Expires>) -> Result<()> {
     record(item, |secret| {
-        secret.expires = Some(expires);
+        secret.expires = expires;
         secret.revoke_old = true;
     })
 }
@@ -872,15 +875,16 @@ fn ask_revoked(cli: &Cli, item: &Item) -> Result<bool> {
     Ok(revoked)
 }
 
-fn ask_expires(given: Option<Expires>) -> Result<Expires> {
-    if let Some(expires) = given {
-        return Ok(expires);
+/// Ask for the new date; `None` means that the value never expires
+fn ask_expires(given: Option<Expires>) -> Result<Option<Expires>> {
+    if given.is_some() {
+        return Ok(given);
     }
     let suggestion = one_year_after(fnox_core::expiry::today()).to_string();
     let input = Input::new("When does it expire?")
-        .description("The date the page shows, or one year from today")
+        .description("The date the page shows, or one year from today. Clear it if there is none")
         .prompt("Date: ")
-        .default_value(suggestion.clone())
+        .default_value(suggestion)
         .validation(|date| {
             if date.trim().is_empty() {
                 return Ok(());
@@ -890,13 +894,15 @@ fn ask_expires(given: Option<Expires>) -> Result<Expires> {
                 .map_err(|_| "Enter a date such as 2027-03-01")
         });
     let answer = uninterrupted(|| input.run()).map_err(input_error)?;
+    parse_answer(&answer)
+}
+
+fn parse_answer(answer: &str) -> Result<Option<Expires>> {
     let answer = answer.trim();
-    let date = if answer.is_empty() {
-        &suggestion
-    } else {
-        answer
-    };
-    date.parse().map_err(FnoxError::Config)
+    if answer.is_empty() {
+        return Ok(None);
+    }
+    answer.parse().map(Some).map_err(FnoxError::Config)
 }
 
 fn one_year_after(today: NaiveDate) -> NaiveDate {
@@ -928,6 +934,16 @@ fn report_failures(failed: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cleared_date_means_that_there_is_none() {
+        assert_eq!(parse_answer(" ").unwrap(), None);
+        assert_eq!(
+            parse_answer("2027-03-01 ").unwrap(),
+            Some("2027-03-01".parse().unwrap())
+        );
+        assert!(parse_answer("never").is_err());
+    }
 
     #[test]
     fn one_year_after_a_leap_day_is_a_real_date() {
