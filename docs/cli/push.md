@@ -10,7 +10,7 @@ description: "Copy secrets into write-only stores such as GitHub Actions or Verc
 
 Copy secrets into write-only stores such as GitHub Actions or Vercel
 
-Each secret's `push` field names targets from `[targets]`. fnox resolves the value through the secret's provider, as `fnox get` would, and writes it to every listed target. Targets that use a CLI receive the value on stdin.
+Each secret's `push` field names targets from `[targets]`, optionally with another name for the secret there. fnox resolves the value through the secret's provider, as `fnox get` would, and writes it to every listed target. Targets that use a CLI receive the value on stdin.
 
 Targets cannot be read back, so fnox stays the source of truth: run push again after changing a value.
 

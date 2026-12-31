@@ -733,3 +733,86 @@ TOML
 	run cat fnox.local.toml
 	refute_output --partial "revoke_old"
 }
+
+@test "renew pushes under another name and retries only that write" {
+	cat >fnox.toml <<'TOML'
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+TOKEN_FNOX = { expires = 2020-01-01, push = ["gh", { target = "gh", name = "TOKEN" }] }
+TOML
+	export STUB_FAIL="set TOKEN --repo" STUB_RECOVERS=1
+	run in_terminal renew TOKEN_FNOX -- "new" "=2099-01-01" "y" "y"
+	assert_success
+	assert_output --partial "TOKEN_FNOX → gh as TOKEN"
+	run cat "$STUB_LOG"
+	assert_output "secret set TOKEN_FNOX --repo jdx/fnox|new
+secret set TOKEN --repo jdx/fnox|new"
+	run cat fnox.toml
+	assert_output --partial "2099-01-01"
+	assert_output --partial '{ target = "gh", name = "TOKEN" }'
+}
+
+@test "renew stops when another secret takes the same name while it asks" {
+	cat >fnox.toml <<'TOML'
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+A = { url = "https://example.com", expires = 2020-01-01, push = [{ target = "gh", name = "TOKEN" }] }
+B = { push = [{ target = "gh", name = "OTHER" }] }
+TOML
+	# Opening the page happens before the value is entered. The new target is
+	# another name for the same place.
+	cat >"$STUB_DIR/xdg-open" <<'STUB'
+#!/bin/sh
+sed 's/"gh", name = "OTHER"/"again", name = "TOKEN"/' fnox.toml >edited.toml
+printf '[targets.again]\ntype = "github-actions"\nrepo = "jdx/fnox"\n' >>edited.toml
+mv edited.toml fnox.toml
+STUB
+	cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
+
+	run in_terminal renew A -- "new" "=2099-01-01"
+	assert_failure
+	assert_output --partial "would both be stored as 'TOKEN'"
+	[ ! -e "$STUB_LOG" ]
+	run cat fnox.toml
+	refute_output --partial "2099-01-01"
+}
+
+@test "renew keeps a stored value but does not push it when another secret takes the same name while it is stored" {
+	write_pass_config ''
+	cat >fnox.toml <<'TOML'
+[providers.pass]
+type = "password-store"
+prefix = "dev/"
+
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+A = { provider = "pass", value = "mail", push = [{ target = "gh", name = "TOKEN" }] }
+B = { push = [{ target = "gh", name = "OTHER" }] }
+TOML
+	# Let the provider change the config when it stores the value
+	mv "$STUB_DIR/pass" "$STUB_DIR/real-pass"
+	cat >"$STUB_DIR/pass" <<'STUB'
+#!/bin/sh
+sed 's/name = "OTHER"/name = "TOKEN"/' fnox.toml >edited.toml && mv edited.toml fnox.toml
+exec "$(dirname "$0")/real-pass" "$@"
+STUB
+	chmod +x "$STUB_DIR/pass"
+
+	run "$FNOX_BIN" renew A --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "would both be stored as 'TOKEN'"
+	assert_output --partial "\`fnox push A\`"
+	[ ! -e "$STUB_LOG" ]
+	assert_equal "$(cat "$PASS_DIR/dev_mail")" "new"
+	run cat fnox.toml
+	assert_output --partial "2099-01-01"
+}

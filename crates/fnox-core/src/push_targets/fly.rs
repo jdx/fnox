@@ -73,6 +73,11 @@ fn import_line(name: &str, value: &str) -> std::result::Result<String, &'static 
 
 #[async_trait]
 impl PushTarget for Fly {
+    fn places(&self, name: &str) -> Vec<String> {
+        // A staged secret replaces the same one as a deployed secret
+        vec![format!("Fly.io {:?}: {name}", self.app)]
+    }
+
     fn describe(&self) -> String {
         let app = match &self.app {
             Some(app) => format!("app {app}"),

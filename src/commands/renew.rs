@@ -1,11 +1,11 @@
 use crate::commands::Cli;
 use crate::commands::edit::EditCommand;
 use crate::commands::load_read_config;
-use crate::commands::push::{print_plan, push_values, unknown_target, validate_plan};
+use crate::commands::push::{Plan, Write, add_entry, print_plan, push_values, validate_plan};
 use crate::commands::set::{SetCommand, set_command};
 use crate::config::{Config, SecretConfig};
 use crate::error::{FnoxError, Result};
-use crate::push_targets::PushTargetConfig;
+use crate::push_targets::{PushEntry, PushTargetConfig};
 use chrono::{Months, NaiveDate};
 use demand::{Confirm, Input};
 use fnox_core::expiry::{Expires, command_flags, entry_flags};
@@ -70,7 +70,7 @@ struct Item {
     key: String,
     /// The effective entry, for what to show and where it is stored
     secret: SecretConfig,
-    targets: Vec<String>,
+    targets: Vec<PushEntry>,
     /// Whether to ask for a new value or date, not only about the old value
     renew: bool,
     file: PathBuf,
@@ -114,12 +114,12 @@ impl RenewCommand {
             println!("Nothing to renew");
             return Ok(());
         }
-        let plan: IndexMap<String, Vec<String>> = items
+        let plan: Plan = items
             .iter()
             .filter(|item| item.renew)
             .map(|item| (item.key.clone(), item.targets.clone()))
             .collect();
-        validate_plan(&plan, &targets)?;
+        validate_plan(&plan, &targets, &secrets)?;
 
         if self.dry_run {
             for item in &items {
@@ -225,22 +225,17 @@ impl RenewCommand {
         selected
             .into_iter()
             .map(|(key, secret, renew)| {
-                let mut names: Vec<String> = Vec::new();
+                let mut entries = Vec::new();
                 // An old value to revoke involves no target
-                for name in secret.push.iter().filter(|_| renew) {
-                    if !targets.contains_key(name) {
-                        return Err(unknown_target(name, Some(key), targets));
-                    }
-                    if !names.contains(name) {
-                        names.push(name.clone());
-                    }
+                for entry in secret.push.iter().filter(|_| renew) {
+                    add_entry(&mut entries, key, entry, targets)?;
                 }
                 let (file, profile) = location(key, secret)?;
-                let before = snapshot(cli, config, profiles, targets, key, secret, &names)?;
+                let before = snapshot(cli, config, profiles, targets, key, secret, &entries)?;
                 Ok(Item {
                     key: key.clone(),
                     secret: secret.clone(),
-                    targets: names,
+                    targets: entries,
                     renew,
                     file,
                     profile,
@@ -376,6 +371,14 @@ impl RenewCommand {
             let elsewhere = stored_elsewhere(cli, &config, &profiles, &item.key, secret)?;
             Ok((config, now, elsewhere))
         };
+        // Another secret may go to the same place by now
+        let check_conflicts = |config: &Config| {
+            validate_plan(
+                &Plan::from([(item.key.clone(), item.targets.clone())]),
+                &config.get_targets(&profiles)?,
+                &config.get_secrets(&profiles)?,
+            )
+        };
         // Prompts can stay open for long, so before each write, read the config
         // again and stop if this secret or where it goes has changed
         let read_again = || -> Result<Config> {
@@ -387,6 +390,7 @@ impl RenewCommand {
                     command(cli, "renew", &item.key)
                 )));
             }
+            check_conflicts(&config)?;
             Ok(config)
         };
 
@@ -418,8 +422,8 @@ impl RenewCommand {
                 console::style(&item.key).cyan()
             );
             // Storing takes a moment, in which the config can change as well
-            let (now, elsewhere) = match current() {
-                Ok((_, now, elsewhere)) => (now, elsewhere),
+            let (config, now, elsewhere) = match current() {
+                Ok(current) => current,
                 Err(err) => return give_up(err, can_retry),
             };
             if place(&now) != place(&item.before) || elsewhere.is_some() {
@@ -440,20 +444,32 @@ impl RenewCommand {
                 ));
                 return give_up(err, can_retry);
             }
+            if let Err(err) = check_conflicts(&config) {
+                let err = FnoxError::Config(format!(
+                    "{err}\n'{}' is stored but not pushed; after fixing this, push it with `{}`",
+                    item.key,
+                    command(cli, "push", &item.key)
+                ));
+                return give_up(err, can_retry);
+            }
         }
 
-        let mut names: Vec<&str> = item.targets.iter().map(String::as_str).collect();
+        let mut writes: Vec<_> = item
+            .targets
+            .iter()
+            .map(|entry| Write {
+                key: &item.key,
+                entry,
+                value,
+            })
+            .collect();
         loop {
             if !item.stored()
                 && let Err(err) = read_again()
             {
                 return give_up(err, can_retry);
             }
-            let by_target = names
-                .iter()
-                .map(|name| (*name, vec![(item.key.as_str(), value)]))
-                .collect();
-            let failed = push_values(targets, &by_target).await;
+            let failed = push_values(targets, &writes).await;
             if failed.is_empty() {
                 break;
             }
@@ -461,7 +477,7 @@ impl RenewCommand {
             // the cause (such as an expired login) before it is gone. A stored one
             // could be replaced during the prompt, and `fnox push` reads it anew.
             if can_retry && !item.stored() && confirm("Try the failed writes again?")? {
-                names.retain(|name| failed.iter().any(|(_, target)| target == name));
+                writes = failed;
                 continue;
             }
             let hint = if item.stored() {
@@ -548,7 +564,7 @@ fn snapshot(
     targets: &IndexMap<String, PushTargetConfig>,
     key: &str,
     secret: &SecretConfig,
-    names: &[String],
+    entries: &[PushEntry],
 ) -> Result<serde_json::Value> {
     let (file, profile) = location(key, secret)?;
     let write_config = EditCommand::config_for_file(cli, config.clone(), &file)?;
@@ -564,7 +580,7 @@ fn snapshot(
     } else {
         (None, None)
     };
-    let targets: Vec<_> = names.iter().map(|name| targets.get(name)).collect();
+    let targets: Vec<_> = entries.iter().map(|e| targets.get(e.target())).collect();
     serde_json::to_value((&file, &profile, entry, providers, targets))
         .map_err(|err| FnoxError::Config(format!("Failed to read secret '{key}': {err}")))
 }

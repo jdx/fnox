@@ -87,6 +87,11 @@ impl GithubActions {
 
 #[async_trait]
 impl PushTarget for GithubActions {
+    fn places(&self, name: &str) -> Vec<String> {
+        // GitHub ignores case in repository, environment and secret names
+        vec![format!("{}: {name}", self.describe()).to_lowercase()]
+    }
+
     fn describe(&self) -> String {
         let kind = match self.app {
             Some(App::Dependabot) => "Dependabot secret",
@@ -125,7 +130,7 @@ impl PushTarget for GithubActions {
         if name.to_ascii_uppercase().starts_with("GITHUB_") {
             return Err("GitHub secret names cannot start with GITHUB_".into());
         }
-        Ok(())
+        super::validate_identifier(name)
     }
 
     async fn push(&self, name: &str, value: &str) -> Result<()> {

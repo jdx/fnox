@@ -30,6 +30,14 @@ pub trait PushTarget: Send + Sync {
     /// Where a pushed value ends up, for confirmation prompts and dry runs
     fn describe(&self) -> String;
 
+    /// Every place that a secret called `name` is written to. Two secrets that
+    /// share one replace each other, so leave out settings that only change how
+    /// a value is stored, and ignore case where the service does. Unlike
+    /// [`describe`], this has to tell any two places apart.
+    ///
+    /// [`describe`]: PushTarget::describe
+    fn places(&self, name: &str) -> Vec<String>;
+
     /// Reject a config that cannot work, before anything is pushed. Returns a
     /// message that the caller prefixes with the target name.
     fn validate(&self) -> std::result::Result<(), String> {
@@ -106,6 +114,76 @@ impl PushTargetConfig {
     }
 }
 
+/// One entry of a secret's `push` list
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    untagged,
+    expecting = "expected a target name or { target = \"<target>\", name = \"<name>\" }"
+)]
+pub enum PushEntry {
+    /// The target's name; the secret keeps its name there
+    Target(String),
+    /// A target where the secret has another name
+    Renamed(RenamedPush),
+}
+
+/// A push target where the secret has another name
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenamedPush {
+    /// The target's name
+    pub target: String,
+    /// The secret's name at the target
+    pub name: String,
+}
+
+impl PushEntry {
+    /// The name of the target under `[targets]`
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Target(target) => target,
+            Self::Renamed(renamed) => &renamed.target,
+        }
+    }
+
+    /// What the secret `key` is called at the target
+    pub fn name<'a>(&'a self, key: &'a str) -> &'a str {
+        match self {
+            Self::Target(_) => key,
+            Self::Renamed(renamed) => &renamed.name,
+        }
+    }
+
+    /// Reject a `name` that targets could misread, such as one that a CLI would
+    /// take for an option
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        match self {
+            Self::Renamed(RenamedPush { name, .. })
+                if name.starts_with('-') || !is_path_segment(name) =>
+            {
+                Err(format!(
+                    "the name {name:?} may only use letters, digits, `_`, `-` and `.`, and cannot start with `-`"
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The entry as written in a config file
+    pub fn to_toml_value(&self) -> toml_edit::Value {
+        match self {
+            Self::Target(target) => target.as_str().into(),
+            Self::Renamed(RenamedPush { target, name }) => {
+                let mut table = toml_edit::InlineTable::new();
+                table.insert("target", target.as_str().into());
+                table.insert("name", name.as_str().into());
+                table.fmt();
+                table.into()
+            }
+        }
+    }
+}
+
 /// Whether `segment` is safe to put in a URL path as one segment: a name made
 /// of letters, digits, `-`, `_` and `.`, other than `.` and `..`
 fn is_path_segment(segment: &str) -> bool {
@@ -117,6 +195,26 @@ fn is_path_segment(segment: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Reject a name that isn't made of letters, digits and `_`, or that starts with
+/// a digit
+fn validate_identifier(name: &str) -> std::result::Result<(), String> {
+    if name.starts_with(|c: char| c.is_ascii_digit())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(format!(
+            "the name {name:?} may only use letters, digits and `_`, and cannot start with a digit"
+        ));
+    }
+    Ok(())
+}
+
+/// A base URL in one form, whatever the case of its host, a default port or a
+/// slash at the end
+fn normalized_url(url: &str) -> String {
+    let url = reqwest::Url::parse(url).map_or_else(|_| url.to_string(), String::from);
+    url.trim_end_matches('/').to_string()
+}
+
 /// Documentation URL for a target type
 fn docs_url(target_type: &str) -> String {
     format!("https://fnox.jdx.dev/targets/{target_type}")
@@ -126,6 +224,80 @@ fn docs_url(target_type: &str) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Whether secrets with these names at these targets replace each other
+    fn collide(a: (&str, &str), b: (&str, &str)) -> bool {
+        let places = |(config, name): (&str, &str)| {
+            let config: PushTargetConfig = toml_edit::de::from_str(config).unwrap();
+            config.target().places(name)
+        };
+        let b = places(b);
+        places(a).iter().any(|place| b.contains(place))
+    }
+
+    #[test]
+    fn places_ignore_settings_that_do_not_change_the_destination() {
+        let gh = "type = 'github-actions'\nrepo = 'acme/api'";
+        let hcp = "type = 'hcp-terraform'\norganization = 'o'\nworkspace = 'w'\ncategory = 'env'";
+        let gitlab = "type = 'gitlab-ci'\nrepo = 'g/p'";
+        let fly = "type = 'fly'\napp = 'a'";
+        let vercel = "type = 'vercel'\nenvironments = ['production', 'preview']";
+        let azure =
+            "type = 'azure-container-apps'\nsubscription = 's'\nresource_group = 'rg'\napp = 'a'";
+        let worker = "type = 'cloudflare-workers'\nworker = 'api-preview'";
+        let forgejo =
+            "type = 'forgejo-actions'\nurl = 'https://git.example.com:3000'\nrepo = 'acme/api'";
+        let with = |config: &str, line: &str| format!("{config}\n{line}");
+
+        for (a, b) in [
+            (gh, with(gh, "app = 'actions'")),
+            (gh, gh.replace("acme/api", "Acme/API")),
+            (hcp, with(hcp, "description = 'other'\nsensitive = false")),
+            (hcp, with(hcp, "url = 'https://app.terraform.io'")),
+            (hcp, with(hcp, "url = 'https://App.Terraform.io:443/'")),
+            (hcp, hcp.replace("'o'", "'O'")),
+            (gitlab, with(gitlab, "environment = '*'\nmasked = true")),
+            (gitlab, gitlab.replace("g/p", "G/P")),
+            (azure, azure.replace("'rg'", "'RG'")),
+            (
+                worker,
+                "type = 'cloudflare-workers'\nworker = 'api'\nenvironment = 'preview'".into(),
+            ),
+            (forgejo, forgejo.replace(":3000", ":3000/")),
+            (forgejo, forgejo.replace("acme/api", "Acme/Api")),
+            (fly, with(fly, "stage = true")),
+            (
+                vercel,
+                "type = 'vercel'\nenvironments = ['preview']\nsensitive = true".into(),
+            ),
+            (vercel, with(vercel, "scope = 'acme'")),
+        ] {
+            assert!(collide((a, "TOKEN"), (&b, "TOKEN")), "{a}\n{b}");
+            assert!(!collide((a, "TOKEN"), (&b, "OTHER")), "{a}\n{b}");
+        }
+
+        for (a, b) in [
+            (gh, with(gh, "environment = 'production'")),
+            (gh, with(gh, "app = 'dependabot'")),
+            (hcp, hcp.replace("'env'", "'terraform'")),
+            (hcp, with(hcp, "url = 'https://tfe.example.com'")),
+            (forgejo, forgejo.replace(":3000", ":3001")),
+            (forgejo, forgejo.replace(":3000", ":3000/git")),
+            (azure, azure.replace("'s'", "'other'")),
+            (worker, worker.replace("api-preview", "api")),
+            (gitlab, with(gitlab, "environment = 'production'")),
+            (
+                vercel,
+                "type = 'vercel'\nenvironments = ['development']".into(),
+            ),
+        ] {
+            assert!(!collide((a, "TOKEN"), (&b, "TOKEN")), "{a}\n{b}");
+        }
+
+        // GitHub ignores case in names, GitLab does not
+        assert!(collide((gh, "TOKEN"), (gh, "token")));
+        assert!(!collide((gitlab, "TOKEN"), (gitlab, "token")));
+    }
 
     /// Every target type has a page in docs/targets/ that mentions each of its
     /// config fields, so the docs cannot fall behind the schema.

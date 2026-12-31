@@ -216,6 +216,118 @@ TOML
 	assert_output --partial "pass --force"
 }
 
+@test "push stores a secret under another name" {
+	cat >fnox.toml <<'TOML'
+[providers.plain]
+type = "plain"
+
+[targets.site]
+type = "github-actions"
+repo = "jdx/site"
+
+[targets.api]
+type = "github-actions"
+repo = "jdx/api"
+
+[secrets]
+TOKEN_SITE = { provider = "plain", value = "one", push = [{ target = "site", name = "TOKEN" }] }
+TOKEN_API = { provider = "plain", value = "two", push = [{ target = "api", name = "TOKEN" }, "api"] }
+TOML
+
+	assert_fnox_success push --dry-run
+	assert_output --partial "TOKEN_SITE → site as TOKEN (GitHub Actions secret in jdx/site)"
+	assert_output --partial "TOKEN_API → api (GitHub"
+
+	assert_fnox_success push --force
+	assert_output --partial "✓ TOKEN_SITE → site as TOKEN"
+	assert_output --partial "Pushed 3 of 3"
+	run cat "$STUB_LOG"
+	assert_line "gh secret set TOKEN --repo jdx/site|one"
+	assert_line "gh secret set TOKEN --repo jdx/api|two"
+	assert_line "gh secret set TOKEN_API --repo jdx/api|two"
+
+	rm "$STUB_LOG"
+	STUB_FAIL="gh secret set TOKEN --" run "$FNOX_BIN" push --force
+	assert_failure
+	assert_output --partial "failed: TOKEN_SITE → site as TOKEN, TOKEN_API → api as TOKEN"
+	run cat "$STUB_LOG"
+	assert_output "gh secret set TOKEN_API --repo jdx/api|two"
+}
+
+@test "push refuses two secrets with the same name at one place" {
+	cat >>fnox.toml <<'TOML'
+OTHER = { provider = "plain", value = "other", push = [{ target = "gh-again", name = "api_key" }] }
+
+[targets.gh-again]
+type = "github-actions"
+repo = "jdx/fnox"
+app = "actions"
+TOML
+	# Also when only one of them is pushed now
+	for args in "" OTHER API_KEY; do
+		run "$FNOX_BIN" push --force $args
+		assert_failure
+		assert_output --partial "would both be stored as"
+		assert_output --partial "in GitHub Actions secret in jdx/fnox"
+	done
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "push rejects a name that the target could misread" {
+	for name in "--org=x" "A B" ""; do
+		sed "s|push = \[\"gh\", \"gh-prod\"\]|push = [{ target = \"gh\", name = \"$name\" }]|" fnox.toml >other.toml
+		run "$FNOX_BIN" -c other.toml push --force
+		assert_failure
+		assert_output --partial "may only use letters, digits"
+	done
+	sed 's|push = \["gh", "gh-prod"\]|push = [{ target = "gh", nam = "X" }]|' fnox.toml >other.toml
+	run "$FNOX_BIN" -c other.toml push --force
+	assert_failure
+	assert_output --partial 'expected a target name or { target = "<target>", name = "<name>" }'
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "fnox set keeps another name at a push target" {
+	sed -i.bak 's|push = \["gh", "gh-prod"\]|push = ["gh", { target = "gh-prod", name = "KEY" }]|' fnox.toml
+	assert_fnox_success set API_KEY new-value --provider plain
+	run cat fnox.toml
+	assert_output --partial 'push = ["gh", { target = "gh-prod", name = "KEY" }]'
+	assert_output --partial "new-value"
+}
+
+@test "push rejects a name that GitHub does not allow before pushing anything" {
+	sed -i.bak 's|push = \["gh-prod"\]|push = [{ target = "gh-prod", name = "deploy-token" }]|' fnox.toml
+	for args in --force --dry-run; do
+		run "$FNOX_BIN" push $args
+		assert_failure
+		assert_output --partial "may only use letters, digits and \`_\`"
+	done
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "saving the whole config keeps tables inside secrets" {
+	cat >fnox.toml <<'TOML'
+[providers.plain]
+type = "plain"
+
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+
+[secrets]
+A = { provider = "plain", value = "a", push = [{ target = "gh", name = "ONE" }] }
+B = { provider = "plain", value = "b", sync = { provider = "plain", value = "cached" } }
+
+[profiles.prod.secrets]
+C = { provider = "plain", value = "c", push = [{ target = "gh", name = "TWO" }] }
+TOML
+	assert_fnox_success provider add extra age
+	run cat fnox.toml
+	assert_output --partial 'push = [{ target = "gh", name = "ONE" }]'
+	assert_output --partial 'sync = { provider = "plain", value = "cached" }'
+	assert_output --partial 'push = [{ target = "gh", name = "TWO" }]'
+}
+
 @test "fnox set keeps an existing secret's push targets" {
 	run "$FNOX_BIN" set API_KEY new-value --provider plain
 	assert_success

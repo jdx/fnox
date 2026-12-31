@@ -166,6 +166,17 @@ fn credentials_file_token(host: &str) -> Option<String> {
 
 #[async_trait]
 impl PushTarget for HcpTerraform {
+    fn places(&self, name: &str) -> Vec<String> {
+        // Organization names are the same in any case
+        vec![format!(
+            "HCP Terraform {} {}/{} {:?}: {name}",
+            super::normalized_url(&self.url),
+            self.organization.to_lowercase(),
+            self.workspace,
+            self.category
+        )]
+    }
+
     fn describe(&self) -> String {
         let kind = match self.category {
             Category::Terraform => "Terraform variable",

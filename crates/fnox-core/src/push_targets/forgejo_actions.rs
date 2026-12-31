@@ -49,6 +49,15 @@ impl ForgejoActions {
 
 #[async_trait]
 impl PushTarget for ForgejoActions {
+    fn places(&self, name: &str) -> Vec<String> {
+        // Repository and secret names are the same in any case
+        let place = format!("{:?} {:?}: {name}", self.org, self.repo).to_lowercase();
+        vec![format!(
+            "Forgejo {} {place}",
+            super::normalized_url(&self.url)
+        )]
+    }
+
     fn describe(&self) -> String {
         let place = match (&self.org, &self.repo) {
             (Some(org), _) => format!("organization {org}"),
@@ -79,6 +88,10 @@ impl PushTarget for ForgejoActions {
             return Err(format!("org '{org}' must be a single name"));
         }
         require_secure_url(TARGET_TYPE, "url", &self.url).map_err(|e| e.to_string())
+    }
+
+    fn validate_name(&self, name: &str) -> std::result::Result<(), String> {
+        super::validate_identifier(name)
     }
 
     async fn push(&self, name: &str, value: &str) -> Result<()> {

@@ -237,7 +237,7 @@ Secret names are environment variable names: they must match `^[A-Za-z_][A-Za-z0
 | `max_cache_ttl`     | duration                        | provider or `[daemon]` value  | Absolute TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.          |
 | `read_only`         | boolean                         | `false`                       | Refuse to write the secret. See [`read_only`](#read-only).                                               |
 | `sync`              | table                           | none                          | Encrypted cache written by `fnox sync`.                                                                  |
-| `push`              | array of strings                | none                          | [Push targets](#push-targets) that `fnox push` copies the value into.                                    |
+| `push`              | array of strings or tables      | none                          | [Push targets](#push-targets) that `fnox push` copies the value into, optionally under another name.     |
 
 ### Resolution order
 
@@ -505,7 +505,7 @@ environment = "production"
 STRIPE_KEY = { provider = "op", value = "Stripe/secret key", push = ["gh"] }
 ```
 
-Define push targets under `[targets.<name>]` or `[profiles.<profile>.targets.<name>]`, and list them in a secret's `push` field. `fnox push` resolves each such secret and writes it to its targets. Types: [`azure-container-apps`](/targets/azure-container-apps), [`cloudflare-workers`](/targets/cloudflare-workers), [`fly`](/targets/fly), [`forgejo-actions`](/targets/forgejo-actions), [`github-actions`](/targets/github-actions), [`gitlab-ci`](/targets/gitlab-ci), [`hcp-terraform`](/targets/hcp-terraform), and [`vercel`](/targets/vercel). See [push targets](/guide/push).
+Define push targets under `[targets.<name>]` or `[profiles.<profile>.targets.<name>]`, and list them in a secret's `push` field. An entry is a target name, or `{ target = "gh", name = "OTHER_NAME" }` to store the secret [under another name](/guide/push#use-another-name-at-a-target). `fnox push` resolves each such secret and writes it to its targets. Types: [`azure-container-apps`](/targets/azure-container-apps), [`cloudflare-workers`](/targets/cloudflare-workers), [`fly`](/targets/fly), [`forgejo-actions`](/targets/forgejo-actions), [`github-actions`](/targets/github-actions), [`gitlab-ci`](/targets/gitlab-ci), [`hcp-terraform`](/targets/hcp-terraform), and [`vercel`](/targets/vercel). See [push targets](/guide/push).
 
 ## `plugins`
 

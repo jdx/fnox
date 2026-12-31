@@ -1,7 +1,7 @@
 use crate::commands::Cli;
 use crate::config::{Config, SecretConfig};
 use crate::error::{FnoxError, Result};
-use crate::push_targets::PushTargetConfig;
+use crate::push_targets::{PushEntry, PushTargetConfig};
 use crate::secret_resolver::{dependency_closure, resolve_secrets_batch};
 use console;
 use indexmap::IndexMap;
@@ -9,7 +9,8 @@ use std::io;
 
 /// Copy secrets into write-only stores such as GitHub Actions or Vercel
 ///
-/// Each secret's `push` field names targets from `[targets]`. fnox resolves
+/// Each secret's `push` field names targets from `[targets]`, optionally with
+/// another name for the secret there. fnox resolves
 /// the value through the secret's provider, as `fnox get` would, and writes it
 /// to every listed target. Targets that use a CLI receive the value on stdin.
 ///
@@ -53,7 +54,7 @@ impl PushCommand {
             println!("No secrets to push");
             return Ok(());
         }
-        validate_plan(&plan, &targets)?;
+        validate_plan(&plan, &targets, &secrets)?;
 
         let pushes: usize = plan.values().map(Vec::len).sum();
         if self.dry_run {
@@ -92,25 +93,21 @@ impl PushCommand {
         let resolved = resolve_secrets_batch(&config, &profiles, &to_resolve).await?;
 
         let mut failed = Vec::new();
-        // Group values by target, so a target can write them all at once
-        let mut by_target: IndexMap<&str, Vec<(&str, &str)>> = IndexMap::new();
-        for (key, target_names) in &plan {
+        let mut writes = Vec::new();
+        for (key, entries) in &plan {
             let Some(Some(value)) = resolved.get(key) else {
                 tracing::warn!("Skipping '{key}': could not resolve value");
                 failed.push(key.clone());
                 continue;
             };
-            for target_name in target_names {
-                by_target.entry(target_name).or_default().push((key, value));
-            }
+            writes.extend(entries.iter().map(|entry| Write { key, entry, value }));
         }
-        let write_failures = push_values(&targets, &by_target).await;
-        let writes: usize = by_target.values().map(Vec::len).sum();
-        let pushed = writes - write_failures.len();
+        let write_failures = push_values(&targets, &writes).await;
+        let pushed = writes.len() - write_failures.len();
         failed.extend(
             write_failures
-                .into_iter()
-                .map(|(key, target)| format!("{key} → {target}")),
+                .iter()
+                .map(|write| format!("{} → {}", write.key, destination(write.key, write.entry))),
         );
 
         if failed.is_empty() {
@@ -130,7 +127,7 @@ impl PushCommand {
         &self,
         secrets: &IndexMap<String, SecretConfig>,
         targets: &IndexMap<String, PushTargetConfig>,
-    ) -> Result<IndexMap<String, Vec<String>>> {
+    ) -> Result<Plan> {
         for key in &self.keys {
             match secrets.get(key) {
                 None => {
@@ -157,79 +154,142 @@ impl PushCommand {
             if !self.keys.is_empty() && !self.keys.contains(key) {
                 continue;
             }
-            let mut names = Vec::new();
-            for name in &secret.push {
+            let mut entries = Vec::new();
+            for entry in &secret.push {
                 // With --target, names outside the selection are ignored, so a
                 // profile need not define every target a secret lists
-                if !self.target.is_empty() && !self.target.contains(name) {
+                if !self.target.is_empty() && !self.target.iter().any(|t| t == entry.target()) {
                     continue;
                 }
-                if !targets.contains_key(name) {
-                    return Err(unknown_target(name, Some(key), targets));
-                }
-                if !names.contains(name) {
-                    names.push(name.clone());
-                }
+                add_entry(&mut entries, key, entry, targets)?;
             }
-            if !names.is_empty() {
-                plan.insert(key.clone(), names);
+            if !entries.is_empty() {
+                plan.insert(key.clone(), entries);
             }
         }
         Ok(plan)
     }
 }
 
+/// The secrets to push and where each one goes
+pub(super) type Plan = IndexMap<String, Vec<PushEntry>>;
+
+/// One value to write to one target
+#[derive(Clone, Copy)]
+pub(super) struct Write<'a> {
+    pub key: &'a str,
+    pub entry: &'a PushEntry,
+    pub value: &'a str,
+}
+
+/// Add one of `key`'s push entries to those planned so far, once per target and
+/// name, and check that its target exists
+pub(super) fn add_entry(
+    entries: &mut Vec<PushEntry>,
+    key: &str,
+    entry: &PushEntry,
+    targets: &IndexMap<String, PushTargetConfig>,
+) -> Result<()> {
+    if !targets.contains_key(entry.target()) {
+        return Err(unknown_target(entry.target(), Some(key), targets));
+    }
+    if !entries
+        .iter()
+        .any(|e| e.target() == entry.target() && e.name(key) == entry.name(key))
+    {
+        entries.push(entry.clone());
+    }
+    Ok(())
+}
+
 /// Check every target in use, so a config mistake stops the push (or dry run)
 /// before anything is written
 pub(super) fn validate_plan(
-    plan: &IndexMap<String, Vec<String>>,
+    plan: &Plan,
     targets: &IndexMap<String, PushTargetConfig>,
+    secrets: &IndexMap<String, SecretConfig>,
 ) -> Result<()> {
     for (name, target) in targets {
-        if plan.values().flatten().any(|t| t == name) {
+        if plan.values().flatten().any(|entry| entry.target() == name) {
             target.validate(name)?;
         }
     }
-    for (key, target_names) in plan {
-        for name in target_names {
-            targets[name].target().validate_name(key).map_err(|msg| {
-                FnoxError::Config(format!("cannot push '{key}' to target '{name}': {msg}"))
-            })?;
+    for (key, entries) in plan {
+        for entry in entries {
+            let (target, name) = (entry.target(), entry.name(key));
+            entry
+                .validate()
+                .and_then(|()| targets[target].target().validate_name(name))
+                .map_err(|msg| {
+                    FnoxError::Config(format!("cannot push '{key}' to target '{target}': {msg}"))
+                })?;
+            // Whichever is written last would replace the other, so compare with
+            // every secret, not only those pushed now
+            let places = targets[target].target().places(name);
+            let other = secrets.iter().find(|(other, secret)| {
+                *other != key
+                    && secret.push.iter().any(|e| {
+                        targets.get(e.target()).is_some_and(|t| {
+                            let theirs = t.target().places(e.name(other));
+                            theirs.iter().any(|place| places.contains(place))
+                        })
+                    })
+            });
+            if let Some((other, _)) = other {
+                return Err(FnoxError::Config(format!(
+                    "secrets '{key}' and '{other}' would both be stored as '{name}' in {}",
+                    targets[target].target().describe()
+                )));
+            }
         }
     }
     Ok(())
 }
 
-/// Write each target's `(key, value)` pairs, printing one line per write, and
-/// return the `(key, target)` pairs that failed
-pub(super) async fn push_values(
+/// Write each value to its target, printing one line per write, and return the
+/// writes that failed
+pub(super) async fn push_values<'a>(
     targets: &IndexMap<String, PushTargetConfig>,
-    by_target: &IndexMap<&str, Vec<(&str, &str)>>,
-) -> Vec<(String, String)> {
+    writes: &[Write<'a>],
+) -> Vec<Write<'a>> {
+    // Group values by target, so a target can write them all at once
+    let mut by_target: IndexMap<&str, Vec<Write<'a>>> = IndexMap::new();
+    for write in writes {
+        by_target
+            .entry(write.entry.target())
+            .or_default()
+            .push(*write);
+    }
     let mut failed = Vec::new();
-    for (target_name, values) in by_target {
-        let results = targets[*target_name].target().push_all(values).await;
-        for ((key, _), result) in values.iter().zip(results) {
+    for (target, writes) in by_target {
+        let values: Vec<_> = writes
+            .iter()
+            .map(|write| (write.entry.name(write.key), write.value))
+            .collect();
+        let results = targets[target].target().push_all(&values).await;
+        for (write, result) in writes.into_iter().zip(results) {
+            let key = console::style(write.key).cyan();
+            let to = destination(write.key, write.entry);
             match result {
-                Ok(()) => println!(
-                    "{} {} → {}",
-                    console::style("✓").green(),
-                    console::style(key).cyan(),
-                    target_name
-                ),
+                Ok(()) => println!("{} {key} → {to}", console::style("✓").green()),
                 Err(e) => {
-                    eprintln!(
-                        "{} {} → {}: {e}",
-                        console::style("✗").red(),
-                        console::style(key).cyan(),
-                        target_name
-                    );
-                    failed.push((key.to_string(), target_name.to_string()));
+                    eprintln!("{} {key} → {to}: {e}", console::style("✗").red());
+                    failed.push(write);
                 }
             }
         }
     }
     failed
+}
+
+/// The target of a push, with the secret's name there if it has another one
+fn destination(key: &str, entry: &PushEntry) -> String {
+    let name = entry.name(key);
+    if name == key {
+        entry.target().to_string()
+    } else {
+        format!("{} as {name}", entry.target())
+    }
 }
 
 pub(super) fn unknown_target(
@@ -252,17 +312,14 @@ pub(super) fn unknown_target(
     FnoxError::Config(format!("{subject}; {configured}"))
 }
 
-pub(super) fn print_plan(
-    plan: &IndexMap<String, Vec<String>>,
-    targets: &IndexMap<String, PushTargetConfig>,
-) {
-    for (key, target_names) in plan {
-        for name in target_names {
+pub(super) fn print_plan(plan: &Plan, targets: &IndexMap<String, PushTargetConfig>) {
+    for (key, entries) in plan {
+        for entry in entries {
             println!(
                 "  {} → {} ({})",
                 console::style(key).cyan(),
-                console::style(name).green(),
-                console::style(targets[name].target().describe()).dim()
+                console::style(destination(key, entry)).green(),
+                console::style(targets[entry.target()].target().describe()).dim()
             );
         }
     }

@@ -2384,7 +2384,7 @@
           "description": "Push targets that `fnox push` copies this secret's value into",
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/PushEntry"
           }
         },
         "daemon_cache": {
@@ -2434,6 +2434,35 @@
         }
       },
       "required": ["provider", "value"]
+    },
+    "PushEntry": {
+      "description": "One entry of a secret's `push` list",
+      "anyOf": [
+        {
+          "description": "The target's name; the secret keeps its name there",
+          "type": "string"
+        },
+        {
+          "description": "A target where the secret has another name",
+          "$ref": "#/$defs/RenamedPush"
+        }
+      ]
+    },
+    "RenamedPush": {
+      "description": "A push target where the secret has another name",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The target's name",
+          "type": "string"
+        },
+        "name": {
+          "description": "The secret's name at the target",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["target", "name"]
     },
     "FileConfig": {
       "description": "A file stored as a secret and deployed to the path that keys it",

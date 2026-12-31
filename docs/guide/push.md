@@ -52,7 +52,7 @@ y
 Pushed 2 of 2
 ```
 
-The name at the target is the fnox key. fnox pushes the value as `fnox get` would return it, after `json_path` and `line` are applied.
+The name at the target is the fnox key, unless you [give it another one](#use-another-name-at-a-target). fnox pushes the value as `fnox get` would return it, after `json_path` and `line` are applied.
 
 A secret can also list targets without having a `provider` or a `value`. `fnox push` has no value for it then, but [`fnox renew`](/guide/renew) asks you for one and writes it to the targets without keeping a copy.
 
@@ -65,6 +65,26 @@ fnox push --force               # no confirmation prompt, for scripts
 ```
 
 fnox checks every target name and target config before it resolves or pushes anything, so a typo in `push` fails the whole command. If one write fails, fnox keeps going with the rest, then exits non-zero and lists the failures.
+
+## Use another name at a target
+
+Several repositories often use one name, such as `CLOUDFLARE_API_TOKEN`, for different keys. In fnox each key needs a name of its own, so write the name that the target expects next to it:
+
+```toml
+[targets.site]
+type = "github-actions"
+repo = "acme/site"
+
+[targets.api]
+type = "github-actions"
+repo = "acme/api"
+
+[secrets]
+CLOUDFLARE_TOKEN_SITE = { provider = "op", value = "Cloudflare/site", push = [{ target = "site", name = "CLOUDFLARE_API_TOKEN" }] }
+CLOUDFLARE_TOKEN_API = { provider = "op", value = "Cloudflare/api", push = [{ target = "api", name = "CLOUDFLARE_API_TOKEN" }] }
+```
+
+`fnox push` and `fnox renew` then store both as `CLOUDFLARE_API_TOKEN`, each in its own repository. A `push` list can mix target names and entries like these. fnox refuses to push if two secrets would get the same name in the same place, because one would replace the other.
 
 ## Profiles
 

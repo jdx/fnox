@@ -53,4 +53,4 @@ app = "dependabot"
 
 ## Notes
 
-- The secret name is the fnox key. GitHub reserves names that start with `GITHUB_`, so fnox refuses to push such a key before it writes anything.
+- The secret name is the fnox key, or the `name` of the [push entry](/guide/push#use-another-name-at-a-target). GitHub reserves names that start with `GITHUB_`, so fnox refuses to push such a key before it writes anything.
