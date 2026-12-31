@@ -641,6 +641,30 @@ TOML
 	assert_equal "$(ls "$PASS_DIR")" ""
 }
 
+@test "renew does not push to an old target that changed while the value was stored" {
+	write_pass_config ''
+	sed -i.bak 's|url = |push = ["gh"], url = |' fnox.toml
+	cat >>fnox.toml <<'TOML'
+
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+TOML
+	# Edits the target as part of the write
+	sed -i.bak 's|cat >"$file"|cat >"$file"; sed "s,jdx/fnox,jdx/other," fnox.toml >edited.toml; mv edited.toml fnox.toml|' "$STUB_DIR/pass"
+
+	run "$FNOX_BIN" renew TOKEN --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial 'push the stored value with `fnox push TOKEN`'
+	assert_equal "$(cat "$PASS_DIR/dev_mail")" "new"
+	[ ! -e "$STUB_LOG" ]
+
+	assert_fnox_success push --force TOKEN
+	run cat "$STUB_LOG"
+	assert_output --partial "jdx/other"
+	assert_output --partial "|new"
+}
+
 @test "renew does not store a value again over an entry edited after a failure" {
 	write_pass_config ''
 	# Edits the entry as part of the write that fails

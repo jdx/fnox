@@ -355,8 +355,9 @@ impl RenewCommand {
     ) -> Result<bool> {
         let profiles = Config::get_profiles(cli.profile.as_slice());
         // Prompts can stay open for long, so before each write, read the config
-        // again and stop if this secret or where it goes has changed
-        let read_again = |before: &serde_json::Value| -> Result<Config> {
+        // again and stop if this secret or where it goes has changed. Once the
+        // value is stored, only the push targets still matter.
+        let read_again = |stored: bool| -> Result<Config> {
             let config = load_read_config(cli)?;
             let secrets = config.get_secrets(&profiles)?;
             let targets = config.get_targets(&profiles)?;
@@ -372,6 +373,16 @@ impl RenewCommand {
                 )?,
                 None => serde_json::Value::Null,
             };
+            if stored {
+                if routes(&now) != routes(&item.before) {
+                    return Err(FnoxError::Config(format!(
+                        "the push targets of '{}' changed while fnox was storing it; push the stored value with `{}`",
+                        item.key,
+                        command(cli, "push", &item.key)
+                    )));
+                }
+                return Ok(config);
+            }
             // The snapshot leaves out the secrets that the provider uses, since
             // renewing can change those too. A changed one matters only if reads
             // now use another place than this write.
@@ -379,7 +390,7 @@ impl RenewCommand {
                 Some(secret) => stored_elsewhere(cli, &config, &profiles, &item.key, secret)?,
                 None => None,
             };
-            if now != *before || elsewhere.is_some() {
+            if now != item.before || elsewhere.is_some() {
                 return Err(FnoxError::Config(format!(
                     "the config of '{}' changed while fnox was asking, so nothing more was written; run `{}` again with the value",
                     item.key,
@@ -388,11 +399,10 @@ impl RenewCommand {
             }
             Ok(config)
         };
-        let mut before = item.before.clone();
 
         if item.stored() {
             loop {
-                let config = match read_again(&before) {
+                let config = match read_again(false) {
                     Ok(config) => config,
                     Err(err) => return give_up(err, can_retry),
                 };
@@ -419,24 +429,11 @@ impl RenewCommand {
             );
             // The new value is safe now, whatever happens to the pushes
             record_renewed(item, expires)?;
-            let config = load_read_config(cli)?;
-            if let Some(secret) = config.get_secrets(&profiles)?.get(&item.key) {
-                let targets = config.get_targets(&profiles)?;
-                before = snapshot(
-                    cli,
-                    &config,
-                    &profiles,
-                    &targets,
-                    &item.key,
-                    secret,
-                    &item.targets,
-                )?;
-            }
         }
 
         let mut names: Vec<&str> = item.targets.iter().map(String::as_str).collect();
         loop {
-            if let Err(err) = read_again(&before) {
+            if let Err(err) = read_again(item.stored()) {
                 return give_up(err, can_retry);
             }
             let by_target = names
@@ -556,6 +553,11 @@ fn snapshot(
     let targets: Vec<_> = names.iter().map(|name| targets.get(name)).collect();
     serde_json::to_value((&file, &profile, entry, providers, targets))
         .map_err(|err| FnoxError::Config(format!("Failed to read secret '{key}': {err}")))
+}
+
+/// The part of a `snapshot` that decides where the value is pushed
+fn routes(snapshot: &serde_json::Value) -> (&serde_json::Value, &serde_json::Value) {
+    (&snapshot[2]["push"], &snapshot[4])
 }
 
 /// The provider and its settings that `profiles` use for the secret's value
