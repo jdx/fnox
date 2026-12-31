@@ -110,7 +110,7 @@ skip_unless_keychain_tests() {
 	if [ -n "${SKIP_KEYCHAIN_TESTS:-}" ]; then
 		skip "Keychain tests disabled via SKIP_KEYCHAIN_TESTS env var"
 	fi
-	if [[ "$(uname)" == "Darwin" && -z "${RUN_KEYCHAIN_TESTS:-}" ]]; then
+	if [[ "$(uname)" == "Darwin" && "${RUN_KEYCHAIN_TESTS:-}" != "1" ]]; then
 		skip "Keychain tests open dialogs on macOS; set RUN_KEYCHAIN_TESTS=1 to run them"
 	fi
 }
