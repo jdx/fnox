@@ -665,6 +665,28 @@ TOML
 	assert_output --partial "|new"
 }
 
+@test "renew does not push a value again when the stored one was replaced after a failure" {
+	write_pass_config ''
+	sed -i.bak 's|url = |push = ["gh"], url = |' fnox.toml
+	cat >>fnox.toml <<'TOML'
+
+[targets.gh]
+type = "github-actions"
+repo = "jdx/fnox"
+TOML
+	# Edits the entry as part of the push that fails
+	sed -i.bak 's|echo "HTTP 403: refused" >&2|sed "s/value = .mail./value = \\"newer\\"/" fnox.toml >edited.toml; mv edited.toml fnox.toml|' "$STUB_DIR/gh"
+
+	export STUB_FAIL=TOKEN STUB_RECOVERS=1
+	run in_terminal renew TOKEN -- "new" "=2099-01-01" "y"
+	assert_failure
+	assert_output --partial "Try the failed writes again?"
+	assert_output --partial 'push the stored value with `fnox push TOKEN`'
+	[ ! -e "$STUB_LOG" ]
+	run cat fnox.toml
+	assert_output --partial 'value = "newer"'
+}
+
 @test "renew does not store a value again over an entry edited after a failure" {
 	write_pass_config ''
 	# Edits the entry as part of the write that fails

@@ -354,42 +354,32 @@ impl RenewCommand {
         can_retry: bool,
     ) -> Result<bool> {
         let profiles = Config::get_profiles(cli.profile.as_slice());
-        // Prompts can stay open for long, so before each write, read the config
-        // again and stop if this secret or where it goes has changed. Once the
-        // value is stored, only the push targets still matter.
-        let read_again = |stored: bool| -> Result<Config> {
+        let current = || -> Result<(Config, serde_json::Value, Option<String>)> {
             let config = load_read_config(cli)?;
             let secrets = config.get_secrets(&profiles)?;
-            let targets = config.get_targets(&profiles)?;
-            let now = match secrets.get(&item.key) {
-                Some(secret) => snapshot(
-                    cli,
-                    &config,
-                    &profiles,
-                    &targets,
-                    &item.key,
-                    secret,
-                    &item.targets,
-                )?,
-                None => serde_json::Value::Null,
+            let Some(secret) = secrets.get(&item.key) else {
+                return Ok((config, serde_json::Value::Null, None));
             };
-            if stored {
-                if routes(&now) != routes(&item.before) {
-                    return Err(FnoxError::Config(format!(
-                        "the push targets of '{}' changed while fnox was storing it; push the stored value with `{}`",
-                        item.key,
-                        command(cli, "push", &item.key)
-                    )));
-                }
-                return Ok(config);
-            }
+            let targets = config.get_targets(&profiles)?;
+            let now = snapshot(
+                cli,
+                &config,
+                &profiles,
+                &targets,
+                &item.key,
+                secret,
+                &item.targets,
+            )?;
             // The snapshot leaves out the secrets that the provider uses, since
             // renewing can change those too. A changed one matters only if reads
             // now use another place than this write.
-            let elsewhere = match secrets.get(&item.key) {
-                Some(secret) => stored_elsewhere(cli, &config, &profiles, &item.key, secret)?,
-                None => None,
-            };
+            let elsewhere = stored_elsewhere(cli, &config, &profiles, &item.key, secret)?;
+            Ok((config, now, elsewhere))
+        };
+        // Prompts can stay open for long, so before each write, read the config
+        // again and stop if this secret or where it goes has changed
+        let read_again = || -> Result<Config> {
+            let (config, now, elsewhere) = current()?;
             if now != item.before || elsewhere.is_some() {
                 return Err(FnoxError::Config(format!(
                     "the config of '{}' changed while fnox was asking, so nothing more was written; run `{}` again with the value",
@@ -399,10 +389,12 @@ impl RenewCommand {
             }
             Ok(config)
         };
+        // The config as storing the value left it
+        let mut stored = None;
 
         if item.stored() {
             loop {
-                let config = match read_again(false) {
+                let config = match read_again() {
                     Ok(config) => config,
                     Err(err) => return give_up(err, can_retry),
                 };
@@ -429,11 +421,27 @@ impl RenewCommand {
             );
             // The new value is safe now, whatever happens to the pushes
             record_renewed(item, expires)?;
+            stored = Some(current()?.1);
         }
 
         let mut names: Vec<&str> = item.targets.iter().map(String::as_str).collect();
         loop {
-            if let Err(err) = read_again(item.stored()) {
+            let unchanged = match &stored {
+                None => read_again().map(drop),
+                // The stored value may be a newer one by now, and the targets
+                // must still be those from the start
+                Some(stored) => current().and_then(|(_, now, _)| {
+                    if now == *stored && routes(&now) == routes(&item.before) {
+                        return Ok(());
+                    }
+                    Err(FnoxError::Config(format!(
+                        "the config of '{}' changed after the value was stored; push the stored value with `{}`",
+                        item.key,
+                        command(cli, "push", &item.key)
+                    )))
+                }),
+            };
+            if let Err(err) = unchanged {
                 return give_up(err, can_retry);
             }
             let by_target = names
