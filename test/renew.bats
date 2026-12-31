@@ -665,7 +665,7 @@ TOML
 	assert_output --partial "|new"
 }
 
-@test "renew does not push a value again when the stored one was replaced after a failure" {
+@test "renew leaves a failed push of a stored value to fnox push" {
 	write_pass_config ''
 	sed -i.bak 's|url = |push = ["gh"], url = |' fnox.toml
 	cat >>fnox.toml <<'TOML'
@@ -674,17 +674,34 @@ TOML
 type = "github-actions"
 repo = "jdx/fnox"
 TOML
-	# Edits the entry as part of the push that fails
-	sed -i.bak 's|echo "HTTP 403: refused" >&2|sed "s/value = .mail./value = \\"newer\\"/" fnox.toml >edited.toml; mv edited.toml fnox.toml|' "$STUB_DIR/gh"
 
 	export STUB_FAIL=TOKEN STUB_RECOVERS=1
-	run in_terminal renew TOKEN -- "new" "=2099-01-01" "y"
+	run in_terminal renew TOKEN -- "new" "=2099-01-01"
 	assert_failure
-	assert_output --partial "Try the failed writes again?"
+	refute_output --partial "Try the failed writes again?"
 	assert_output --partial 'push the stored value with `fnox push TOKEN`'
-	[ ! -e "$STUB_LOG" ]
 	run cat fnox.toml
-	assert_output --partial 'value = "newer"'
+	assert_output --partial "2099-01-01"
+	assert_output --partial "revoke_old = true"
+
+	# It sends what is stored by then
+	echo newer >"$PASS_DIR/dev_mail"
+	assert_fnox_success push --force TOKEN
+	run cat "$STUB_LOG"
+	assert_output --partial "|newer"
+}
+
+@test "renew does not record a date when the provider changed while the value was stored" {
+	write_pass_config ''
+	sed -i.bak 's|cat >"$file"|cat >"$file"; sed "s,dev/,other/," fnox.toml >edited.toml; mv edited.toml fnox.toml|' "$STUB_DIR/pass"
+
+	run "$FNOX_BIN" renew TOKEN --expires 2099-01-01 <<<"new"
+	assert_failure
+	assert_output --partial "changed while fnox was storing it"
+	assert_output --partial 'run `fnox renew TOKEN` again'
+	run cat fnox.toml
+	assert_output --partial "other/"
+	refute_output --partial "2099-01-01"
 }
 
 @test "renew does not store a value again over an entry edited after a failure" {

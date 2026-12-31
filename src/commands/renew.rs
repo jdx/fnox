@@ -389,8 +389,6 @@ impl RenewCommand {
             }
             Ok(config)
         };
-        // The config as storing the value left it
-        let mut stored = None;
 
         if item.stored() {
             loop {
@@ -419,29 +417,36 @@ impl RenewCommand {
                 console::style("✓").green(),
                 console::style(&item.key).cyan()
             );
+            // Storing takes a moment, in which the config can change as well
+            let (now, elsewhere) = match current() {
+                Ok((_, now, elsewhere)) => (now, elsewhere),
+                Err(err) => return give_up(err, can_retry),
+            };
+            if place(&now) != place(&item.before) || elsewhere.is_some() {
+                let err = FnoxError::Config(format!(
+                    "where '{}' is stored changed while fnox was storing it; run `{}` again with the value",
+                    item.key,
+                    command(cli, "renew", &item.key)
+                ));
+                return give_up(err, can_retry);
+            }
             // The new value is safe now, whatever happens to the pushes
             record_renewed(item, expires)?;
-            stored = Some(current()?.1);
+            if routes(&now) != routes(&item.before) {
+                let err = FnoxError::Config(format!(
+                    "the push targets of '{}' changed while fnox was storing it; push the stored value with `{}`",
+                    item.key,
+                    command(cli, "push", &item.key)
+                ));
+                return give_up(err, can_retry);
+            }
         }
 
         let mut names: Vec<&str> = item.targets.iter().map(String::as_str).collect();
         loop {
-            let unchanged = match &stored {
-                None => read_again().map(drop),
-                // The stored value may be a newer one by now, and the targets
-                // must still be those from the start
-                Some(stored) => current().and_then(|(_, now, _)| {
-                    if now == *stored && routes(&now) == routes(&item.before) {
-                        return Ok(());
-                    }
-                    Err(FnoxError::Config(format!(
-                        "the config of '{}' changed after the value was stored; push the stored value with `{}`",
-                        item.key,
-                        command(cli, "push", &item.key)
-                    )))
-                }),
-            };
-            if let Err(err) = unchanged {
+            if !item.stored()
+                && let Err(err) = read_again()
+            {
                 return give_up(err, can_retry);
             }
             let by_target = names
@@ -452,9 +457,10 @@ impl RenewCommand {
             if failed.is_empty() {
                 break;
             }
-            // Only this process has the value, so offer to fix the cause (such as
-            // an expired login) before it is gone
-            if can_retry && confirm("Try the failed writes again?")? {
+            // Only this process has a value that fnox doesn't store, so offer to fix
+            // the cause (such as an expired login) before it is gone. A stored one
+            // could be replaced during the prompt, and `fnox push` reads it anew.
+            if can_retry && !item.stored() && confirm("Try the failed writes again?")? {
                 names.retain(|name| failed.iter().any(|(_, target)| target == name));
                 continue;
             }
@@ -561,6 +567,12 @@ fn snapshot(
     let targets: Vec<_> = names.iter().map(|name| targets.get(name)).collect();
     serde_json::to_value((&file, &profile, entry, providers, targets))
         .map_err(|err| FnoxError::Config(format!("Failed to read secret '{key}': {err}")))
+}
+
+/// The parts of a `snapshot` that decide where the value is stored: the file and
+/// profile of the entry, and the provider with its settings
+fn place(snapshot: &serde_json::Value) -> [&serde_json::Value; 3] {
+    [&snapshot[0], &snapshot[1], &snapshot[3]]
 }
 
 /// The part of a `snapshot` that decides where the value is pushed

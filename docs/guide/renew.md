@@ -39,7 +39,7 @@ A secret that does have a `provider` works too: fnox stores the new value there 
 5. records the new `expires` date in the file that defines the secret
 6. asks whether the old value is revoked
 
-If a target refuses the value, fnox offers to try the failed ones again, so you can fix the cause, such as an expired login, without creating another key. If you give up, the date stays as it was and the secret stays due, unless fnox stored the value itself. In that case, `fnox push KEY` finishes the job.
+If a target refuses the value, fnox offers to try the failed ones again, so you can fix the cause, such as an expired login, without creating another key. If you give up, the date stays as it was and the secret stays due. A value that fnox stores itself is already safe, so fnox doesn't ask, and `fnox push KEY` finishes the job.
 
 Name secrets to renew them before they are due, and preview with `--dry-run`:
 
