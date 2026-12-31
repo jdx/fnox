@@ -132,7 +132,7 @@ The limit belongs to a secret or lease. A rule for a different secret or lease i
 
 fnox holds the request in memory, checks it before it uses the credential, and then sends exactly the bytes it checked. Requests that no `graphql` rule covers are still passed on as they arrive. fnox refuses whatever it can't judge:
 
-- Anything but a `POST` with one JSON object as `application/json`: `GET` requests, query strings, forms, uploads, compressed bodies, and batches in an array
+- Anything but a `POST` with one JSON object as `application/json`: `GET` requests, query strings (also encoded in the path), an `X-Original-URL` or `X-Rewrite-URL` header, forms, uploads, compressed bodies, and batches in an array
 - JSON with a duplicate key, or with keys other than `query`, `variables`, `operationName`, and an empty `extensions`. This includes persisted queries, which name a document that is stored on the server.
 - Subscriptions, and a document with a syntax error, an undefined fragment, or two fragments with one name
 - Block strings (`"""`), backslashes, and unusual control characters or line breaks in the document, because servers may read them differently. Put such text in a variable.

@@ -185,34 +185,39 @@ fn endpoint_globs(paths: &[String]) -> Result<GlobSet> {
 /// if it is encoded too many times to tell. GitHub, for one, takes both
 /// `//x/graphql` and `/graphq%6C/..;/x` for `/graphql`.
 fn canonical_path(path: &str) -> Option<String> {
+    let path = fully_decoded(path)?;
+    if path.contains('\\') {
+        return None;
+    }
+    let path = path.strip_prefix('/').unwrap_or(&path);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if path.is_empty() {
+        return Some("/".to_string());
+    }
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        let segment = segment
+            .split([';', '?', '#', '\0'])
+            .next()
+            .unwrap_or_default()
+            .trim_matches(|c: char| c.is_whitespace() || c.is_control());
+        if matches!(segment, "" | "." | "..") {
+            return None;
+        }
+        segments.push(segment);
+    }
+    Some(format!("/{}", segments.join("/")))
+}
+
+/// `path` without any percent-encoding, or `None` if it has too many layers
+fn fully_decoded(path: &str) -> Option<String> {
     let mut path = path.to_string();
     for _ in 0..5 {
         let decoded = percent_decode(&path);
-        if decoded != path {
-            path = decoded;
-            continue;
+        if decoded == path {
+            return Some(path);
         }
-        if path.contains('\\') {
-            return None;
-        }
-        let path = path.strip_prefix('/').unwrap_or(&path);
-        let path = path.strip_suffix('/').unwrap_or(path);
-        if path.is_empty() {
-            return Some("/".to_string());
-        }
-        let mut segments = Vec::new();
-        for segment in path.split('/') {
-            let segment = segment
-                .split([';', '?', '#', '\0'])
-                .next()
-                .unwrap_or_default()
-                .trim_matches(|c: char| c.is_whitespace() || c.is_control());
-            if matches!(segment, "" | "." | "..") {
-                return None;
-            }
-            segments.push(segment);
-        }
-        return Some(format!("/{}", segments.join("/")));
+        path = decoded;
     }
     None
 }
@@ -290,6 +295,18 @@ impl GraphqlLimits<'_> {
             && !self.is_credential(query)
         {
             return Err(unreadable("its URL has a query string"));
+        }
+        // A server that decodes the path before it looks for one finds it here
+        match fully_decoded(url.path()) {
+            None => return Err(unreadable("its path is encoded too many times")),
+            Some(path) if path.contains('?') => {
+                return Err(unreadable("its path has an encoded query string"));
+            }
+            Some(_) => {}
+        }
+        // The path in there can have a query string too
+        if names_another_path(headers) {
+            return Err(unreadable("a header names another path"));
         }
         // Some servers don't tell `_` from `-` in a header's name
         let values = |wanted: &str| {

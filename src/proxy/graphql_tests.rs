@@ -473,7 +473,6 @@ async fn other_spellings_of_the_endpoint_are_limited_too() {
         "/graphql%20",
         "/graphql%2F",
         "/x%2F..%2Fgraphql",
-        "/%25252525252567raphql",
         // The first segment read as a host
         "//x/graphql",
         "//localhost/graphql",
@@ -483,7 +482,6 @@ async fn other_spellings_of_the_endpoint_are_limited_too() {
         "//graphql/..;/x",
         "/x//..;/graphql",
         "/x%5Cgraphql",
-        "/graphql%3Fx",
         "/graphql%23x",
         "/graphql%00x",
         "/graphql%3Bx",
@@ -503,11 +501,25 @@ async fn other_spellings_of_the_endpoint_are_limited_too() {
         let outcome = exchange(&rules, &request_to(target, "", b"anything")).await;
         assert_eq!(outcome.received.unwrap().1, b"anything", "{target}");
     }
+    // Another operation can be in the URL, so an allowed body isn't enough
+    let allowed = document("{ viewer }");
+    let hidden = "query=mutation%7BmergePullRequest%7D";
     for header in ["X-Original-URL", "x_rewrite_url"] {
-        let headers = format!("{JSON}{header}: /graphql\r\n");
-        let outcome = exchange(&rules, &request_to("/x", &headers, &merge)).await;
-        outcome.refused(403, MERGE);
+        let headers = format!("{JSON}{header}: /graphql?{hidden}\r\n");
+        for target in ["/graphql", "/x"] {
+            let request = request_to(target, &headers, &allowed);
+            let outcome = exchange(&rules, &request).await;
+            outcome.refused(403, "a header names another path");
+        }
     }
+    for mark in ["%3F", "%253f", "/%3F"] {
+        let target = format!("/graphql{mark}{hidden}");
+        let outcome = exchange(&rules, &request_to(&target, JSON, &allowed)).await;
+        outcome.refused(403, "an encoded query string");
+    }
+    let target = "/%25252525252567raphql";
+    let outcome = exchange(&rules, &request_to(target, JSON, &allowed)).await;
+    outcome.refused(403, "encoded too many times");
     // Reading is stopped too, if only the looser rule allows the method
     let get = "GET //x/graphql?query=%7Bviewer%7D HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer placeholder\r\n\r\n";
     let outcome = exchange(&rules, get.as_bytes()).await;
