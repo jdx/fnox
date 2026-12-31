@@ -384,7 +384,11 @@ impl RenewCommand {
             }
             // Another secret may go to the same place by now
             let plan = Plan::from([(item.key.clone(), item.targets.clone())]);
-            validate_plan(&plan, targets, &config.get_secrets(&profiles)?)?;
+            validate_plan(
+                &plan,
+                &config.get_targets(&profiles)?,
+                &config.get_secrets(&profiles)?,
+            )?;
             Ok(config)
         };
 

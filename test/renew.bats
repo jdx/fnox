@@ -765,8 +765,14 @@ repo = "jdx/fnox"
 A = { url = "https://example.com", expires = 2020-01-01, push = [{ target = "gh", name = "TOKEN" }] }
 B = { push = [{ target = "gh", name = "OTHER" }] }
 TOML
-	# Opening the page happens before the value is entered
-	printf '#!/bin/sh\nsed "s/OTHER/TOKEN/" fnox.toml >edited.toml; mv edited.toml fnox.toml\n' >"$STUB_DIR/xdg-open"
+	# Opening the page happens before the value is entered. The new target is
+	# another name for the same place.
+	cat >"$STUB_DIR/xdg-open" <<'STUB'
+#!/bin/sh
+sed 's/"gh", name = "OTHER"/"again", name = "TOKEN"/' fnox.toml >edited.toml
+printf '[targets.again]\ntype = "github-actions"\nrepo = "jdx/fnox"\n' >>edited.toml
+mv edited.toml fnox.toml
+STUB
 	cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
 
 	run in_terminal renew A -- "new" "=2099-01-01"
