@@ -1420,14 +1420,17 @@ fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, us
                 if !target.is_dir() {
                     pointers += 1;
                     protect.insert(target);
-                } else if linked.insert(target.clone()) {
+                } else {
                     // A link inside may lead to `modules` or `worktrees`,
-                    // which hold Git directories but are none.
+                    // which hold Git directories but are none. Another link
+                    // may have led here before and not have told.
                     if git_entry || holds_git_metadata(&target) {
                         git_dirs.insert(target.clone());
                     }
                     // The command can't add anything to other directories.
-                    if roots.iter().any(|root| target.starts_with(root)) {
+                    if roots.iter().any(|root| target.starts_with(root))
+                        && linked.insert(target.clone())
+                    {
                         dirs.push((target, true));
                     }
                 }
@@ -2794,6 +2797,32 @@ mod tests {
         assert!(protected("store/hooks/config"));
         // The Git directory of a submodule named `hooks`.
         assert!(!protected("store/hooks"));
+    }
+
+    #[test]
+    fn a_linked_git_dir_is_protected_whichever_link_is_found_first() {
+        // Of the writable roots, the last by name is scanned first.
+        for other in ["a", "z"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("project/store")).unwrap();
+            std::fs::create_dir_all(root.path().join("project/linked")).unwrap();
+            std::fs::create_dir_all(root.path().join(other).join(".git")).unwrap();
+            let link = |target: &str, path: PathBuf| {
+                std::os::unix::fs::symlink(target, root.path().join(path)).unwrap();
+            };
+            link("../store", "project/linked/.git".into());
+            link("../../project/store", Path::new(other).join(".git/modules"));
+            let config = ProxyConfig {
+                sandbox_allow_write: vec![format!("../{other}")],
+                ..Default::default()
+            };
+            let mut policy = project(root.path(), &[], &config);
+            protect_seatbelt_git(&mut policy).unwrap();
+            for path in ["store/hooks", "store/config"] {
+                let path = policy.cwd.join(path);
+                assert!(policy.read_only.contains(&path), "{other}: {path:?}");
+            }
+        }
     }
 
     #[test]
