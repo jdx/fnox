@@ -270,6 +270,7 @@ mod tests {
                 vercel,
                 "type = 'vercel'\nenvironments = ['preview']\nsensitive = true".into(),
             ),
+            (vercel, with(vercel, "scope = 'acme'")),
         ] {
             assert!(collide((a, "TOKEN"), (&b, "TOKEN")), "{a}\n{b}");
             assert!(!collide((a, "TOKEN"), (&b, "OTHER")), "{a}\n{b}");

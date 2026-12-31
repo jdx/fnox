@@ -59,15 +59,11 @@ impl Vercel {
 #[async_trait]
 impl PushTarget for Vercel {
     fn places(&self, name: &str) -> Vec<String> {
-        // One push writes to each environment
+        // One push writes to each environment. The project is always the linked
+        // one, whatever the scope.
         self.environments
             .iter()
-            .map(|env| {
-                format!(
-                    "Vercel {:?} {env} {:?}: {name}",
-                    self.scope, self.git_branch
-                )
-            })
+            .map(|env| format!("Vercel {env} {:?}: {name}", self.git_branch))
             .collect()
     }
 

@@ -371,6 +371,14 @@ impl RenewCommand {
             let elsewhere = stored_elsewhere(cli, &config, &profiles, &item.key, secret)?;
             Ok((config, now, elsewhere))
         };
+        // Another secret may go to the same place by now
+        let check_conflicts = |config: &Config| {
+            validate_plan(
+                &Plan::from([(item.key.clone(), item.targets.clone())]),
+                &config.get_targets(&profiles)?,
+                &config.get_secrets(&profiles)?,
+            )
+        };
         // Prompts can stay open for long, so before each write, read the config
         // again and stop if this secret or where it goes has changed
         let read_again = || -> Result<Config> {
@@ -382,13 +390,7 @@ impl RenewCommand {
                     command(cli, "renew", &item.key)
                 )));
             }
-            // Another secret may go to the same place by now
-            let plan = Plan::from([(item.key.clone(), item.targets.clone())]);
-            validate_plan(
-                &plan,
-                &config.get_targets(&profiles)?,
-                &config.get_secrets(&profiles)?,
-            )?;
+            check_conflicts(&config)?;
             Ok(config)
         };
 
@@ -420,8 +422,8 @@ impl RenewCommand {
                 console::style(&item.key).cyan()
             );
             // Storing takes a moment, in which the config can change as well
-            let (now, elsewhere) = match current() {
-                Ok((_, now, elsewhere)) => (now, elsewhere),
+            let (config, now, elsewhere) = match current() {
+                Ok(current) => current,
                 Err(err) => return give_up(err, can_retry),
             };
             if place(&now) != place(&item.before) || elsewhere.is_some() {
@@ -437,6 +439,14 @@ impl RenewCommand {
             if routes(&now) != routes(&item.before) {
                 let err = FnoxError::Config(format!(
                     "the push targets of '{}' changed while fnox was storing it; push the stored value with `{}`",
+                    item.key,
+                    command(cli, "push", &item.key)
+                ));
+                return give_up(err, can_retry);
+            }
+            if let Err(err) = check_conflicts(&config) {
+                let err = FnoxError::Config(format!(
+                    "{err}\n'{}' is stored but not pushed; after fixing this, push it with `{}`",
                     item.key,
                     command(cli, "push", &item.key)
                 ));
