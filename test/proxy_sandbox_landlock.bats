@@ -101,6 +101,16 @@ teardown() {
 	assert_output --partial "sandbox_allow_write"
 }
 
+@test "landlock sandbox refuses a repository's Git directory from a subdirectory" {
+	mkdir -p .git/hooks sub
+	for grant in .git .git/hooks; do
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/$grant\"]|" fnox.toml >sub/refused.toml
+		run env -C sub "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+	done
+}
+
 @test "landlock sandbox refuses a writable path inside a hidden one" {
 	mkdir -p secrets/cache
 	sed -i 's/^sandbox_deny_read = .*/sandbox_deny_read = ["decoy.txt", "secrets"]/; s/^sandbox_allow_write = .*/sandbox_allow_write = ["secrets\/cache"]/' fnox.toml
