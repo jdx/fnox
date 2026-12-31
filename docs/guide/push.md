@@ -54,6 +54,8 @@ Pushed 2 of 2
 
 The name at the target is the fnox key. fnox pushes the value as `fnox get` would return it, after `json_path` and `line` are applied.
 
+A secret can also list targets without having a `provider` or a `value`. `fnox push` has no value for it then, but [`fnox renew`](/guide/renew) asks you for one and writes it to the targets without keeping a copy.
+
 Narrow a push with key names and `--target`:
 
 ```sh

@@ -96,3 +96,69 @@ EOF
 	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f target/target-name"
 	assert_file_contains fnox.toml 'value = "target-name"'
 }
+
+@test "fnox set reuses the remote key of a secret on the default provider" {
+	cat >fnox.toml <<EOF
+default_provider = "pass"
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+TOKEN = { value = "shared/mail" }
+EOF
+
+	run "$FNOX_BIN" set TOKEN "updated-value"
+	assert_success
+	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f shared/mail"
+	assert_file_contains fnox.toml 'value = "shared/mail"'
+}
+
+@test "fnox renew reuses the remote key of a secret that names no provider" {
+	cat >fnox.toml <<EOF
+default_provider = "pass"
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+TOKEN = { value = "shared/mail" }
+EOF
+
+	run "$FNOX_BIN" renew TOKEN --expires 2099-01-01 <<<"renewed-value"
+	assert_success
+	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f shared/mail"
+	assert_file_contains fnox.toml 'value = "shared/mail"'
+}
+
+@test "fnox set --provider does not use a plain value as the remote key" {
+	cat >fnox.toml <<EOF
+default_provider = "pass"
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+TOKEN = { value = "plain-text" }
+EOF
+
+	run "$FNOX_BIN" set TOKEN "updated-value" --provider pass
+	assert_success
+	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f TOKEN"
+}
+
+@test "fnox set ignores a broken default provider for a secret that names its own" {
+	cat >fnox.toml <<EOF
+default_provider = "gone"
+
+[providers.pass]
+type = "password-store"
+
+[secrets]
+TOKEN = { provider = "pass", value = "custom-name" }
+EOF
+
+	run "$FNOX_BIN" set TOKEN "updated-value"
+	assert_success
+	assert_file_contains "$PASS_ARGS_FILE" "insert -m -f custom-name"
+}

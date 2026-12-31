@@ -29,17 +29,19 @@ impl From<EnvFlag> for config::EnvMode {
     }
 }
 
-/// Resolve a remote key without carrying a reference across providers.
+/// Resolve a remote key without carrying a reference across providers. As in a
+/// read, `default_provider` holds the value of a secret that names no provider.
 fn resolve_remote_key_name<'a>(
     key: &'a str,
     key_name: Option<&'a str>,
     existing_secret: Option<&'a config::SecretConfig>,
+    default_provider: Option<&str>,
     provider_name: &str,
 ) -> &'a str {
     key_name
         .or_else(|| {
             existing_secret
-                .filter(|secret| secret.provider() == Some(provider_name))
+                .filter(|secret| secret.provider().or(default_provider) == Some(provider_name))
                 .and_then(config::SecretConfig::value)
         })
         .unwrap_or(key)
@@ -68,13 +70,13 @@ impl Stored {
 fn expires_reminder(key: &str, expires: Expires, write_profile: &str, target: &Path) -> String {
     format!(
         "{key} still records expires = {expires} from the old value; record the new value's date with `{}`",
-        set_command(key, write_profile, target)
+        set_command(key, write_profile, target, "<date>")
     )
 }
 
-/// `fnox set KEY --expires <date>` with the flags that write `write_profile`'s
+/// `fnox set KEY --expires DATE` with the flags that write `write_profile`'s
 /// entry in `target`, run from the current directory
-fn set_command(key: &str, write_profile: &str, target: &Path) -> String {
+pub(crate) fn set_command(key: &str, write_profile: &str, target: &Path, date: &str) -> String {
     use crate::shell::posix_quote;
     let mut command = "fnox".to_string();
     // A bare command writes the default profile only when FNOX_PROFILE selects
@@ -100,7 +102,7 @@ fn set_command(key: &str, write_profile: &str, target: &Path) -> String {
         }
         command.push_str(" set");
     }
-    command.push_str(&format!(" {} --expires <date>", posix_quote(key)));
+    command.push_str(&format!(" {} --expires {date}", posix_quote(key)));
     command
 }
 
@@ -842,10 +844,22 @@ impl SetCommand {
                             provider_name
                         );
 
+                        // With `--provider`, a value without one may be plain
+                        // text that is moving there, so it is not a reference
+                        let names_provider = self.provider.is_some()
+                            || existing_secret
+                                .as_ref()
+                                .is_some_and(|secret| secret.provider().is_some());
+                        let default_provider = if names_provider {
+                            None
+                        } else {
+                            config.get_default_provider(&write_profile_stack)?
+                        };
                         let key_name = resolve_remote_key_name(
                             self.key(),
                             self.key_name.as_deref(),
                             existing_secret.as_ref(),
+                            default_provider.as_deref(),
                             provider_name,
                         );
 
@@ -1308,7 +1322,13 @@ mod tests {
         let existing = secret("gcp", "existing-name");
 
         assert_eq!(
-            resolve_remote_key_name("ENV_NAME", Some("explicit-name"), Some(&existing), "gcp"),
+            resolve_remote_key_name(
+                "ENV_NAME",
+                Some("explicit-name"),
+                Some(&existing),
+                None,
+                "gcp"
+            ),
             "explicit-name"
         );
     }
@@ -1318,8 +1338,23 @@ mod tests {
         let existing = secret("gcp", "existing-name");
 
         assert_eq!(
-            resolve_remote_key_name("ENV_NAME", None, Some(&existing), "gcp"),
+            resolve_remote_key_name("ENV_NAME", None, Some(&existing), None, "gcp"),
             "existing-name"
+        );
+    }
+
+    #[test]
+    fn remote_key_name_reuses_existing_value_of_the_default_provider() {
+        let mut existing = secret("gcp", "existing-name");
+        existing.set_provider(None);
+
+        assert_eq!(
+            resolve_remote_key_name("ENV_NAME", None, Some(&existing), Some("gcp"), "gcp"),
+            "existing-name"
+        );
+        assert_eq!(
+            resolve_remote_key_name("ENV_NAME", None, Some(&existing), Some("aws"), "gcp"),
+            "ENV_NAME"
         );
     }
 
@@ -1328,7 +1363,7 @@ mod tests {
         let existing = secret("aws", "existing-name");
 
         assert_eq!(
-            resolve_remote_key_name("ENV_NAME", None, Some(&existing), "gcp"),
+            resolve_remote_key_name("ENV_NAME", None, Some(&existing), None, "gcp"),
             "ENV_NAME"
         );
     }

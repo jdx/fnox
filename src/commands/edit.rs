@@ -523,7 +523,7 @@ impl EditCommand {
     /// The config to encrypt a value with when it is stored in `path`: the providers
     /// that file sees, not ones the current directory overrides (say, with other age
     /// recipients), or the value is unreadable wherever that file is used alone.
-    fn config_for_file(cli: &Cli, config: Config, path: &Path) -> Result<Config> {
+    pub(crate) fn config_for_file(cli: &Cli, config: Config, path: &Path) -> Result<Config> {
         // The global config is the base of every project
         if path == Config::global_config_path() {
             return Config::load_smart(path);

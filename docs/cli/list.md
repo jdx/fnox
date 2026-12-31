@@ -20,7 +20,7 @@ Prints a table of the secrets in the merged config: each key, where its value co
 - **`-V --values`** — Resolve and show each secret's value
 - **`--due`** — Show only secrets whose `expires` date is due, soonest first
 
-  A secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed.
+  A secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed. Secrets whose old value still has to be revoked are shown as well.
 
 - **`-h --help`** — Print help
 

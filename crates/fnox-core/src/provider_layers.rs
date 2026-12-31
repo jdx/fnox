@@ -189,6 +189,51 @@ impl ProviderLayer {
     }
 }
 
+/// Resolve a literal path, and note the file that a path from a secret starts at
+fn anchor(value: &mut Value, source: Option<&Path>) {
+    match value {
+        Value::Object(_) => {
+            *value = serde_json::json!({ "path": value.take(), "declared_in": source });
+        }
+        value => absolutize(value, source),
+    }
+}
+
+/// The settings of `config` for comparing them between directories: equal ones
+/// name the same files. Every relative path is resolved against the file that
+/// declares it, and a path that comes from a secret names that file.
+pub(crate) fn comparable_settings(
+    config: &ProviderConfig,
+    source: Option<&Path>,
+    layer: Option<&ProviderLayer>,
+) -> Result<Value> {
+    let mut settings = serde_json::to_value(config).map_err(invalid)?;
+    let Value::Object(table) = &mut settings else {
+        return Ok(settings);
+    };
+    let kind = table
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    for (key, value) in table.iter_mut() {
+        match value {
+            Value::Object(identities) if key == "identities" => {
+                for (name, path) in identities {
+                    let declared = layer.and_then(|layer| layer.identity_source(name));
+                    anchor(path, declared.map(PathBuf::as_path).or(source));
+                }
+            }
+            value if is_path_field(&kind, key, value) => {
+                let declared = layer.and_then(|layer| layer.field_source(key));
+                anchor(value, declared.map(PathBuf::as_path).or(source));
+            }
+            _ => {}
+        }
+    }
+    Ok(settings)
+}
+
 fn is_empty_list(value: &Value) -> bool {
     value.as_array().is_some_and(Vec::is_empty)
 }

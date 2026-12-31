@@ -49,6 +49,7 @@ pub struct ListCommand {
     ///
     /// A secret is due from `expires_warn_days` before its date, 14 unless the
     /// secret or the config sets it, and stays due once the date has passed.
+    /// Secrets whose old value still has to be revoked are shown as well.
     #[usage(long)]
     pub due: bool,
 }
@@ -58,6 +59,8 @@ pub struct ListCommand {
 struct Due<'a> {
     today: NaiveDate,
     config: &'a Config,
+    /// The `--config` value, for the commands that are suggested
+    config_path: &'a std::path::Path,
 }
 
 impl Due<'_> {
@@ -179,14 +182,15 @@ impl ListCommand {
         let due = Due {
             today: fnox_core::expiry::today(),
             config: &config,
+            config_path: &cli.config,
         };
 
         // Preserve insertion order from IndexMap
         let mut keys: Vec<_> = profile_secrets.keys().collect();
         if self.due {
             keys.retain(|key| {
-                due.status(&profile_secrets[*key])
-                    .is_some_and(ExpiryStatus::is_due)
+                let secret = &profile_secrets[*key];
+                secret.revoke_old || due.status(secret).is_some_and(ExpiryStatus::is_due)
             });
             keys.sort_by_key(|key| profile_secrets[*key].expires);
         }
@@ -473,15 +477,25 @@ impl ListCommand {
         // The table shows the date; say what to do about the ones that are due
         for key in keys {
             let entry = &profile_secrets[*key];
+            let flags =
+                fnox_core::expiry::entry_flags(due.config_path, entry.source_profile.as_deref());
             if let Some((_, message)) = fnox_core::expiry::warning(
                 key,
                 entry.expires,
                 entry.url.as_deref(),
-                entry.source_profile.as_deref(),
+                &flags,
+                entry.has_value(),
                 due.today,
                 due.config.expires_warn_days(entry),
             ) {
                 eprintln!("{} {}", console::style("warning:").yellow().bold(), message);
+            }
+            if entry.revoke_old {
+                eprintln!(
+                    "{} {}",
+                    console::style("warning:").yellow().bold(),
+                    fnox_core::expiry::revoke_reminder(key, entry.url.as_deref(), &flags,)
+                );
             }
         }
         Ok(())

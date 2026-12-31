@@ -10,6 +10,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 /// How many days before `expires` fnox starts warning, unless the config sets
@@ -167,13 +168,15 @@ pub fn today() -> NaiveDate {
 }
 
 /// The warning for a secret whose `expires` date is due, with what to do about it.
-/// It takes only the entry's date, `url` and profile, never the entry itself, so
-/// the message can't carry the secret's value.
+/// It takes only the entry's date, `url` and whether fnox holds a value for it,
+/// never the entry itself, so the message can't carry the secret's value. `flags`
+/// are the `command_flags` that select the entry.
 pub fn warning(
     name: &str,
     expires: Option<Expires>,
     url: Option<&str>,
-    source_profile: Option<&str>,
+    flags: &str,
+    has_value: bool,
     today: NaiveDate,
     warn_days: u32,
 ) -> Option<(ExpiryStatus, String)> {
@@ -182,23 +185,56 @@ pub fn warning(
     if !status.is_due() {
         return None;
     }
-    // `fnox set` writes to the default profile unless told otherwise
-    let profile = source_profile
-        .filter(|profile| *profile != "default")
-        .map(|profile| format!(" -P {profile}"))
-        .unwrap_or_default();
     let hint = match url {
+        // `fnox set` would start storing a value that so far lives elsewhere
+        _ if !has_value => format!("renew it with `fnox{flags} renew {name}`"),
         Some(url) => format!(
-            "create a new value at {url} and store it with `fnox{profile} set {name} --open --expires <date>`"
+            "create a new value at {url} and store it with `fnox{flags} set {name} --open --expires <date>`"
         ),
         // `--expires` alone only changes the date; `fnox set` with no value
         // prompts for one and then reminds about the date
-        None => format!("store a new value with `fnox{profile} set {name}`"),
+        None => format!("store a new value with `fnox{flags} set {name}`"),
     };
     Some((
         status,
         format!("Secret '{name}' {} ({expires}); {hint}", status.describe()),
     ))
+}
+
+/// The reminder that a secret's previous value may still work
+pub fn revoke_reminder(name: &str, url: Option<&str>, flags: &str) -> String {
+    let place = url.map(|url| format!(" at {url}")).unwrap_or_default();
+    format!(
+        "The old value of '{name}' may still work; revoke it{place}, then run `fnox{flags} renew {name} --revoked`"
+    )
+}
+
+/// The flags that make a suggested command use the config file `config` (the
+/// `--config` value) and `profiles`, each with a leading space
+pub fn command_flags<'a>(config: &Path, profiles: impl IntoIterator<Item = &'a str>) -> String {
+    let quote = |value: &str| match shlex::try_quote(value) {
+        Ok(quoted) => quoted.into_owned(),
+        Err(_) => value.to_string(),
+    };
+    let mut flags = String::new();
+    if config != Path::new(crate::config::DEFAULT_CONFIG_FILENAME) {
+        flags.push_str(&format!(" -c {}", quote(&config.to_string_lossy())));
+    }
+    let profiles: Vec<&str> = profiles.into_iter().collect();
+    // Without `-P`, FNOX_PROFILE decides
+    let bare = &*crate::env::FNOX_PROFILE;
+    let selects_default = bare.is_empty() || *bare == ["default"];
+    if profiles != ["default"] || !selects_default {
+        for profile in profiles {
+            flags.push_str(&format!(" -P {}", quote(profile)));
+        }
+    }
+    flags
+}
+
+/// The `command_flags` for the entry that `source_profile` defines
+pub fn entry_flags(config: &Path, source_profile: Option<&str>) -> String {
+    command_flags(config, [source_profile.unwrap_or("default")])
 }
 
 #[cfg(test)]
