@@ -89,6 +89,92 @@ paths = [
 
 Globs are case-sensitive, so write `%2F` the way your client does.
 
+### GraphQL operations
+
+A GraphQL API has one path for everything, so `methods` and `paths` can't tell reading from writing. Set `graphql` on a rule to list the top-level fields that a request may use. This lets an agent create a pull request on GitHub, but not merge it:
+
+```toml
+[[proxy.rules]]
+secret = "GITHUB_TOKEN"
+domain = "api.github.com"
+methods = ["POST"]
+paths = ["/graphql"]
+graphql = { queries = ["__type", "repository", "viewer"], mutations = ["createPullRequest"] }
+```
+
+`gh pr merge` then fails with `GraphQL mutation 'mergePullRequest' is not allowed`, and nothing is sent to GitHub.
+
+- **A list that is empty or missing allows nothing.** This is the opposite of `methods` and `paths`. `"*"` allows every field, so `queries = ["*"]` allows all reads.
+- **`paths` is required.** Name only the GraphQL endpoint there.
+- **Names are the real ones**, as in the API's documentation. An alias doesn't change them. Case matters.
+- **All operations in a request count**, including those that `operationName` doesn't select, and fields with `@skip` or `@include`.
+
+::: warning Limit the other ways to do the same
+This setting covers only GraphQL. On GitHub, `PUT /repos/*/*/pulls/*/merge` merges a pull request too, `PUT /repos/*/*/contents/**` commits to a branch, and so does a `git push`. Allow REST writes one path at a time, as in the [example for `gh`](#example-for-gh), and not with `/repos/**`.
+:::
+
+#### What it can't limit
+
+- **Repositories.** GitHub's mutations name what they change by an opaque ID, and a query can follow links from one repository to another. fnox can't tell which repository a request is about. Only the token's own access limits that, so use one for just the repositories you mean.
+- **What is inside an allowed field.** `updatePullRequest` can change a title, close the pull request, or change its base branch. A query for `repository` can read everything the token can in any repository.
+
+#### How rules combine
+
+Other rules for the same credential can't loosen the limit:
+
+- It covers the endpoint for every method, also if another rule allows more, such as `GET` on every path.
+- It covers other spellings of the endpoint. GitHub also answers GraphQL at `/GRAPHQL`, `/graphq%6C`, `/graphql/x` and `//x/graphql`, which a rule with broad `paths` would let through. For the same reason, a path that servers could read in several ways counts as the endpoint: one with an empty segment (`//`), a `..` segment, or a backslash, also if encoded. If the API has a second endpoint with another name or host, limit that one too.
+- If several rules with `graphql` cover the endpoint, a request must be allowed by **each** of them. To allow more, extend the one list.
+
+The limit belongs to a secret or lease. A rule for a different secret or lease isn't affected, so give it a `graphql` setting of its own. A request without any placeholder must pass every limit for the endpoint. With `fnox proxy serve`, it also belongs to the [machines](/guide/shared-proxy) of its rule: a machine that only a looser rule names has no limit.
+
+#### What is refused
+
+fnox holds the request in memory, checks it before it uses the credential, and then sends exactly the bytes it checked. Requests that no `graphql` rule covers are still passed on as they arrive. fnox refuses whatever it can't judge:
+
+- Anything but a `POST` with one JSON object as `application/json`: `GET` requests, query strings, forms, uploads, compressed bodies, and batches in an array
+- JSON with a duplicate key, or with keys other than `query`, `variables`, `operationName`, and an empty `extensions`. This includes persisted queries, which name a document that is stored on the server.
+- Subscriptions, and a document with a syntax error, an undefined fragment, or two fragments with one name
+- Block strings (`"""`), backslashes, and unusual control characters or line breaks in the document, because servers may read them differently. Put such text in a variable.
+- A body over 1 MiB, or `max_body_bytes` if that is smaller, a document with more than 20,000 tokens, and nesting deeper than 100 levels
+
+The [audit log](/guide/audit) names the operations of each request that was sent, such as `graphql=(mutation createPullRequest)`, and the operation that a refusal was about. It never has the document or its variables.
+
+#### Example for gh
+
+With these rules, `gh` can read everything the token can, create pull requests, and comment, but not merge:
+
+```toml
+[[proxy.rules]]
+secret = "GITHUB_TOKEN"
+domain = "api.github.com"
+methods = ["GET"]
+
+[[proxy.rules]]
+secret = "GITHUB_TOKEN"
+domain = "api.github.com"
+methods = ["POST"]
+paths = ["/graphql"]
+graphql = { queries = ["__type", "repository", "viewer"], mutations = ["createPullRequest", "addComment"] }
+```
+
+These are the fields that `gh` 2.108.0 sends. Another version may send others; the refusal names the one that is missing.
+
+| Command                      | Queries                | Mutations                                                                     |
+| ---------------------------- | ---------------------- | ----------------------------------------------------------------------------- |
+| `gh pr view`                 | `repository`           |                                                                               |
+| `gh pr checks`               | `__type`, `repository` |                                                                               |
+| `gh pr create`               | `repository`           | `createPullRequest`                                                           |
+| `gh pr create --label`       | `repository`           | also `updatePullRequest`                                                      |
+| `gh pr create --assignee`    | `repository`           | also `replaceActorsForAssignable`                                             |
+| `gh pr create --reviewer`    | `repository`           | also `requestReviewsByLogin`                                                  |
+| `gh pr edit --title`         | `repository`           | `updatePullRequest`                                                           |
+| `gh pr comment`              | `repository`           | `addComment`                                                                  |
+| `gh pr merge`                | `__type`, `repository` | `mergePullRequest`, or `enablePullRequestAutoMerge` with `--auto` if it waits |
+| `gh pr merge --disable-auto` | `__type`, `repository` | `disablePullRequestAutoMerge`                                                 |
+
+`gh pr create` also asks for `viewer` when it has to ask you where to push the branch. Mutations that can change a branch without `mergePullRequest` include `createCommitOnBranch`, `updateRef`, `updateRefs`, `mergeBranch`, and `enqueuePullRequest`.
+
 ### Secrets in the query string
 
 Some APIs take the key as a query parameter. Use `query` instead of `header` to name the parameter:
@@ -292,7 +378,7 @@ With strict egress, the destination host must also be in `allow_domains`, so lis
 
 - Substitution happens in one HTTP header or one query parameter per rule. A header can hold a [Basic login](#basic-logins), but fnox looks inside no other encoding. Request bodies and the URL path are never rewritten.
 - Matched hosts must use HTTPS on port 443. Plain `http://` requests are refused.
-- Intercepted traffic uses HTTP/1.1. Request bodies can have a `Content-Length` or be chunked. They are passed on as they arrive, not held in memory, and have no size limit unless you set `max_body_bytes` under `[proxy]`. A request over the limit gets `413 Content Too Large`; if it is chunked, the server may already have received the start of it, but never a complete request. If the server has already begun to answer by then, the client gets that answer instead, and the rest of the upload is dropped. HTTP trailers are dropped. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
+- Intercepted traffic uses HTTP/1.1. Request bodies can have a `Content-Length` or be chunked. They are passed on as they arrive, not held in memory (except for [GraphQL rules](#graphql-operations)), and have no size limit unless you set `max_body_bytes` under `[proxy]`. A request over the limit gets `413 Content Too Large`; if it is chunked, the server may already have received the start of it, but never a complete request. If the server has already begun to answer by then, the client gets that answer instead, and the rest of the upload is dropped. HTTP trailers are dropped. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
 - Domains are exact, except for a leading `*.` that matches one subdomain label.
 - The program must honor the standard proxy and CA environment variables.
 

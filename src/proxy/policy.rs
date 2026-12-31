@@ -26,6 +26,15 @@ impl Source {
         }
     }
 
+    /// Whether both are one secret, or credentials of one lease
+    pub(super) fn is_same_credential(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Secret(a), Self::Secret(b)) => a == b,
+            (Self::Lease { lease: a, .. }, Self::Lease { lease: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
     /// How a `proxied request` audit line names it
     pub(super) fn label(&self) -> String {
         match self {
@@ -95,6 +104,7 @@ pub(super) struct PreparedRule {
     pub(super) methods: HashSet<String>,
     pub(super) paths: Option<GlobSet>,
     pub(super) allow_encoded_slashes: bool,
+    pub(super) graphql: Option<GraphqlLimit>,
     pub(super) placeholder: String,
 }
 
@@ -134,6 +144,7 @@ impl AuditSink {
             domain: "x".into(),
             path: "/".into(),
             injected: Vec::new(),
+            graphql: Vec::new(),
             refused: None,
             client: None,
         })
@@ -447,6 +458,7 @@ impl ProxyPolicy {
                 domain: destination.to_string(),
                 path: path.clone().unwrap_or_default(),
                 injected: Vec::new(),
+                graphql: Vec::new(),
                 refused: Some(reason.to_string()),
                 client: client.cloned(),
             })
@@ -466,12 +478,14 @@ impl ProxyPolicy {
         domain: &str,
         path: &str,
         injected: &[String],
+        graphql: &[String],
         client: Option<&AuditClient>,
     ) {
         if !self.audit {
             return;
         }
         let redactions = self.redactions();
+        let graphql = &self.redacted(graphql)[..];
         let path = &redact_string(path, &redactions);
         let recorded = self.audit_log.get().is_some_and(|sink| {
             sink.record(fnox_core::audit::AuditRequest {
@@ -479,15 +493,26 @@ impl ProxyPolicy {
                 domain: domain.to_string(),
                 path: path.to_string(),
                 injected: injected.to_vec(),
+                graphql: graphql.to_vec(),
                 refused: None,
                 client: client.cloned(),
             })
         });
+        // Left out of the line if no rule limits them
+        let operations = (!graphql.is_empty()).then(|| tracing::field::debug(graphql));
         if recorded {
-            tracing::debug!(target: "fnox::proxy", method, domain, path, injected = ?injected, "proxied request");
+            tracing::debug!(target: "fnox::proxy", method, domain, path, injected = ?injected, graphql = operations, "proxied request");
         } else {
-            tracing::info!(target: "fnox::proxy", method, domain, path, injected = ?injected, "proxied request");
+            tracing::info!(target: "fnox::proxy", method, domain, path, injected = ?injected, graphql = operations, "proxied request");
         }
+    }
+
+    fn redacted(&self, texts: &[String]) -> Vec<String> {
+        let redactions = self.redactions();
+        texts
+            .iter()
+            .map(|text| redact_string(text, &redactions))
+            .collect()
     }
 
     /// As [`Self::audit_proxied`], but for a request to `fnox proxy serve`,
@@ -498,6 +523,7 @@ impl ProxyPolicy {
         domain: &str,
         path: &str,
         injected: &[String],
+        graphql: &[String],
         client: &AuditClient,
     ) -> bool {
         let Some(sink) = self.audit_log.get() else {
@@ -508,6 +534,7 @@ impl ProxyPolicy {
             domain: domain.to_string(),
             path: redact_string(path, &self.redactions()),
             injected: injected.to_vec(),
+            graphql: self.redacted(graphql),
             refused: None,
             client: Some(client.clone()),
         };

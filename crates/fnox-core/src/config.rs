@@ -1125,6 +1125,11 @@ pub struct ProxyRule {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_encoded_slashes: bool,
 
+    /// Allow only these GraphQL operations at the endpoint in `paths`, which is
+    /// then required. Without it, a rule allows any operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphql: Option<ProxyGraphql>,
+
     /// Machines `fnox proxy serve` applies this rule to, by the names given to
     /// `fnox proxy accept`. Required there; other commands ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1134,6 +1139,22 @@ pub struct ProxyRule {
     /// omitted. `fnox proxy serve` requires one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+}
+
+/// The GraphQL operations a proxy rule allows, by their top-level fields. A
+/// request is refused if it has any other, or if fnox can't tell.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyGraphql {
+    /// Top-level fields allowed in queries, such as `repository`. `"*"` allows
+    /// every one, and an empty list none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<String>,
+
+    /// Top-level fields allowed in mutations, such as `createPullRequest`.
+    /// `"*"` allows every one, and an empty list none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mutations: Vec<String>,
 }
 
 impl ProxyRule {
@@ -5779,6 +5800,7 @@ inherits = []
             methods: Vec::new(),
             paths: Vec::new(),
             allow_encoded_slashes: false,
+            graphql: None,
             placeholder: None,
         }
     }

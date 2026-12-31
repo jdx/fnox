@@ -39,6 +39,9 @@ mod ca;
 mod destination;
 #[cfg(all(test, unix))]
 mod git_tests;
+mod graphql;
+#[cfg(test)]
+mod graphql_tests;
 mod handle;
 mod leases;
 #[cfg(unix)]
@@ -69,6 +72,7 @@ mod values;
 
 use ca::*;
 use destination::*;
+use graphql::*;
 use handle::*;
 use leases::*;
 use policy::*;

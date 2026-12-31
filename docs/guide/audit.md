@@ -49,6 +49,8 @@ While `fnox proxy run` is active, each request it serves or refuses is also appe
 
 A refused request has `"refused": "<reason>"` and an empty `injected`. `request` never holds headers, bodies, query strings, or values. `fnox audit --command proxy` lists these entries, and `--secret NAME` matches a request that injected `NAME`.
 
+If a rule [limits GraphQL operations](/guide/proxy#graphql-operations), the entry of a request that was sent also names them, as in `"graphql": ["mutation createPullRequest"]`.
+
 Requests to `fnox proxy serve` also have a `client` object, which `fnox audit` prints after the injected secrets:
 
 ```json

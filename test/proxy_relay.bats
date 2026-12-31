@@ -105,6 +105,40 @@ relayed_git() {
 	assert_not_exists "$RELAY"
 }
 
+@test "proxy relay lets gh use only the GraphQL operations a rule allows" {
+	command -v gh >/dev/null || skip "gh not installed"
+	# gh sends GraphQL here for a host other than github.com
+	cat >>fnox.toml <<CONFIG
+
+[[proxy.rules]]
+secret = "API_TOKEN"
+placeholder = "placeholder-token"
+domain = "localhost"
+paths = ["/api/graphql"]
+graphql = { queries = ["viewer"], mutations = ["createPullRequest"] }
+machines = ["buildbox"]
+CONFIG
+	start_sshd buildbox
+	start_serve
+	start_relay "connected to"
+	mkdir gh
+	echo "http_unix_socket: $RELAY" >gh/config.yml
+	graphql() {
+		limit 20 env GH_CONFIG_DIR="$TEST_TEMP_DIR/gh" GH_HOST=localhost GH_ENTERPRISE_TOKEN=placeholder-token \
+			gh api graphql -f query="$1"
+	}
+	run graphql "mutation { createPullRequest(input: {}) { clientMutationId } }"
+	assert_failure
+	assert_output --partial "HTTP 502"
+	run graphql "mutation { createPullRequest: mergePullRequest(input: {}) { clientMutationId } }"
+	assert_failure
+	assert_output --partial "GraphQL mutation 'mergePullRequest' is not allowed"
+	assert_output --partial "HTTP 403"
+	run "$FNOX_BIN" audit --limit 100
+	assert_output --partial "injected=API_TOKEN  graphql=(mutation createPullRequest)  machine=buildbox"
+	assert_output --partial "refused: GraphQL mutation 'mergePullRequest' is not allowed  machine=buildbox"
+}
+
 @test "proxy relay says when the proxy is down, and connects again by itself" {
 	start_sshd buildbox
 	start_relay "is not answering"

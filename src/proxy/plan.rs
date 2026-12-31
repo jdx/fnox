@@ -317,6 +317,7 @@ pub(super) fn prepare_rules(
                 .collect(),
             paths: compile_paths(&rule.paths)?,
             allow_encoded_slashes: rule.allow_encoded_slashes,
+            graphql: GraphqlLimit::for_rule(rule)?,
             placeholder,
         });
     }
@@ -504,6 +505,7 @@ pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
         })?;
     }
     compile_paths(&rule.paths)?;
+    GraphqlLimit::for_rule(rule)?;
     Ok(())
 }
 

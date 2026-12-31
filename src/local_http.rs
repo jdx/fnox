@@ -111,11 +111,7 @@ where
         return Err(http_error("chunked request bodies are not supported here"));
     }
     let mut incoming = BodyReader::new(reader, head.framing, Some(max_body as u64));
-    incoming.check_length()?;
-    let mut body = Vec::new();
-    while let Some(piece) = incoming.next().await? {
-        body.extend(piece);
-    }
+    let body = incoming.read_all().await?;
     Ok(HttpRequest {
         method: head.method,
         target: head.target,
@@ -246,6 +242,12 @@ impl<R: AsyncBufRead + Unpin> BodyReader<R> {
         }
     }
 
+    /// Accepts a body of at most `limit` bytes from here on, or fewer if that
+    /// was the limit already
+    pub(crate) fn lower_limit(&mut self, limit: u64) {
+        self.limit = Some(self.limit.map_or(limit, |current| current.min(limit)));
+    }
+
     /// Lets a body that is only read to be dropped be any size
     pub(crate) fn lift_limit(&mut self) {
         self.limit = None;
@@ -271,6 +273,16 @@ impl<R: AsyncBufRead + Unpin> BodyReader<R> {
         self.reader.consume(size);
         self.remaining -= size as u64;
         Ok(Some(piece))
+    }
+
+    /// The whole body, or an error without reading further than its limit
+    pub(crate) async fn read_all(&mut self) -> Result<Vec<u8>, HttpReadError> {
+        self.check_length()?;
+        let mut body = Vec::new();
+        while let Some(piece) = self.next().await? {
+            body.extend(piece);
+        }
+        Ok(body)
     }
 
     /// Reads up to the next chunk's data. False if the body is complete.

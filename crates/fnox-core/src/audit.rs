@@ -48,6 +48,10 @@ pub struct AuditRequest {
     /// Secrets (or `lease:<name>`) injected into the request.
     #[serde(default)]
     pub injected: Vec<String>,
+    /// The GraphQL operations in the request, such as `query repository`, if a
+    /// rule limits them. Never the document or its variables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphql: Vec<String>,
     /// Why the proxy turned the request away. `None` for a served request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
@@ -485,6 +489,7 @@ mod tests {
                 domain: "api.example.com".into(),
                 path: "/v1".into(),
                 injected: vec!["TOKEN".into()],
+                graphql: Vec::new(),
                 refused: None,
                 client: None,
             },
@@ -527,6 +532,7 @@ mod tests {
                 domain: "api.example.com".into(),
                 path: name.into(),
                 injected: vec!["TOKEN".into()],
+                graphql: Vec::new(),
                 refused: None,
                 client: None,
             };
@@ -566,6 +572,7 @@ mod tests {
                     domain: "api.example.com".into(),
                     path: "/".into(),
                     injected: Vec::new(),
+                    graphql: Vec::new(),
                     refused: None,
                     client: None,
                 },

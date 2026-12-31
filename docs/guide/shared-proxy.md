@@ -99,7 +99,9 @@ allow_encoded_slashes = true
 - **`allow_encoded_slashes`** lets `gh pr merge --delete-branch` and `gh pr close --delete-branch` delete the branch. `gh` writes a slash in that request as `%2F`, which a rule with `paths` refuses otherwise. An encoded slash can't take the request to another repository: see [encoded slashes](/guide/proxy#encoded-slashes-in-paths).
 
 ::: danger The rules can't limit GraphQL to a repository
-`gh pr create` and many other `gh` commands use `/graphql`. A request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
+`gh pr create` and many other `gh` commands use `/graphql`. With the rules above, a request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
+
+To allow only some operations, such as creating a pull request but not merging it, give `/graphql` a rule of its own with [`graphql`](/guide/proxy#graphql-operations). Then limit the REST paths too: `/repos/example/app/**` above also allows `PUT /repos/example/app/pulls/1/merge`.
 :::
 
 Then store the token. In the same directory, run this and paste the token when it asks:

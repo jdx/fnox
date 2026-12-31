@@ -87,7 +87,7 @@ impl AuditCommand {
                 );
             } else if let Some(r) = &e.request {
                 println!(
-                    "{}  {:<9} {} {}{}  {}{}  profile={}",
+                    "{}  {:<9} {} {}{}  {}{}{}  profile={}",
                     e.ts,
                     e.command,
                     printable(&r.method),
@@ -101,6 +101,11 @@ impl AuditCommand {
                         Some(reason) => format!("refused: {}", printable(reason)),
                         None if r.injected.is_empty() => "injected=-".to_string(),
                         None => format!("injected={}", r.injected.join(",")),
+                    },
+                    if r.graphql.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  graphql=({})", printable(&r.graphql.join(", ")))
                     },
                     r.client.as_ref().map(describe_client).unwrap_or_default(),
                     e.profile.join(",")

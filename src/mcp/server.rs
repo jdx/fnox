@@ -285,6 +285,7 @@ mod tests {
                 methods: vec![],
                 paths: vec![],
                 allow_encoded_slashes: false,
+                graphql: None,
                 placeholder: None,
             }],
             ..Default::default()
