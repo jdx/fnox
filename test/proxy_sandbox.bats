@@ -318,15 +318,21 @@ TOML
 	git commit -q --allow-empty -m init
 	git worktree add -q .worktrees/wt
 	git init -q nested
-	mkdir -p evil/.config evil/repo/.git
+	mkdir -p evil/.config evil/repo/.git shared/hooks
+	echo hook >hook.sh
+	ln -s ../../hook.sh shared/hooks/pre-push
+	ln -s shared alias
+	rm -rf .git/hooks
+	ln -s ../alias/hooks .git/hooks
 	echo "planted" | tee evil/.config/fnox.toml evil/repo/.git/config evil/config >/dev/null
 	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
 		for path in .git/config .git/config.worktree .git/commondir .git/hooks/pre-commit \
-			.git/worktrees/wt/commondir .worktrees/wt/.git nested/.git/config nested/.git/commondir; do
+			.git/worktrees/wt/commondir .worktrees/wt/.git nested/.git/config nested/.git/commondir \
+			hook.sh shared/hooks/pre-commit; do
 			(echo planted >"$path") 2>/dev/null && echo "ESCAPED write $path"
 			mv evil/config "$path" 2>/dev/null && echo "ESCAPED move to $path"
 		done
-		for dir in .git nested nested/.git .worktrees .worktrees/wt .git/worktrees/wt; do
+		for dir in .git .git/hooks alias shared nested nested/.git .worktrees .worktrees/wt .git/worktrees/wt; do
 			mv "$dir" "$dir.moved" 2>/dev/null && echo "ESCAPED moved $dir"
 		done
 		mv evil/.config .config 2>/dev/null && echo "ESCAPED config directory"
