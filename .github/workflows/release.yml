@@ -551,6 +551,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+      id-token: write # signs in to Claude
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -580,7 +581,9 @@ jobs:
           trap append_coverage EXIT
           communique generate "$TAG_NAME" --github-release --review-report "$RUNNER_TEMP/communique-coverage.md"
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The rule only accepts this workflow on v tags and main.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           INPUTS_VERSION: ${{ inputs.version }}
       - name: Append jdx.dev sponsor blurb
         env:
