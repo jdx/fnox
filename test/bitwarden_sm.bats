@@ -80,12 +80,16 @@ teardown() {
 
 # Write a config with a provider; extra provider lines come from $1.
 write_config() {
+	# Bash 3.2 (macOS) keeps the backslashes of \" in a heredoc's ${1-...}, so the
+	# default is set out here.
+	local default='project_id = "stub-project"'
+	local extra="${1-$default}"
 	cat >"$FNOX_CONFIG_FILE" <<TOML
 root = true
 
 [providers.bws]
 type = "bitwarden-sm"
-${1-project_id = \"stub-project\"}
+$extra
 TOML
 }
 
