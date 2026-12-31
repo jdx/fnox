@@ -1332,6 +1332,18 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
              directories"
         )));
     }
+    // Git runs a hook it knows the name of, even if the directory can't be
+    // listed to see whether that is a link to a file the command can write.
+    for hooks in read_only.iter().filter(|path| path.ends_with("hooks")) {
+        if hooks.is_dir()
+            && let Err(error) = std::fs::read_dir(hooks)
+        {
+            return Err(FnoxError::Config(format!(
+                "the sandbox cannot check the Git hooks in {}: {error}",
+                hooks.display()
+            )));
+        }
+    }
     read_only.extend(policy.read_only.drain(..));
     policy.read_only = read_only.into_iter().collect();
     Ok(())
@@ -2797,6 +2809,24 @@ mod tests {
         assert!(protected("store/hooks/config"));
         // The Git directory of a submodule named `hooks`.
         assert!(!protected("store/hooks"));
+    }
+
+    #[test]
+    fn seatbelt_refuses_hooks_that_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let hooks = root.path().join("project/.git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let chmod = |mode| {
+            std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        chmod(0o311);
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let result = protect_seatbelt_git(&mut policy);
+        // Root can list it anyway.
+        let listed = std::fs::read_dir(&hooks).is_ok();
+        chmod(0o755);
+        assert_eq!(result.is_ok(), listed);
     }
 
     #[test]
