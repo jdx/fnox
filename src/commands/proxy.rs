@@ -319,13 +319,30 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
             .or_else(|| credential.clone())
             .unwrap_or_else(|| name.clone());
         println!(
-            "{name} -> https://{} methods={methods} paths={paths}{} {} env={env}{}{}",
+            "{name} -> https://{} methods={methods} paths={paths}{}{} {} env={env}{}{}",
             rule.domain,
             if rule.allow_encoded_slashes {
                 " allow_encoded_slashes"
             } else {
                 ""
             },
+            rule.graphql
+                .as_ref()
+                .map(|graphql| {
+                    let list = |fields: &[String]| {
+                        if fields.is_empty() {
+                            "none".to_string()
+                        } else {
+                            fields.join(",")
+                        }
+                    };
+                    format!(
+                        " graphql_queries={} graphql_mutations={}",
+                        list(&graphql.queries),
+                        list(&graphql.mutations)
+                    )
+                })
+                .unwrap_or_default(),
             crate::proxy::target_label(rule),
             credential
                 .map(|credential| format!(" credential={credential}"))

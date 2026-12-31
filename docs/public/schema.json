@@ -2847,6 +2847,17 @@
           "description": "Accept `%2F` in a request path that `paths` allows both as written and\nwith `%2F` decoded. Without it, a rule with `paths` refuses `%2F`.",
           "type": "boolean"
         },
+        "graphql": {
+          "description": "Allow only these GraphQL operations at the endpoint in `paths`, which is\nthen required. Without it, a rule allows any operation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyGraphql"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "machines": {
           "description": "Machines `fnox proxy serve` applies this rule to, by the names given to\n`fnox proxy accept`. Required there; other commands ignore it.",
           "type": "array",
@@ -2869,6 +2880,27 @@
           "required": ["lease"]
         }
       ]
+    },
+    "ProxyGraphql": {
+      "description": "The GraphQL operations a proxy rule allows, by their top-level fields. A\nrequest is refused if it has any other, or if fnox can't tell.",
+      "type": "object",
+      "properties": {
+        "queries": {
+          "description": "Top-level fields allowed in queries, such as `repository`. `\"*\"` allows\nevery one, and an empty list none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mutations": {
+          "description": "Top-level fields allowed in mutations, such as `createPullRequest`.\n`\"*\"` allows every one, and an empty list none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "SandboxBackend": {
       "description": "The Linux sandbox that `fnox proxy run` uses.",

@@ -487,23 +487,23 @@ where
     let policy = reloaded.as_deref().unwrap_or(policy);
     let framing = request.framing;
     // Such a client sends its body only once it is told to
-    let waits = framing != BodyFraming::Length(0)
+    let mut waits = framing != BodyFraming::Length(0)
         && request.headers.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("expect") && value.eq_ignore_ascii_case("100-continue")
         });
-    let body = BodyReader::new(reader, framing, policy.max_body_bytes);
+    let mut body = BodyReader::new(reader, framing, policy.max_body_bytes);
     if let Err(error) = body.check_length() {
         let unread = (!waits).then_some(body);
         return reject(stream, unread, error.status(), &error.to_string()).await;
     }
-    let refuse = async |stream: &mut _, body, path: &str, reason: &str| {
+    let refuse = async |stream: &mut _, unread, path: &str, reason: &str| {
         policy.audit_refused(&request.method, domain, Some(path), reason, served);
-        reject(stream, (!waits).then_some(body), 403, reason).await
+        reject(stream, unread, 403, reason).await
     };
     if has_rewritable_path(&request.target) {
         let path = request.target.split('?').next().unwrap_or_default();
         let reason = "request path contains an ambiguous encoding";
-        return refuse(stream, body, path, reason).await;
+        return refuse(stream, (!waits).then_some(body), path, reason).await;
     }
     let mut url = match reqwest::Url::parse(&format!("https://{domain}{}", request.target)) {
         Ok(url) => url,
@@ -515,15 +515,40 @@ where
     let path = url.path().to_string();
     if url.host_str() != Some(domain) {
         let reason = "request URL changed the approved destination";
-        return refuse(stream, body, &path, reason).await;
+        return refuse(stream, (!waits).then_some(body), &path, reason).await;
     }
     if !std::ptr::eq(policy, connected_with)
         && policy.has_domain(domain)
         && let Err(error @ DestinationError::Refused) =
             policy.destinations.resolve(domain, 443).await
     {
-        return refuse(stream, body, &path, &error.to_string()).await;
+        return refuse(stream, (!waits).then_some(body), &path, &error.to_string()).await;
     }
+    // Before a lease is minted or a credential is used for the request
+    let mut checked = None;
+    if let Some(limits) = policy.graphql_limits(domain, &url, &request.headers) {
+        if let Err(reason) = limits.check_head(&request.method, &url, &request.headers) {
+            return refuse(stream, (!waits).then_some(body), &path, &reason).await;
+        }
+        if std::mem::take(&mut waits) {
+            write_flushed(stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        }
+        body.lower_limit(MAX_BODY_BYTES);
+        let bytes = match body.read_all().await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let reason = format!("GraphQL request can't be checked: {error}");
+                policy.audit_refused(&request.method, domain, Some(&path), &reason, served);
+                return reject(stream, Some(body), error.status(), &reason).await;
+            }
+        };
+        match limits.check_body(&bytes) {
+            Ok(operations) => checked = Some((bytes, operations.labels())),
+            Err(reason) => return refuse(stream, (!waits).then_some(body), &path, &reason).await,
+        }
+    }
+    let (checked_body, graphql) = checked.unzip();
+    let graphql = graphql.unwrap_or_default();
     let mut headers = request.headers.clone();
     let original_url = url.clone();
     policy
@@ -543,7 +568,9 @@ where
         };
         match authorized {
             Ok(injected) => injected,
-            Err(error) => return refuse(stream, body, &path, &error.to_string()).await,
+            Err(error) => {
+                return refuse(stream, (!waits).then_some(body), &path, &error.to_string()).await;
+            }
         }
     };
 
@@ -551,17 +578,17 @@ where
         let before = (&original_url, &request.headers[..]);
         if let Some(place) = policy.own_credential(domain, before, (&url, &headers)) {
             let reason = format!("the credential in '{place}' is not a placeholder");
-            return refuse(stream, body, &path, &reason).await;
+            return refuse(stream, (!waits).then_some(body), &path, &reason).await;
         }
         if !policy
-            .audit_served(&request.method, domain, &path, &injected, client)
+            .audit_served(&request.method, domain, &path, &injected, &graphql, client)
             .await
         {
             let reason = "refused because the request could not be written to the audit log";
             return reject(stream, (!waits).then_some(body), 503, reason).await;
         }
     } else {
-        policy.audit_proxied(&request.method, domain, &path, &injected, None);
+        policy.audit_proxied(&request.method, domain, &path, &injected, &graphql, None);
     }
 
     let method = match Method::from_bytes(request.method.as_bytes()) {
@@ -591,7 +618,10 @@ where
         outbound = outbound.header(&name, &value);
     }
     let (upstream, pieces) = streamed_body();
-    outbound = if framing == BodyFraming::Length(0) {
+    outbound = if let Some(bytes) = checked_body {
+        // Exactly what was checked. Nothing is left in `body` to pass on.
+        outbound.body(bytes)
+    } else if framing == BodyFraming::Length(0) {
         outbound.body(Vec::new())
     } else {
         // Without it the body is sent chunked

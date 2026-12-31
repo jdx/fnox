@@ -30,6 +30,18 @@ domain = "localhost"
 header = "x-key"
 paths = ["/two", "/both"]
 machines = ["two"]
+[[rules]]
+secret = "TOKEN"
+placeholder = "placeholder-one"
+domain = "localhost"
+paths = ["/graphql"]
+graphql = { queries = ["*"], mutations = ["createPullRequest"] }
+machines = ["graphql"]
+[[rules]]
+secret = "TOKEN"
+placeholder = "placeholder-one"
+domain = "localhost"
+machines = ["graphql"]
 "#;
 
 fn config(text: &str) -> ProxyConfig {
@@ -301,6 +313,54 @@ async fn a_credential_that_is_not_the_placeholder_is_refused() {
     let refused = log.iter().filter(|entry| entry.refused.is_some());
     assert_eq!((refused.count(), log.len()), (5, 7));
     assert!(!format!("{log:?}").contains("stray"));
+}
+
+#[tokio::test]
+async fn graphql_operations_are_limited_and_logged() {
+    let setup = Setup::start().await;
+    let mut machine = setup.connect("graphql").await;
+    let mut send = async |target: &str, document: &str| {
+        let body = serde_json::json!({ "query": document, "variables": { "a": "private" } });
+        // `send` adds a line break
+        let body = format!("{body}\r\n");
+        let headers = format!(
+            "{ONE}content-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+            body.len(),
+            body.trim_end()
+        );
+        let request = format!("POST {target}");
+        let reply = machine.send("localhost", &request, &headers).await;
+        (reply, body.len())
+    };
+    let create = "mutation { a: createPullRequest(input: {title: \"private\"}) { id } }";
+    let (reply, length) = send("/graphql", create).await;
+    let expected = format!("one=true two=false body={length}\r\n");
+    assert!(reply.contains(&expected), "{reply}");
+    let merge = "mutation { createPullRequest: mergePullRequest(input: {}) { id } }";
+    for target in ["/graphql", "/GRAPHQL"] {
+        let (reply, _) = send(target, merge).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(reply.contains("GraphQL mutation 'mergePullRequest' is not allowed"));
+    }
+    setup.received(1).await;
+    assert_eq!(*setup.received.borrow(), 1);
+
+    let log = setup.log().await;
+    assert!(!format!("{log:?}").contains("private"));
+    let logged: Vec<_> = log
+        .iter()
+        .map(|entry| (entry.graphql.join(","), entry.refused.as_deref()))
+        .collect();
+    let refused = Some("GraphQL mutation 'mergePullRequest' is not allowed");
+    assert_eq!(
+        logged,
+        [
+            ("mutation createPullRequest".to_string(), None),
+            (String::new(), refused),
+            (String::new(), refused),
+        ]
+    );
+    assert_eq!(log[0].injected, ["TOKEN"]);
 }
 
 #[tokio::test]

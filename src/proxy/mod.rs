@@ -41,6 +41,9 @@ mod destination;
 mod git_tests;
 #[cfg(all(test, unix))]
 mod github_app_tests;
+mod graphql;
+#[cfg(test)]
+mod graphql_tests;
 mod handle;
 mod leases;
 #[cfg(unix)]
@@ -71,6 +74,7 @@ mod values;
 
 use ca::*;
 use destination::*;
+use graphql::*;
 use handle::*;
 use leases::*;
 use policy::*;

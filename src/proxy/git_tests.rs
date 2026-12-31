@@ -76,6 +76,7 @@ impl Forge {
                 methods: vec!["GET".to_string(), "POST".to_string()],
                 paths: paths.iter().map(|path| path.to_string()).collect(),
                 allow_encoded_slashes: false,
+                graphql: None,
                 placeholder: Some(PLACEHOLDER.to_string()),
             }],
             allow_private: vec!["127.0.0.1".to_string(), "::1".to_string()],

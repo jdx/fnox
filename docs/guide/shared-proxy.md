@@ -99,7 +99,9 @@ allow_encoded_slashes = true
 - **`allow_encoded_slashes`** lets `gh pr merge --delete-branch` and `gh pr close --delete-branch` delete the branch. `gh` writes a slash in that request as `%2F`, which a rule with `paths` refuses otherwise. An encoded slash can't take the request to another repository: see [encoded slashes](/guide/proxy#encoded-slashes-in-paths).
 
 ::: danger The rules can't limit GraphQL to a repository
-`gh pr create` and many other `gh` commands use `/graphql`. A request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, or [one token per repository](#one-token-per-repository), and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
+`gh pr create` and many other `gh` commands use `/graphql`. With the rules above, a request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, or [one token per repository](#one-token-per-repository), and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
+
+To allow only some operations, such as creating a pull request but not merging it, give `/graphql` a rule of its own with [`graphql`](/guide/proxy#graphql-operations). Then limit the REST paths too: `/repos/example/app/**` above also allows `PUT /repos/example/app/pulls/1/merge`.
 :::
 
 Then store the token. In the same directory, run this and paste the token when it asks:
@@ -457,6 +459,7 @@ allow_encoded_slashes = true
 - **`placeholder`** must be different for each lease, and none may contain another: `placeholder-app` and `placeholder-app-web` don't work together.
 - **`paths`** keeps the token away from the rest of the API. Without it, a client could, for example, revoke the token itself with `DELETE /installation/token`, and then nothing works until the next one is made.
 - **`machines`** works as before. Each machine gets tokens of its own.
+- **`graphql`** can also limit what a token does in its repository, such as to create pull requests but not merge them. Move `/graphql` to [a rule of its own](/guide/proxy#graphql-operations) for each lease: a limit on one lease doesn't apply to the others.
 
 Generate a private key in the app's settings, and store it in the same directory:
 

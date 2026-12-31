@@ -20,6 +20,7 @@ fn config() -> ProxyConfig {
             methods: vec!["GET".to_string()],
             paths: vec!["/repos/example/**".to_string()],
             allow_encoded_slashes: false,
+            graphql: None,
             placeholder: Some("ghp_placeholder".to_string()),
         }],
         ..ProxyConfig::default()
@@ -189,6 +190,7 @@ fn redacts_overlapping_values_without_scanning_placeholders() {
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("short-placeholder".to_string()),
     });
     let values = [
@@ -548,6 +550,7 @@ fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("other_placeholder".to_string()),
     });
     let plan = ProxyPlan::new(
@@ -588,6 +591,7 @@ fn sibling_rules_allow_any_matching_route() {
         methods: vec!["GET".to_string()],
         paths: vec!["/repos/example/pulls/**".to_string()],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("ghp_placeholder".to_string()),
     });
     let plan = ProxyPlan::new(
@@ -663,6 +667,7 @@ fn rejects_overlapping_placeholders() {
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("ghp_placeholder_suffix".to_string()),
     });
     let values = [
@@ -702,6 +707,7 @@ fn query_rule(domain: &str, query: &str) -> ProxyRule {
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("key_placeholder".to_string()),
     }
 }
@@ -1822,6 +1828,7 @@ fn lease_rule(lease: &str, credential: Option<&str>) -> ProxyRule {
         methods: vec!["POST".to_string()],
         paths: vec!["/api/v4/projects/42/merge_requests/*/notes".to_string()],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("forge_placeholder".to_string()),
     }
 }
@@ -2225,6 +2232,7 @@ fn audit_log_receives_proxied_and_refused_requests() {
         "api.github.com",
         "/repos/example/x",
         &["GITHUB_TOKEN".into()],
+        &[],
         None,
     );
     policy.audit_refused("POST", "evil.example", Some("/x"), "no rule", None);
@@ -2232,6 +2240,7 @@ fn audit_log_receives_proxied_and_refused_requests() {
         "GET",
         "api.github.com",
         "/repos/example/real-token",
+        &[],
         &[],
         None,
     );
@@ -2327,7 +2336,7 @@ async fn requests_after_shutdown_are_not_queued_to_the_closed_audit_log() {
     // A handler that outlived the grace period records after the final flush;
     // the closed log refuses it, so it is reported on stderr, not queued
     policy.audit_refused("GET", "api.github.com:443", Some("/late"), "late", None);
-    policy.audit_proxied("GET", "api.github.com", "/late", &[], None);
+    policy.audit_proxied("GET", "api.github.com", "/late", &[], &[], None);
     let sink = policy.audit_log.get().unwrap();
     assert!(!sink.record_for_test());
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -2425,6 +2434,7 @@ fn an_encoded_login_that_spells_a_placeholder_does_not_hold_it() {
             machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             allow_encoded_slashes: false,
+            graphql: None,
             placeholder: Some("QUJD".to_string()),
             ..config.rules[0].clone()
         });
@@ -2487,6 +2497,7 @@ fn a_placeholder_in_a_basic_login_gets_every_check() {
         secret: Some("OTHER".to_string()),
         paths: vec!["/open/**".to_string()],
         allow_encoded_slashes: false,
+        graphql: None,
         placeholder: Some("other-one".to_string()),
         ..config.rules[0].clone()
     });
@@ -2608,6 +2619,7 @@ fn encoding_a_login_again_does_not_spell_another_placeholder() {
             header: Some("x-key".to_string()),
             // How `AAA` starts a login
             allow_encoded_slashes: false,
+            graphql: None,
             placeholder: Some("QUFB".to_string()),
             ..config.rules[0].clone()
         });
@@ -2660,6 +2672,7 @@ fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
             machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             allow_encoded_slashes: false,
+            graphql: None,
             placeholder: Some("ab-cd".to_string()),
             ..config.rules[0].clone()
         });
@@ -2691,6 +2704,7 @@ fn a_query_value_next_to_other_text_does_not_spell_another_placeholder() {
             machines: Vec::new(),
             secret: Some("OTHER".to_string()),
             allow_encoded_slashes: false,
+            graphql: None,
             placeholder: Some("abZ".to_string()),
             ..config.rules[0].clone()
         });
