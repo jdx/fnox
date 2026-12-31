@@ -745,62 +745,69 @@ url = "https://github.com/apple/pkl/releases/download/0.33.2/pkl-windows-amd64.e
 url_api = "https://api.github.com/repos/apple/pkl/releases/assets/897409433"
 
 [[tools.rush]]
-version = "0.11.1"
+version = "0.12.0"
 backend = "aqua:shenwei356/rush"
 specifiers = ["latest"]
 
 [tools.rush."platforms.linux-arm64"]
-checksum = "sha256:5008abfafa8c2e7c69c0f8714c06ebd08899b0a082e95db14bae50495f695efc"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065148"
+checksum = "sha256:f222fa4320b130e4dc32f752862bff9ee20629e4ba4a6cf1beacc2af162faf2b"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969579238"
 
 [tools.rush."platforms.linux-arm64-musl"]
-checksum = "sha256:5008abfafa8c2e7c69c0f8714c06ebd08899b0a082e95db14bae50495f695efc"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065148"
+checksum = "sha256:f222fa4320b130e4dc32f752862bff9ee20629e4ba4a6cf1beacc2af162faf2b"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969579238"
 
 [tools.rush."platforms.linux-x64"]
-checksum = "sha256:1a08baa9f2751c8581f0655fe1aa40a15595ffe70d5f3377d113060329c58fc4"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065006"
+checksum = "sha256:7d8dfd245c8426937a192941003665a4c52c6f8dff70715d075c2290b95fbcc8"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969578749"
 
 [tools.rush."platforms.linux-x64-baseline"]
-checksum = "sha256:1a08baa9f2751c8581f0655fe1aa40a15595ffe70d5f3377d113060329c58fc4"
+checksum = "sha256:7d8dfd245c8426937a192941003665a4c52c6f8dff70715d075c2290b95fbcc8"
 checksum_source = "mise-versions"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065006"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969578749"
 
 [tools.rush."platforms.linux-x64-musl"]
-checksum = "sha256:1a08baa9f2751c8581f0655fe1aa40a15595ffe70d5f3377d113060329c58fc4"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065006"
+checksum = "sha256:7d8dfd245c8426937a192941003665a4c52c6f8dff70715d075c2290b95fbcc8"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969578749"
 
 [tools.rush."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:1a08baa9f2751c8581f0655fe1aa40a15595ffe70d5f3377d113060329c58fc4"
+checksum = "sha256:7d8dfd245c8426937a192941003665a4c52c6f8dff70715d075c2290b95fbcc8"
 checksum_source = "mise-versions"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065006"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969578749"
 
 [tools.rush."platforms.macos-arm64"]
-checksum = "sha256:bbcbf882da03ab06f17f6c5c8ee29dc50cd9515937dc8373d5b6cc25de19dcd9"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700064344"
+checksum = "sha256:9397b96bfd52e9cc86a67b9709042b77c361c6acd9232bab9abb59f47b78964d"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969576868"
 
 [tools.rush."platforms.macos-x64"]
-checksum = "sha256:3e5f6f320fbbdd67a900705ed1486d9aecee6db7bc16d0eaf61b686b91b8f524"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_darwin_amd64.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700063910"
+checksum = "sha256:9e6fdcc015e77007a2751eed57330053a981c550d320aec241de843803e11097"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969575776"
 
 [tools.rush."platforms.windows-x64"]
-checksum = "sha256:4b81911ebf7f4b7343fbe099c2f07947c7e75047342ad8ff207a952c0bb48656"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_windows_amd64.exe.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065723"
+checksum = "sha256:8bc187c2e562fd1430fab847a0d31a3fd089ef7484526a1f0032c050225f1ebf"
+checksum_source = "mise-versions"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_windows_amd64.exe.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969581395"
 
 [tools.rush."platforms.windows-x64-baseline"]
-checksum = "sha256:4b81911ebf7f4b7343fbe099c2f07947c7e75047342ad8ff207a952c0bb48656"
+checksum = "sha256:8bc187c2e562fd1430fab847a0d31a3fd089ef7484526a1f0032c050225f1ebf"
 checksum_source = "mise-versions"
-url = "https://github.com/shenwei356/rush/releases/download/v0.11.1/rush_windows_amd64.exe.tar.gz"
-url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/700065723"
+url = "https://github.com/shenwei356/rush/releases/download/v0.12.0/rush_windows_amd64.exe.tar.gz"
+url_api = "https://api.github.com/repos/shenwei356/rush/releases/assets/969581395"
 
 [[tools.shellcheck]]
 version = "0.12.0"
