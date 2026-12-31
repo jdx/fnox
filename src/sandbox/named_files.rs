@@ -224,7 +224,7 @@ mod tests {
         lease.cloudflare: account_id duration env_var policies token_type
         lease.command: create_command duration revoke_command timeout
         lease.gcp-iam: duration env_var scopes service_account_email
-        lease.github-app: api_base app_id duration env_var installation_id permissions repositories
+        lease.github-app: api_base app_id duration env_var extends installation_id permissions repositories
         lease.github-oauth: api_base auth_base client_id duration env_var keyring_cache keyring_service open_browser scope
         lease.gitlab: access_level duration env_var group project scopes url
         lease.kubernetes: audiences context duration env_var namespace service_account

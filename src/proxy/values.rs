@@ -47,7 +47,8 @@ struct State {
     reloads: u64,
     values: HashMap<Source, String>,
     /// Values replaced during the run, still redacted from responses: a
-    /// request sent with one may finish after the replacement
+    /// request sent with one may finish after the replacement. See
+    /// [`SecretValues::drop_retired`] for the ones that expire.
     retired: Vec<(Source, String)>,
     redactions: Arc<Vec<Redaction>>,
 }
@@ -190,6 +191,16 @@ impl SecretValues {
                 .last
                 .remove(secret);
         }
+    }
+
+    /// Stop redacting `expired`, values that `source` had before and that no
+    /// longer give access to anything
+    pub(super) fn drop_retired(&self, source: &Source, expired: &[&String]) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state
+            .retired
+            .retain(|(retired, value)| retired != source || !expired.contains(&value));
+        state.update_redactions();
     }
 
     /// The checks a value gets before the proxy uses it, the same as at

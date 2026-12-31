@@ -196,3 +196,102 @@ request() {
 	assert_failure
 	assert_not_exists "$SOCKET"
 }
+
+@test "proxy serve gives each repository its own GitHub App token" {
+	command -v openssl >/dev/null || skip "openssl not installed"
+	command -v python3 >/dev/null || skip "python3 not installed"
+	cat >api.py <<'PY'
+import http.server, json, sys
+
+class Api(http.server.BaseHTTPRequestHandler):
+    def answer(self, status, body=b""):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        name = body["repositories"][0]
+        print("minted", name, json.dumps(body["permissions"]), flush=True)
+        token = {"token": "ghs_real_" + name, "expires_at": "2099-01-01T00:00:00Z"}
+        self.answer(201, json.dumps(token).encode())
+    def do_DELETE(self):
+        print("revoked", self.headers["Authorization"], flush=True)
+        self.answer(204)
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
+print("port", server.server_address[1], flush=True)
+server.serve_forever()
+PY
+	python3 api.py >api.log 2>&1 3>&- &
+	# shellcheck disable=SC2034 # teardown_serve stops it
+	RELAY_PID=$!
+	for _ in $(seq 1 100); do
+		grep -q "^port" api.log && break
+		sleep 0.1
+	done
+	cat >fnox.toml <<CONFIG
+root = true
+
+[audit]
+enabled = true
+
+[providers.plain]
+type = "plain"
+
+[secrets.FNOX_GITHUB_APP_PRIVATE_KEY]
+provider = "plain"
+env = false
+value = """
+$(openssl genrsa 2048 2>/dev/null)
+"""
+
+[leases.github]
+type = "github-app"
+app_id = "12345"
+installation_id = "67890"
+api_base = "http://127.0.0.1:$(sed -n 's/^port //p' api.log)"
+permissions = { contents = "write" }
+
+[leases]
+app = { type = "github-app", extends = "github", repositories = ["app"] }
+web = { type = "github-app", extends = "github", repositories = ["web"] }
+
+[proxy]
+allow_private = ["127.0.0.1"]
+rules = [
+  { lease = "app", placeholder = "placeholder-for-app", machines = ["buildbox"], domain = "127.0.0.1" },
+  { lease = "web", placeholder = "placeholder-for-web", machines = ["buildbox"], domain = "127.0.0.1" },
+]
+CONFIG
+	start_serve
+	local name
+	for name in app web app; do
+		run python3 "$BATS_TEST_DIRNAME/test_helper/serve_client.py" 127.0.0.1 /graphql \
+			"authorization: Bearer placeholder-for-$name" -- \
+			"$FNOX_BIN" proxy accept --socket "$SOCKET" buildbox
+		assert_success
+		# The proxy accepted it, and found no server at the destination
+		assert_output --partial "HTTP/1.1 502"
+	done
+	run grep minted api.log
+	assert_output 'minted app {"contents": "write"}
+minted web {"contents": "write"}'
+	run "$FNOX_BIN" audit
+	assert_output --partial "injected=lease:app"
+	assert_output --partial "injected=lease:web"
+	refute_output --partial "ghs_real"
+
+	kill -TERM "$SERVE_PID"
+	wait "$SERVE_PID"
+	SERVE_PID=""
+	run bash -c "grep revoked api.log | sort"
+	assert_output "revoked Bearer ghs_real_app
+revoked Bearer ghs_real_web"
+	run "$FNOX_BIN" lease list --active
+	assert_success
+	refute_output --partial "github-app-"
+	refute grep -q "ghs_real" serve.log
+}

@@ -34,9 +34,9 @@ A secret that does have a `provider` works too: fnox stores the new value there 
 
 1. opens the secret's `url` in your browser
 2. asks for the new value with hidden input; leave it empty to skip this secret
-3. asks when the new value expires, and suggests one year from today
+3. asks when the new value expires, and suggests one year from today; clear the date if the value never expires
 4. writes the value to every push target
-5. records the new `expires` date in the file that defines the secret
+5. records the new `expires` date in the file that defines the secret, or removes the old date if there is none
 6. asks whether the old value is revoked
 
 If a target refuses the value, fnox offers to try the failed ones again, so you can fix the cause, such as an expired login, without creating another key. If you give up, the date stays as it was and the secret stays due. A value that fnox stores itself is already safe, so fnox doesn't ask, and `fnox push KEY` finishes the job.

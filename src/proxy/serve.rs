@@ -107,6 +107,7 @@ pub fn configs_by_machine(config: &ProxyConfig) -> Result<IndexMap<String, Proxy
                 .entry(machine.clone())
                 .or_insert_with(|| ProxyConfig {
                     rules: Vec::new(),
+                    without_command: true,
                     ..config.clone()
                 });
             scoped.rules.push(rule.clone());
@@ -163,9 +164,12 @@ impl ProxyServer {
         stopping.send_replace(true);
         drop(running);
         let _ = tokio::time::timeout(DRAIN, finished.recv()).await;
-        for policy in server.machines.values() {
-            policy.revoke_leases().await;
-        }
+        // All at once: a supervisor may not wait for each machine in turn
+        let revoking = server
+            .machines
+            .values()
+            .map(|policy| policy.revoke_leases());
+        futures::future::join_all(revoking).await;
         // Every machine's policy has the same writer
         if let Some(policy) = server.machines.values().next() {
             policy.clone().close_log().await;

@@ -40,6 +40,14 @@ pub fn required_env_vars() -> Vec<(&'static str, &'static str)> {
     vec![]
 }
 
+/// A setting that is only missing from a lease that wasn't resolved with
+/// [`LeaseBackendConfig::resolve_extends`](super::LeaseBackendConfig::resolve_extends)
+pub(super) fn required(field: &str, value: &Option<String>) -> Result<String> {
+    value
+        .clone()
+        .ok_or_else(|| FnoxError::Config(format!("github-app lease needs `{field}`")))
+}
+
 pub struct GitHubAppBackend {
     app_id: String,
     installation_id: String,
@@ -323,8 +331,10 @@ impl LeaseBackend for GitHubAppBackend {
 
         let status = response.status();
         if !status.is_success() {
-            // 404 = token already expired or revoked — treat as success
-            if status.as_u16() != 404 {
+            // The request authenticates with the token itself, so GitHub answers
+            // 401 when it has already expired or been revoked. That, and 404,
+            // mean there is nothing left to revoke.
+            if !matches!(status.as_u16(), 401 | 404) {
                 let body_text = response.text().await.unwrap_or_default();
                 return Err(FnoxError::ProviderApiError {
                     provider: "GitHub App".to_string(),
@@ -340,6 +350,10 @@ impl LeaseBackend for GitHubAppBackend {
 
     fn max_lease_duration(&self) -> Duration {
         Duration::from_secs(MAX_DURATION_SECS)
+    }
+
+    fn revocable_after_expiry(&self) -> bool {
+        false
     }
 }
 

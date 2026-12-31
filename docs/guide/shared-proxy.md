@@ -99,7 +99,7 @@ allow_encoded_slashes = true
 - **`allow_encoded_slashes`** lets `gh pr merge --delete-branch` and `gh pr close --delete-branch` delete the branch. `gh` writes a slash in that request as `%2F`, which a rule with `paths` refuses otherwise. An encoded slash can't take the request to another repository: see [encoded slashes](/guide/proxy#encoded-slashes-in-paths).
 
 ::: danger The rules can't limit GraphQL to a repository
-`gh pr create` and many other `gh` commands use `/graphql`. With the rules above, a request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
+`gh pr create` and many other `gh` commands use `/graphql`. With the rules above, a request there can change anything the token can, including merging a pull request, whatever the other rules say. Use a token that is limited to the repositories you mean, or [one token per repository](#one-token-per-repository), and protect their branches on GitHub. Leave `/graphql` out if you only need Git.
 
 To allow only some operations, such as creating a pull request but not merging it, give `/graphql` a rule of its own with [`graphql`](/guide/proxy#graphql-operations). Then limit the REST paths too: `/repos/example/app/**` above also allows `PUT /repos/example/app/pulls/1/merge`.
 :::
@@ -364,6 +364,162 @@ These don't show in that log. The relay's own log on `buildbox` has them, as `se
 `gh` uses `GH_TOKEN` or `GITHUB_TOKEN` before `hosts.yml`. The proxy refuses a request that carries another credential where a rule puts one, so a leftover token fails with HTTP 403.
 
 Other programs that take a token from `gh` get the placeholder, and GitHub answers them with a 401. For [mise](https://mise.jdx.dev), run `mise settings github.gh_cli_tokens=false`; it then uses GitHub without a login, at a lower rate limit.
+
+## One token per repository
+
+With a fixed token, the rules can't limit `/graphql` to a repository. With a [GitHub App](/leases/github-app), fnox can make a token for each repository instead, with its own permissions, and GitHub enforces them for everything the token is used for: Git, REST and GraphQL. Each token lasts an hour, and `serve` makes a new one in time.
+
+The app then acts instead of you: pull requests and comments are by the app, so you can review its pull requests like anyone else's.
+
+### On proxyhost
+
+[Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with the most that any repository needs, and no webhook. [Install it](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app) on only the repositories you mean. For Git, pull requests and CI results, choose these repository permissions:
+
+| Permission      | Access | Used for                                             |
+| --------------- | ------ | ---------------------------------------------------- |
+| `contents`      | write  | Clone, fetch and push; merging a pull request        |
+| `pull_requests` | write  | Open, comment on and review pull requests            |
+| `issues`        | write  | Issues and their comments                            |
+| `actions`       | read   | Workflow runs and their logs                         |
+| `checks`        | read   | Check results                                        |
+| `statuses`      | read   | Commit statuses                                      |
+| `workflows`     | write  | Only to push changes to files in `.github/workflows` |
+
+Then use one lease for each repository, in place of the `[secrets]` and rules above:
+
+```toml
+root = true
+default_provider = "shared-proxy"
+
+[audit]
+enabled = true
+
+[providers.shared-proxy]
+type = "age"
+key_file = "~/.config/fnox/shared-proxy.txt"
+recipients = ["age1..."]
+
+# The app. No rule names this lease, so `serve` makes no token for it.
+[leases.github]
+type = "github-app"
+app_id = "12345"
+installation_id = "67890"
+
+[leases.github.permissions]
+contents = "write"
+pull_requests = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+# A token for each repository
+[leases.app]
+type = "github-app"
+extends = "github"
+repositories = ["app"]
+
+[leases.web]
+type = "github-app"
+extends = "github"
+repositories = ["web"]
+permissions = { contents = "read" }
+
+# Two rules for each token: Git and the API
+[[proxy.rules]]
+lease = "app"
+placeholder = "placeholder-for-app"
+machines = ["buildbox"]
+domain = "github.com"
+
+[[proxy.rules]]
+lease = "app"
+placeholder = "placeholder-for-app"
+machines = ["buildbox"]
+domain = "api.github.com"
+paths = ["/graphql", "/repos/example/app", "/repos/example/app/**"]
+allow_encoded_slashes = true
+
+[[proxy.rules]]
+lease = "web"
+placeholder = "placeholder-for-web"
+machines = ["buildbox"]
+domain = "github.com"
+
+[[proxy.rules]]
+lease = "web"
+placeholder = "placeholder-for-web"
+machines = ["buildbox"]
+domain = "api.github.com"
+paths = ["/graphql", "/repos/example/web", "/repos/example/web/**"]
+allow_encoded_slashes = true
+```
+
+- **[`extends`](/leases/github-app#several-tokens-from-one-app)** takes the app's settings from another lease. `permissions` replaces all of that lease's permissions.
+- **`placeholder`** must be different for each lease, and none may contain another: `placeholder-app` and `placeholder-app-web` don't work together.
+- **`paths`** keeps the token away from the rest of the API. Without it, a client could, for example, revoke the token itself with `DELETE /installation/token`, and then nothing works until the next one is made.
+- **`machines`** works as before. Each machine gets tokens of its own.
+- **`graphql`** can also limit what a token does in its repository, such as to create pull requests but not merge them. Move `/graphql` to [a rule of its own](/guide/proxy#graphql-operations) for each lease: a limit on one lease doesn't apply to the others.
+
+Generate a private key in the app's settings, and store it in the same directory:
+
+```sh
+fnox set -P default FNOX_GITHUB_APP_PRIVATE_KEY --env false < app.private-key.pem
+```
+
+Delete the downloaded file. The key can make a token for every repository the app is installed on, and it never leaves `proxyhost`.
+
+`serve` makes a token when a request first needs it, and a new one 5 minutes before it expires. If that fails, requests use the old one until it expires, and `serve` keeps trying. When it stops, it revokes the tokens that are still valid. `fnox lease list` shows them, and the log names the lease, as in `injected=lease:app`.
+
+### On buildbox
+
+Each repository now needs its own placeholder. In `~/.gitconfig`, replace the `[credential]` section with these. List each repository with and without `.git`:
+
+```ini
+[credential "https://github.com"]
+    helper =
+[credential "https://github.com/example/app"]
+    helper = "!f() { test \"$1\" = get && echo username=x-access-token && echo password=placeholder-for-app; }; f"
+[credential "https://github.com/example/app.git"]
+    helper = "!f() { test \"$1\" = get && echo username=x-access-token && echo password=placeholder-for-app; }; f"
+[credential "https://github.com/example/web"]
+    helper = "!f() { test \"$1\" = get && echo username=x-access-token && echo password=placeholder-for-web; }; f"
+[credential "https://github.com/example/web.git"]
+    helper = "!f() { test \"$1\" = get && echo username=x-access-token && echo password=placeholder-for-web; }; f"
+```
+
+`gh` has one token for all of `github.com`, so it needs a small wrapper that asks Git for the placeholder of the checkout it runs in. Save this as `gh` in a directory that comes before the real `gh` in `PATH`, with the real one's path in the last line, and make it executable:
+
+```sh
+#!/bin/sh
+# Use the placeholder that Git has for this checkout's `origin`
+if url=$(git remote get-url origin 2>/dev/null); then
+    GH_TOKEN=$(printf 'url=%s\n\n' "$url" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n 's/^password=//p')
+    export GH_TOKEN
+fi
+exec /usr/bin/gh "$@"
+```
+
+Keep `http_unix_socket` in `config.yml`, and delete `hosts.yml`: `gh` then has no login outside these checkouts. The wrapper goes by the checkout, so `gh --repo` for another repository uses the wrong placeholder, and GitHub or a rule refuses it.
+
+Try both:
+
+```sh
+git ls-remote https://github.com/example/app
+cd app && gh pr list
+```
+
+### What an app can't do
+
+An installation token belongs to the app, not to a user:
+
+- **No user endpoints.** `gh api user` fails, and so do notifications, gists and stars. GitHub lists [what installation tokens can use](https://docs.github.com/en/rest/authentication/endpoints-available-for-github-app-installation-access-tokens).
+- **Only where it is installed.** One token can't work across repositories, such as to open a pull request from a fork in another account.
+- **Public repositories stay public.** Don't count on the token's limits to hide them.
+- **One rate limit.** All tokens of an installation share its [limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), which starts at 5,000 requests an hour.
+- **Commits keep their author.** That comes from `user.name` and `user.email` on `buildbox`. Only the push is by the app.
+
+The app can still merge a pull request in a repository where it has `contents = "write"`, so protect the branches on GitHub.
 
 ## Downloads
 
