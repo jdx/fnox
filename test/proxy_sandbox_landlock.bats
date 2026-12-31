@@ -152,6 +152,26 @@ teardown() {
 	done
 }
 
+@test "landlock sandbox refuses a link on the way to a worktree's Git directory" {
+	mkdir tree links
+	mkdir -p main/.git/worktrees/tree main/.git/hooks
+	ln -s "$PWD/main" links/main
+	for pointer in "$PWD/links/main" ../links/main; do
+		echo "gitdir: $pointer/.git/worktrees/tree" >tree/.git
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/links\"]|" fnox.toml >tree/refused.toml
+		run env -C tree "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+	done
+}
+
+@test "landlock sandbox does not wait for a pipe in Git metadata" {
+	mkdir .git
+	mkfifo .git/commondir
+	run timeout 20 "$FNOX_BIN" proxy run --sandbox-backend landlock -- true
+	assert_success
+}
+
 @test "landlock sandbox refuses a writable path inside a hidden one" {
 	mkdir -p secrets/cache
 	sed -i 's/^sandbox_deny_read = .*/sandbox_deny_read = ["decoy.txt", "secrets"]/; s/^sandbox_allow_write = .*/sandbox_allow_write = ["secrets\/cache"]/' fnox.toml

@@ -1323,6 +1323,8 @@ fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<
             .map(|dir| dir.join(".git"))
             .flat_map(|git| git_dirs_of(&git))
             .flat_map(|dir| git_code(&dir))
+            // Where a path with `..` leads is there too.
+            .filter(|path| !path.iter().any(|part| part == ".."))
             .filter(|path| {
                 writable
                     .iter()
@@ -1383,25 +1385,33 @@ fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// The Git directory that `git`, the `.git` of a repository, is or names, and
-/// the one it shares with the main worktree if it is a linked one's.
+/// the one it shares with the main worktree if it is a linked one's. Links on
+/// the way are left in, as the command could replace them.
 fn git_dirs_of(git: &Path) -> Vec<PathBuf> {
     let read = |path: &Path| {
-        use std::os::unix::ffi::OsStringExt;
-        let mut text = std::fs::read(path).ok()?;
+        use std::io::Read;
+        // Reading a pipe would never end.
+        if !path.is_file() {
+            return None;
+        }
+        let mut text = Vec::new();
+        let file = std::fs::File::open(path).ok()?;
+        file.take(64 * 1024).read_to_end(&mut text).ok()?;
         let end = text.iter().rposition(|byte| !b"\r\n".contains(byte))? + 1;
         text.truncate(end);
         if path == git {
             text = text.strip_prefix(b"gitdir: ")?.to_vec();
         }
-        let target = path.parent()?.join(std::ffi::OsString::from_vec(text));
-        std::fs::canonicalize(target).ok()
+        #[cfg(unix)]
+        let text = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(text);
+        #[cfg(not(unix))]
+        let text = String::from_utf8(text).ok()?;
+        Some(path.parent()?.join(text))
     };
     let dir = if git.is_dir() {
         Some(git.to_path_buf())
-    } else if git.is_file() {
-        read(git)
     } else {
-        None
+        read(git)
     };
     let shared = dir.as_ref().and_then(|dir| read(&dir.join("commondir")));
     dir.into_iter().chain(shared).collect()
