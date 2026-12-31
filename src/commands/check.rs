@@ -74,6 +74,7 @@ impl CheckCommand {
 
         let mut issues = Vec::new();
         let mut warnings = Vec::new();
+        let mut needs_provider = true;
 
         // Check secrets
         if let Ok(secrets) = config.get_secrets(&profile) {
@@ -81,6 +82,7 @@ impl CheckCommand {
                 warnings.push("No secrets defined in profile(s)".to_string());
             } else {
                 println!("Found {} secret(s) in profile(s)", secrets.len());
+                needs_provider = secrets.values().any(SecretConfig::needs_provider);
                 let providers = config.get_providers(&profile)?;
                 // Looked up once, and only for a secret that needs it
                 let mut default_provider: Option<std::result::Result<Option<String>, String>> =
@@ -100,7 +102,6 @@ impl CheckCommand {
                 // it fails the check where a missing value would; one that is
                 // about to lapse is a warning
                 let today = fnox_core::expiry::today();
-                let warn_days = config.expires_warn_days();
                 for (name, secret_config) in &secrets {
                     let Some((status, message)) = fnox_core::expiry::warning(
                         name,
@@ -108,7 +109,7 @@ impl CheckCommand {
                         secret_config.url.as_deref(),
                         secret_config.source_profile.as_deref(),
                         today,
-                        warn_days,
+                        config.expires_warn_days(secret_config),
                     ) else {
                         continue;
                     };
@@ -525,7 +526,9 @@ impl CheckCommand {
         // Check providers
         let providers = config.get_providers(&profile)?;
         if providers.is_empty() {
-            warnings.push("No providers configured".to_string());
+            if needs_provider {
+                warnings.push("No providers configured".to_string());
+            }
         } else {
             println!("Found {} provider(s) in profile", providers.len());
         }

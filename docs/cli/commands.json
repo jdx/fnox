@@ -2643,6 +2643,17 @@
             "global": false
           },
           {
+            "name": "due",
+            "usage": "--due",
+            "help": "Show only secrets whose `expires` date is due, soonest first",
+            "help_long": "Show only secrets whose `expires` date is due, soonest first\n\nA secret is due from `expires_warn_days` before its date, 14 unless the secret or the config sets it, and stays due once the date has passed.",
+            "help_first_line": "Show only secrets whose `expires` date is due, soonest first",
+            "short": [],
+            "long": ["due"],
+            "hide": false,
+            "global": false
+          },
+          {
             "name": "help",
             "usage": "-h --help",
             "help": "Print help",
@@ -2687,6 +2698,12 @@
           {
             "code": "fnox list --values",
             "header": "Resolve and show values",
+            "help": null,
+            "lang": ""
+          },
+          {
+            "code": "fnox list --due",
+            "header": "Show the secrets to renew, soonest first",
             "help": null,
             "lang": ""
           }

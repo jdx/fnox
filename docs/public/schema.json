@@ -2285,6 +2285,12 @@
           "type": ["string", "null"],
           "format": "date"
         },
+        "expires_warn_days": {
+          "description": "How many days before `expires` fnox starts warning about this secret,\ninstead of the top-level `expires_warn_days`",
+          "type": ["integer", "null"],
+          "format": "uint32",
+          "minimum": 0
+        },
         "if_missing": {
           "description": "What to do if the secret is missing (error, warn, or ignore)",
           "anyOf": [

@@ -70,6 +70,107 @@ TODAY = { provider = \"plain\", value = \"y\", expires = $(days_from_today 0) }"
 	assert_output --partial "Secret 'TODAY' expires today"
 }
 
+@test "a secret's expires_warn_days replaces the config's" {
+	write_config 'expires_warn_days = 3' \
+		"EARLY = { provider = \"plain\", value = \"x\", expires = $(days_from_today 300), expires_warn_days = 365 }
+OTHER = { provider = \"plain\", value = \"y\", expires = $(days_from_today 5) }
+NEVER_EARLY = { provider = \"plain\", value = \"z\", expires = $(days_from_today 1), expires_warn_days = 0 }"
+
+	assert_fnox_success check
+	assert_output --partial "Secret 'EARLY' expires in 300 days"
+	refute_output --partial "OTHER"
+	refute_output --partial "NEVER_EARLY"
+
+	run "$FNOX_BIN" list
+	assert_success
+	assert_output --partial "$(days_from_today 300) (in 300 days)"
+}
+
+@test "fnox set keeps a secret's expires_warn_days" {
+	write_config '' \
+		"TOKEN = { provider = \"plain\", value = \"x\", expires = $(days_from_today 100), expires_warn_days = 200 }"
+
+	assert_fnox_success set TOKEN new-value </dev/null
+	assert_output --partial "TOKEN still records expires"
+	run cat "${FNOX_CONFIG_FILE:-fnox.toml}"
+	assert_output --partial "expires_warn_days = 200"
+	assert_output --partial "new-value"
+}
+
+@test "fnox list --due shows only due secrets, soonest first" {
+	write_config '' \
+		"SOON = { provider = \"plain\", value = \"x\", expires = $(days_from_today 5) }
+LATER = { provider = \"plain\", value = \"y\", expires = $(days_from_today 30) }
+NO_DATE = { provider = \"plain\", value = \"z\" }
+OLD = { provider = \"plain\", value = \"w\", expires = $(days_from_today -2) }"
+
+	run "$FNOX_BIN" list --due
+	assert_success
+	refute_output --partial "LATER"
+	refute_output --partial "NO_DATE"
+	assert_line --index 1 --partial "OLD"
+	assert_line --index 2 --partial "SOON"
+}
+
+@test "fnox list --due says when nothing is due" {
+	write_config '' 'TOKEN = { provider = "plain", value = "x", expires = 2099-01-01 }'
+
+	assert_fnox_success list --due
+	assert_output "No secrets are due in profiles 'default'"
+}
+
+@test "fnox list --due --values resolves only what it shows" {
+	write_config '' \
+		"DUE = { default = \"value-of-\${BASE}\", expires = $(days_from_today 1) }
+BASE = { provider = \"plain\", value = \"base\" }
+BROKEN = { provider = \"missing\", value = \"x\", if_missing = \"error\" }"
+
+	run "$FNOX_BIN" list --due --values
+	assert_success
+	assert_output --partial "value-of-base"
+	refute_output --partial "BROKEN"
+}
+
+@test "fnox check accepts secrets that only record where they are used" {
+	cat >"$FNOX_CONFIG_FILE" <<EOF
+[secrets]
+API_KEY = { url = "https://example.com/keys", expires = 2099-01-01 }
+EOF
+
+	# An explicit path skips the parent directories, so the config stays non-root
+	assert_fnox_success -c "$FNOX_CONFIG_FILE" check --strict
+	assert_output --partial "Found 1 secret(s)"
+	assert_output --partial "Configuration is healthy"
+}
+
+@test "fnox check asks a profile for a provider only when its secrets need one" {
+	cat >"$FNOX_CONFIG_FILE" <<EOF
+[profiles.dev.secrets]
+API_KEY = { url = "https://example.com/keys", expires = 2099-01-01 }
+EOF
+
+	assert_fnox_success -c "$FNOX_CONFIG_FILE" -P dev check --strict
+	assert_output --partial "Configuration is healthy"
+
+	# A top-level secret that the profile inherits needs one too
+	printf '[secrets]\nOTHER = { value = "x" }\n' >>"$FNOX_CONFIG_FILE"
+	assert_fnox_failure -c "$FNOX_CONFIG_FILE" -P dev check
+	assert_output --partial "Profile 'dev' has no providers configured"
+	assert_fnox_failure -c "$FNOX_CONFIG_FILE" -P dev --no-defaults check
+	assert_output --partial "Profile 'dev' has no providers configured"
+}
+
+@test "fnox check still asks for a provider when a secret has a value" {
+	cat >"$FNOX_CONFIG_FILE" <<EOF
+[secrets]
+API_KEY = { url = "https://example.com/keys", expires = 2099-01-01 }
+OTHER = { value = "x" }
+EOF
+
+	assert_fnox_failure -c "$FNOX_CONFIG_FILE" check
+	assert_output --partial "No providers configured"
+}
+
 @test "fnox list shows the expires date and warns when it is due" {
 	write_config '' \
 		"OLD = { provider = \"plain\", value = \"x\", expires = $(days_from_today -2) }

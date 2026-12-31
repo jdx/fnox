@@ -215,27 +215,28 @@ DATABASE_URL = { provider = "op", value = "Database/url", description = "Main da
 
 Secret names are environment variable names: they must match `^[A-Za-z_][A-Za-z0-9_]*$`. Every field is optional; `API_KEY = {}` declares a secret that comes from the environment.
 
-| Field           | Type                            | Default                      | Description                                                                                             |
-| --------------- | ------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `provider`      | string                          | `default_provider`           | Provider that holds or decrypts the value.                                                              |
-| `value`         | string                          | none                         | Ciphertext for encryption providers, or the item reference for remote providers.                        |
-| `source`        | string                          | none                         | File holding the ciphertext instead of `value`. See [separate files](/guide/config-files#source-files). |
-| `default`       | string                          | none                         | Fallback when the provider returns nothing or fails.                                                    |
-| `if_missing`    | `"error"`, `"warn"`, `"ignore"` | inherited                    | Missing-secret behavior for this secret.                                                                |
-| `env`           | `true`, `"exec"`, `false`       | top-level `env`              | Where the secret is injected as an environment variable.                                                |
-| `as_file`       | boolean                         | `false`                      | Inject the path of a temporary file holding the value.                                                  |
-| `sensitive`     | boolean                         | `true`                       | Set `false` to leave the value readable in redacted output. See [`sensitive`](#sensitive).              |
-| `json_path`     | string                          | none                         | Extract a field from a JSON value, with dot notation for nesting.                                       |
-| `line`          | integer, 1 or more              | none                         | Extract one line from a multi-line value.                                                               |
-| `description`   | string                          | none                         | Shown by `fnox list`.                                                                                   |
-| `url`           | string                          | none                         | `http(s)` page where a new value is created. Shown by `fnox list`; `fnox set KEY --open` opens it.      |
-| `expires`       | date                            | none                         | Day the value stops working. See [`expires`](#expires).                                                 |
-| `daemon_cache`  | boolean                         | `true`                       | Set `false` to resolve this secret directly instead of from the daemon cache.                           |
-| `cache_ttl`     | duration                        | provider or `[daemon]` value | Sliding TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.          |
-| `max_cache_ttl` | duration                        | provider or `[daemon]` value | Absolute TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.         |
-| `read_only`     | boolean                         | `false`                      | Refuse to write the secret. See [`read_only`](#read-only).                                              |
-| `sync`          | table                           | none                         | Encrypted cache written by `fnox sync`.                                                                 |
-| `push`          | array of strings                | none                         | [Push targets](#push-targets) that `fnox push` copies the value into.                                   |
+| Field               | Type                            | Default                       | Description                                                                                             |
+| ------------------- | ------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `provider`          | string                          | `default_provider`            | Provider that holds or decrypts the value.                                                              |
+| `value`             | string                          | none                          | Ciphertext for encryption providers, or the item reference for remote providers.                        |
+| `source`            | string                          | none                          | File holding the ciphertext instead of `value`. See [separate files](/guide/config-files#source-files). |
+| `default`           | string                          | none                          | Fallback when the provider returns nothing or fails.                                                    |
+| `if_missing`        | `"error"`, `"warn"`, `"ignore"` | inherited                     | Missing-secret behavior for this secret.                                                                |
+| `env`               | `true`, `"exec"`, `false`       | top-level `env`               | Where the secret is injected as an environment variable.                                                |
+| `as_file`           | boolean                         | `false`                       | Inject the path of a temporary file holding the value.                                                  |
+| `sensitive`         | boolean                         | `true`                        | Set `false` to leave the value readable in redacted output. See [`sensitive`](#sensitive).              |
+| `json_path`         | string                          | none                          | Extract a field from a JSON value, with dot notation for nesting.                                       |
+| `line`              | integer, 1 or more              | none                          | Extract one line from a multi-line value.                                                               |
+| `description`       | string                          | none                          | Shown by `fnox list`.                                                                                   |
+| `url`               | string                          | none                          | `http(s)` page where a new value is created. Shown by `fnox list`; `fnox set KEY --open` opens it.      |
+| `expires`           | date                            | none                          | Day the value stops working. See [`expires`](#expires).                                                 |
+| `expires_warn_days` | integer, 0 or more              | top-level `expires_warn_days` | Days before `expires` that warnings start. See [`expires`](#expires).                                   |
+| `daemon_cache`      | boolean                         | `true`                        | Set `false` to resolve this secret directly instead of from the daemon cache.                           |
+| `cache_ttl`         | duration                        | provider or `[daemon]` value  | Sliding TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.          |
+| `max_cache_ttl`     | duration                        | provider or `[daemon]` value  | Absolute TTL for this secret in the daemon cache. Overrides the provider and `[daemon]` values.         |
+| `read_only`         | boolean                         | `false`                       | Refuse to write the secret. See [`read_only`](#read-only).                                              |
+| `sync`              | table                           | none                          | Encrypted cache written by `fnox sync`.                                                                 |
+| `push`              | array of strings                | none                          | [Push targets](#push-targets) that `fnox push` copies the value into.                                   |
 
 ### Resolution order
 
@@ -282,6 +283,18 @@ From 14 days before the date, and on every day after it, fnox warns:
 Each warning says what to do next. With a `url`, it points at that page and suggests `fnox set KEY --open --expires <date>`; without one, `fnox set KEY`, which prompts for the new value. Storing a new value while the old date is due, from `fnox set`, `fnox tui` or an agent's secret request, reminds you to record the new one with `fnox set KEY --expires <date>`. Dates are compared with today's date in the local time zone.
 
 Set the top-level `expires_warn_days` to change how far ahead the warnings start. `expires_warn_days = 0` warns only from the day itself.
+
+A secret can set its own `expires_warn_days`, which replaces the top-level one. Use it for a key that has to be renewed long before it stops working, such as a signing key whose users need time to fetch the new public key:
+
+```toml
+expires_warn_days = 31
+
+[secrets]
+DEPLOY_TOKEN = { provider = "keychain", value = "DEPLOY_TOKEN", expires = 2027-03-01 }
+RELEASE_GPG_KEY = { provider = "1password", value = "Release key/private", expires = 2028-10-02, expires_warn_days = 365 }
+```
+
+`fnox list --due` shows only the secrets whose warning has started, soonest first. An entry doesn't need a value for this: one that records only a `url`, an `expires` date and other notes can track a key that fnox doesn't store.
 
 `fnox set KEY --expires 2027-03-01` records the date, with or without a new value. When you store a new value for a secret whose date is due and leave out `--expires`, `fnox set` keeps the old date and warns that it still needs updating.
 
