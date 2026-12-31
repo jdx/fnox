@@ -372,10 +372,11 @@ impl SandboxPolicy {
         // A command that can edit these runs code outside the sandbox the
         // next time git does. They are protected even when missing, so the
         // command cannot create them.
+        let mut found_git = writable_git(&cwd, &writable);
         if cwd.join(".git").is_dir() {
-            read_only.extend([".git/hooks", ".git/config"].map(|path| cwd.join(path)));
+            found_git.extend([".git/hooks", ".git/config"].map(|path| cwd.join(path)));
         }
-        let found_git: Vec<PathBuf> = writable_git(&cwd, &writable)
+        let found_git: Vec<PathBuf> = found_git
             .into_iter()
             .filter(|path| !read_only.contains(path))
             .collect();
@@ -1382,8 +1383,8 @@ fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, us
     }
     let mut linked = std::collections::BTreeSet::new();
     while let Some((dir, inside)) = dirs.pop() {
-        let git_dir =
-            inside && (dir.ends_with(".git") || linked.contains(&dir) || holds_git_metadata(&dir));
+        let git_dir = inside
+            && (dir.ends_with(".git") || git_dirs.contains(&dir) || holds_git_metadata(&dir));
         if git_dir {
             git_dirs.insert(dir.clone());
         }
@@ -1420,11 +1421,14 @@ fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, us
                     pointers += 1;
                     protect.insert(target);
                 } else if linked.insert(target.clone()) {
+                    // A link inside may lead to `modules` or `worktrees`,
+                    // which hold Git directories but are none.
+                    if git_entry || holds_git_metadata(&target) {
+                        git_dirs.insert(target.clone());
+                    }
                     // The command can't add anything to other directories.
                     if roots.iter().any(|root| target.starts_with(root)) {
                         dirs.push((target, true));
-                    } else {
-                        git_dirs.insert(target);
                     }
                 }
             } else if git_entry && !kind.is_dir() {
@@ -2773,6 +2777,23 @@ mod tests {
         assert!(!profile.contains(&rule("file-write*", "gone/deep")));
         // Files inside an existing directory stay writable.
         assert!(!profile.contains(&rule("file-write*", "there")));
+    }
+
+    #[test]
+    fn seatbelt_leaves_submodules_in_a_linked_directory_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        std::fs::create_dir_all(cwd.join("store/hooks/refs")).unwrap();
+        std::fs::write(cwd.join("store/hooks/config"), "").unwrap();
+        std::os::unix::fs::symlink("../store", cwd.join(".git/modules")).unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        protect_seatbelt_git(&mut policy).unwrap();
+        let protected = |path: &str| policy.read_only.contains(&policy.cwd.join(path));
+        assert!(protected(".git/modules"));
+        assert!(protected("store/hooks/config"));
+        // The Git directory of a submodule named `hooks`.
+        assert!(!protected("store/hooks"));
     }
 
     #[test]

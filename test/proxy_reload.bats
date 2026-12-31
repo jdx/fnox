@@ -247,14 +247,13 @@ EOT
 	assert_output --partial "can't trust"
 }
 
-@test "proxy run --reload still works after a worktree is added during a sandboxed run" {
+# reload_in_sandbox COMMAND...: runs COMMAND in work/ while a sandboxed command
+# runs there, then narrows the rule.
+reload_in_sandbox() {
 	if ! "$FNOX_BIN" -c "$CONFIG" proxy run --sandbox -- true >/dev/null 2>&1; then
 		skip "sandbox unavailable"
 	fi
-	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-	git init -q work
-	git -C work commit -q --allow-empty -m init
-	cd work
+	cd work || exit
 	"$FNOX_BIN" -c "$CONFIG" proxy run --reload --sandbox -- sh -c '
 		touch started
 		for _ in $(seq 100); do [ -e changed ] && break; sleep 0.1; done
@@ -266,11 +265,21 @@ EOT
 		[[ -e started ]] && break
 		sleep 0.1
 	done
-	git worktree add -q new
+	"$@"
 	write_config "$CONFIG" first-value '/v2/**'
 	touch changed
 	wait "$pid"
 	run cat ../out
 	assert_line "narrowed 403"
 	refute_output --partial "previous rules stay in effect"
+}
+
+@test "proxy run --reload still works after a worktree is added during a sandboxed run" {
+	git init -q work
+	git -C work -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+	reload_in_sandbox git worktree add -q new
+}
+
+@test "proxy run --reload still works after a repository is created during a sandboxed run" {
+	reload_in_sandbox git init -q .
 }
