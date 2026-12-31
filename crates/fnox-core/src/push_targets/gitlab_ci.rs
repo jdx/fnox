@@ -106,6 +106,13 @@ impl GitlabCi {
 
 #[async_trait]
 impl PushTarget for GitlabCi {
+    fn places(&self, name: &str) -> Vec<String> {
+        // Without a scope, GitLab uses `*`
+        let scope = self.environment.as_deref().unwrap_or("*");
+        let repo = self.repo.as_ref().filter(|_| self.group.is_none());
+        vec![format!("GitLab {:?} {repo:?} {scope}: {name}", self.group)]
+    }
+
     fn describe(&self) -> String {
         let place = match (&self.group, &self.repo) {
             (Some(group), _) => format!("group {group}"),

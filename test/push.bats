@@ -256,17 +256,19 @@ TOML
 
 @test "push refuses two secrets with the same name at one place" {
 	cat >>fnox.toml <<'TOML'
-OTHER = { provider = "plain", value = "other", push = [{ target = "gh-again", name = "API_KEY" }] }
+OTHER = { provider = "plain", value = "other", push = [{ target = "gh-again", name = "api_key" }] }
 
 [targets.gh-again]
 type = "github-actions"
 repo = "jdx/fnox"
+app = "actions"
 TOML
 	# Also when only one of them is pushed now
 	for args in "" OTHER API_KEY; do
 		run "$FNOX_BIN" push --force $args
 		assert_failure
-		assert_output --partial "would both be stored as 'API_KEY' in GitHub Actions secret in jdx/fnox"
+		assert_output --partial "would both be stored as"
+		assert_output --partial "in GitHub Actions secret in jdx/fnox"
 	done
 	[ ! -e "$STUB_LOG" ]
 }

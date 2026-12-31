@@ -58,6 +58,19 @@ impl Vercel {
 
 #[async_trait]
 impl PushTarget for Vercel {
+    fn places(&self, name: &str) -> Vec<String> {
+        // One push writes to each environment
+        self.environments
+            .iter()
+            .map(|env| {
+                format!(
+                    "Vercel {:?} {env} {:?}: {name}",
+                    self.scope, self.git_branch
+                )
+            })
+            .collect()
+    }
+
     fn describe(&self) -> String {
         let mut place = format!(
             "Vercel environment variable in {}",

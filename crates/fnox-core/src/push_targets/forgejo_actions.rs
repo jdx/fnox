@@ -49,6 +49,11 @@ impl ForgejoActions {
 
 #[async_trait]
 impl PushTarget for ForgejoActions {
+    fn places(&self, name: &str) -> Vec<String> {
+        // Repository and secret names are the same in any case
+        vec![format!("{}: {name}", self.describe()).to_lowercase()]
+    }
+
     fn describe(&self) -> String {
         let place = match (&self.org, &self.repo) {
             (Some(org), _) => format!("organization {org}"),

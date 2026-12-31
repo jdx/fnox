@@ -87,6 +87,11 @@ impl GithubActions {
 
 #[async_trait]
 impl PushTarget for GithubActions {
+    fn places(&self, name: &str) -> Vec<String> {
+        // GitHub ignores case in repository, environment and secret names
+        vec![format!("{}: {name}", self.describe()).to_lowercase()]
+    }
+
     fn describe(&self) -> String {
         let kind = match self.app {
             Some(App::Dependabot) => "Dependabot secret",

@@ -30,6 +30,14 @@ pub trait PushTarget: Send + Sync {
     /// Where a pushed value ends up, for confirmation prompts and dry runs
     fn describe(&self) -> String;
 
+    /// Every place that a secret called `name` is written to. Two secrets that
+    /// share one replace each other, so leave out settings that only change how
+    /// a value is stored, and ignore case where the service does. Not for
+    /// display.
+    fn places(&self, name: &str) -> Vec<String> {
+        vec![format!("{}: {name}", self.describe())]
+    }
+
     /// Reject a config that cannot work, before anything is pushed. Returns a
     /// message that the caller prefixes with the target name.
     fn validate(&self) -> std::result::Result<(), String> {
@@ -196,6 +204,59 @@ fn docs_url(target_type: &str) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Whether secrets with these names at these targets replace each other
+    fn collide(a: (&str, &str), b: (&str, &str)) -> bool {
+        let places = |(config, name): (&str, &str)| {
+            let config: PushTargetConfig = toml_edit::de::from_str(config).unwrap();
+            config.target().places(name)
+        };
+        let b = places(b);
+        places(a).iter().any(|place| b.contains(place))
+    }
+
+    #[test]
+    fn places_ignore_settings_that_do_not_change_the_destination() {
+        let gh = "type = 'github-actions'\nrepo = 'acme/api'";
+        let hcp = "type = 'hcp-terraform'\norganization = 'o'\nworkspace = 'w'\ncategory = 'env'";
+        let gitlab = "type = 'gitlab-ci'\nrepo = 'g/p'";
+        let fly = "type = 'fly'\napp = 'a'";
+        let vercel = "type = 'vercel'\nenvironments = ['production', 'preview']";
+        let with = |config: &str, line: &str| format!("{config}\n{line}");
+
+        for (a, b) in [
+            (gh, with(gh, "app = 'actions'")),
+            (gh, gh.replace("acme/api", "Acme/API")),
+            (hcp, with(hcp, "description = 'other'\nsensitive = false")),
+            (hcp, with(hcp, "url = 'https://app.terraform.io'")),
+            (gitlab, with(gitlab, "environment = '*'\nmasked = true")),
+            (fly, with(fly, "stage = true")),
+            (
+                vercel,
+                "type = 'vercel'\nenvironments = ['preview']\nsensitive = true".into(),
+            ),
+        ] {
+            assert!(collide((a, "TOKEN"), (&b, "TOKEN")), "{a}\n{b}");
+            assert!(!collide((a, "TOKEN"), (&b, "OTHER")), "{a}\n{b}");
+        }
+
+        for (a, b) in [
+            (gh, with(gh, "environment = 'production'")),
+            (gh, with(gh, "app = 'dependabot'")),
+            (hcp, hcp.replace("'env'", "'terraform'")),
+            (gitlab, with(gitlab, "environment = 'production'")),
+            (
+                vercel,
+                "type = 'vercel'\nenvironments = ['development']".into(),
+            ),
+        ] {
+            assert!(!collide((a, "TOKEN"), (&b, "TOKEN")), "{a}\n{b}");
+        }
+
+        // GitHub ignores case in names, GitLab does not
+        assert!(collide((gh, "TOKEN"), (gh, "token")));
+        assert!(!collide((gitlab, "TOKEN"), (gitlab, "token")));
+    }
 
     /// Every target type has a page in docs/targets/ that mentions each of its
     /// config fields, so the docs cannot fall behind the schema.

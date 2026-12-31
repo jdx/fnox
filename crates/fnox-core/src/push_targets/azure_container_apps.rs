@@ -355,6 +355,14 @@ fn merge_env(
 
 #[async_trait]
 impl PushTarget for AzureContainerApps {
+    fn places(&self, name: &str) -> Vec<String> {
+        vec![format!(
+            "{} {}: {name}",
+            self.subscription.to_lowercase(),
+            self.describe()
+        )]
+    }
+
     fn describe(&self) -> String {
         let container = match &self.container {
             Some(c) => format!(", container {c}"),

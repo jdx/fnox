@@ -225,10 +225,14 @@ pub(super) fn validate_plan(
                 })?;
             // Whichever is written last would replace the other, so compare with
             // every secret, not only those pushed now
+            let places = targets[target].target().places(name);
             let other = secrets.iter().find(|(other, secret)| {
                 *other != key
                     && secret.push.iter().any(|e| {
-                        e.name(other) == name && targets.get(e.target()) == Some(&targets[target])
+                        targets.get(e.target()).is_some_and(|t| {
+                            let theirs = t.target().places(e.name(other));
+                            theirs.iter().any(|place| places.contains(place))
+                        })
                     })
             });
             if let Some((other, _)) = other {
