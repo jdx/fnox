@@ -1316,7 +1316,7 @@ fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<
                 writable.iter().any(|root| git.starts_with(root)) && git.symlink_metadata().is_ok()
             }),
     );
-    scan_git(metadata).0
+    scan_git(metadata).protect
 }
 
 /// Finds the repositories, worktrees and submodules in the writable trees and
@@ -1324,7 +1324,12 @@ fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<
 /// that for single files that may not exist, so the command can still commit.
 #[cfg(any(target_os = "macos", test))]
 fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
-    let (mut read_only, found) = scan_git(policy.writable.clone());
+    let GitScan {
+        protect: mut read_only,
+        git_dirs,
+        pointers,
+    } = scan_git(policy.writable.clone());
+    let found = git_dirs.len() + pointers;
     if found > MAX_SEATBELT_GIT_DIRS {
         return Err(FnoxError::Config(format!(
             "the sandbox cannot protect the {found} Git directories and .git files in the working \
@@ -1334,9 +1339,9 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
     }
     // Git runs a hook it knows the name of, even if the directory can't be
     // listed to see whether that is a link to a file the command can write.
-    for hooks in read_only.iter().filter(|path| path.ends_with("hooks")) {
+    for hooks in git_dirs.iter().map(|dir| dir.join("hooks")) {
         if hooks.is_dir()
-            && let Err(error) = std::fs::read_dir(hooks)
+            && let Err(error) = std::fs::read_dir(&hooks)
         {
             return Err(FnoxError::Config(format!(
                 "the sandbox cannot check the Git hooks in {}: {error}",
@@ -1364,9 +1369,16 @@ fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
         .chain([path.to_path_buf(), canonicalize_lossy(&follow_links(path))])
 }
 
-/// What could run code outside the sandbox in the Git metadata at or below
-/// `roots`, and how many Git directories and `.git` files that is for.
-fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, usize) {
+/// The Git metadata at or below some paths.
+struct GitScan {
+    /// What could run code outside the sandbox.
+    protect: std::collections::BTreeSet<PathBuf>,
+    git_dirs: std::collections::BTreeSet<PathBuf>,
+    /// How many `.git` files and links there are.
+    pointers: usize,
+}
+
+fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
     let mut protect = std::collections::BTreeSet::new();
     // Below a Git directory, what the root is part of matters too.
     let mut git_dirs: std::collections::BTreeSet<PathBuf> = roots
@@ -1479,7 +1491,11 @@ fn scan_git(mut roots: Vec<PathBuf>) -> (std::collections::BTreeSet<PathBuf>, us
             }
         }
     }
-    (protect, git_dirs.len() + pointers)
+    GitScan {
+        protect,
+        git_dirs,
+        pointers,
+    }
 }
 
 /// A linked worktree's .git is a file, and its shared metadata can be
@@ -2812,21 +2828,25 @@ mod tests {
     }
 
     #[test]
-    fn seatbelt_refuses_hooks_that_cannot_be_listed() {
+    fn seatbelt_refuses_git_hooks_that_cannot_be_listed() {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let hooks = root.path().join("project/.git/hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        let chmod = |mode| {
-            std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        chmod(0o311);
-        let mut policy = project(root.path(), &[], &ProxyConfig::default());
-        let result = protect_seatbelt_git(&mut policy);
-        // Root can list it anyway.
-        let listed = std::fs::read_dir(&hooks).is_ok();
-        chmod(0o755);
-        assert_eq!(result.is_ok(), listed);
+        // Another directory of that name is only made read-only.
+        for (name, git) in [(".git/hooks", true), ("hooks", false)] {
+            let root = tempfile::tempdir().unwrap();
+            let hooks = root.path().join("project").join(name);
+            std::fs::create_dir_all(&hooks).unwrap();
+            let chmod = |mode| {
+                std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            chmod(0o311);
+            let mut policy = project(root.path(), &[], &ProxyConfig::default());
+            let result = protect_seatbelt_git(&mut policy);
+            // Root can list it anyway.
+            let listed = std::fs::read_dir(&hooks).is_ok();
+            chmod(0o755);
+            assert_eq!(result.is_ok(), listed || !git, "{name}");
+            assert!(listed || git || policy.read_only.contains(&policy.cwd.join(name)));
+        }
     }
 
     #[test]
