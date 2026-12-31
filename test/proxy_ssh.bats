@@ -150,7 +150,7 @@ _require_sandbox() {
 # SESSION_PID, COMMAND_PIDS and SESSION_DIR. The command runs $1 first.
 start_session() {
 	# Not through `remote`, so that SESSION_PID is fnox and not a subshell
-	"$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- sh -c "${1:-}"'
+	in_own_session "$FNOX_BIN" proxy ssh buildbox --dir app --remote-fnox "$FNOX_BIN" --no-sandbox -- sh -c "${1:-}"'
 		sleep 300 &
 		echo "$! $$" >pids.tmp
 		dirname "$SSL_CERT_FILE" >session_dir

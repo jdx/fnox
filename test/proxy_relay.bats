@@ -34,7 +34,7 @@ start_relay() {
 	RELAY_OPTIONS+=("${@:2}")
 	# No fnox config here, as on a machine that only runs the relay
 	mkdir -p elsewhere
-	(cd elsewhere && exec "$FNOX_BIN" proxy relay "${RELAY_OPTIONS[@]}" 127.0.0.1) >relay.log 2>&1 3>&- &
+	(cd elsewhere && in_own_session "$FNOX_BIN" proxy relay "${RELAY_OPTIONS[@]}" 127.0.0.1) >relay.log 2>&1 3>&- &
 	RELAY_PID=$!
 	wait_for "$1"
 }
