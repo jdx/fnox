@@ -155,6 +155,9 @@ pub struct SandboxPolicy {
     /// Paths inside a writable one that the command may not write, whether
     /// or not they exist yet.
     pub read_only: Vec<PathBuf>,
+    /// The ones in `read_only` that only the look at the disk added, not the
+    /// config.
+    found_git: Vec<PathBuf>,
     /// With `sandbox_readable`, the only paths the command may read, apart
     /// from what each backend provides itself (`/dev`, `/proc`, temporary
     /// files). `None` lets it read everything that is not hidden. Hidden
@@ -372,7 +375,11 @@ impl SandboxPolicy {
         if cwd.join(".git").is_dir() {
             read_only.extend([".git/hooks", ".git/config"].map(|path| cwd.join(path)));
         }
-        read_only.extend(writable_git(&cwd, &writable));
+        let found_git: Vec<PathBuf> = writable_git(&cwd, &writable)
+            .into_iter()
+            .filter(|path| !read_only.contains(path))
+            .collect();
+        read_only.extend(found_git.iter().cloned());
         read_only.sort();
         read_only.dedup();
 
@@ -456,6 +463,7 @@ impl SandboxPolicy {
             hide,
             writable,
             read_only,
+            found_git,
             readable,
             links,
             loopback: config.sandbox_allow_loopback,
@@ -526,9 +534,8 @@ impl SandboxPolicy {
             .find(|path| self.exposes(path) && !covered(path, &hidden))
             .or_else(|| {
                 // A worktree added since the start is not the config's doing.
-                let git = writable_git(&new.cwd, &new.writable);
                 new.read_only.iter().find(|path| {
-                    !git.contains(*path)
+                    !new.found_git.contains(path)
                         && !covered(path, &self.read_only)
                         && !covered(path, &hidden)
                 })
@@ -2769,6 +2776,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_config_names_is_not_put_down_to_git() {
+        let root = tempfile::tempdir().unwrap();
+        let fake = root.path().join("project/.git/worktrees/fake");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::write(fake.join("commondir"), "").unwrap();
+        std::fs::write(root.path().join("project/token.json"), "").unwrap();
+        std::os::unix::fs::symlink("../../../token.json", fake.join("config")).unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_read: vec!["token.json".into()],
+            ..Default::default()
+        };
+        // Reloading a config must not skip the check of a file it names,
+        // although the scan finds it too.
+        for (files, only_found) in [(&[][..], true), (&["token.json"][..], false)] {
+            let policy = project(root.path(), files, &config);
+            let token = policy.cwd.join("token.json");
+            assert!(policy.read_only.contains(&token));
+            assert_eq!(policy.found_git.contains(&token), only_found);
+        }
+    }
+
+    #[test]
     fn git_metadata_granted_by_name_is_read_only() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join(".git/objects")).unwrap();
@@ -3303,6 +3332,7 @@ mod tests {
             }],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: Some(vec![
                 PathBuf::from("/proc"),
                 PathBuf::from("/tmp/elsewhere"),
@@ -3351,6 +3381,7 @@ mod tests {
             ],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
             keychain: false,
@@ -3520,6 +3551,7 @@ mod tests {
             }],
             writable: vec![work.clone()],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             // The policy drops readable paths inside hidden ones.
             readable: Some(vec![PathBuf::from("/usr")]),
             links: Vec::new(),
@@ -3565,6 +3597,7 @@ mod tests {
             ],
             writable: vec![project.clone()],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: None,
             links: Vec::new(),
             keychain: false,
@@ -3628,6 +3661,7 @@ mod tests {
             ],
             writable: vec![PathBuf::from("/work"), PathBuf::from("/odd\"dir")],
             read_only: vec![PathBuf::from("/work/.git/hooks")],
+            found_git: Vec::new(),
             readable: None,
             links: Vec::new(),
             keychain: false,
@@ -3659,6 +3693,7 @@ mod tests {
             hide: Vec::new(),
             writable: Vec::new(),
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: None,
             links: Vec::new(),
             keychain: true,
@@ -3745,6 +3780,7 @@ mod tests {
             }],
             writable: vec![PathBuf::from("/work")],
             read_only: Vec::new(),
+            found_git: Vec::new(),
             readable: Some(vec![PathBuf::from("/usr"), PathBuf::from("/work")]),
             links: Vec::new(),
             keychain: false,
