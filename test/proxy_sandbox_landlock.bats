@@ -127,6 +127,31 @@ teardown() {
 	assert_success
 }
 
+@test "landlock sandbox refuses what hooks link to from a worktree and a submodule" {
+	git init -q main
+	git -C main -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+	git -C main worktree add -q "$PWD/tree"
+	mkdir main/.git/modules
+	git init -q --separate-git-dir main/.git/modules/module module
+	mkdir -p scripts other
+	touch scripts/check
+	local hooks
+	for hooks in main/.git/hooks main/.git/modules/module/hooks; do
+		mkdir -p "$hooks"
+		ln -s "$PWD/scripts/check" "$hooks/pre-commit"
+	done
+	for dir in tree module; do
+		[[ -f "$dir/.git" ]] || fail "$dir/.git is not a file"
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/scripts\"]|" fnox.toml >"$dir/refused.toml"
+		run env -C "$dir" "$FNOX_BIN" -c refused.toml proxy run --sandbox-backend landlock -- true
+		assert_failure
+		assert_output --partial "must not read or change"
+		sed "s|^sandbox_allow_write = .*|sandbox_allow_write = [\"$PWD/other\"]|" fnox.toml >"$dir/allowed.toml"
+		run env -C "$dir" "$FNOX_BIN" -c allowed.toml proxy run --sandbox-backend landlock -- true
+		assert_success
+	done
+}
+
 @test "landlock sandbox refuses a writable path inside a hidden one" {
 	mkdir -p secrets/cache
 	sed -i 's/^sandbox_deny_read = .*/sandbox_deny_read = ["decoy.txt", "secrets"]/; s/^sandbox_allow_write = .*/sandbox_allow_write = ["secrets\/cache"]/' fnox.toml

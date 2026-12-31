@@ -1321,8 +1321,8 @@ fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<
     protect.extend(
         cwd.ancestors()
             .map(|dir| dir.join(".git"))
-            .filter(|git| git.is_dir())
-            .flat_map(|git| git_code(&git))
+            .flat_map(|git| git_dirs_of(&git))
+            .flat_map(|dir| git_code(&dir))
             .filter(|path| {
                 writable
                     .iter()
@@ -1380,6 +1380,31 @@ fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|link| link.path)
         .chain(names_through_links(path))
         .chain([path.to_path_buf(), canonicalize_lossy(&follow_links(path))])
+}
+
+/// The Git directory that `git`, the `.git` of a repository, is or names, and
+/// the one it shares with the main worktree if it is a linked one's.
+fn git_dirs_of(git: &Path) -> Vec<PathBuf> {
+    let read = |path: &Path| {
+        use std::os::unix::ffi::OsStringExt;
+        let mut text = std::fs::read(path).ok()?;
+        let end = text.iter().rposition(|byte| !b"\r\n".contains(byte))? + 1;
+        text.truncate(end);
+        if path == git {
+            text = text.strip_prefix(b"gitdir: ")?.to_vec();
+        }
+        let target = path.parent()?.join(std::ffi::OsString::from_vec(text));
+        std::fs::canonicalize(target).ok()
+    };
+    let dir = if git.is_dir() {
+        Some(git.to_path_buf())
+    } else if git.is_file() {
+        read(git)
+    } else {
+        None
+    };
+    let shared = dir.as_ref().and_then(|dir| read(&dir.join("commondir")));
+    dir.into_iter().chain(shared).collect()
 }
 
 /// What could run code in the Git directory `dir`, and where links there lead.
