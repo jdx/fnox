@@ -201,7 +201,7 @@ request() {
 	command -v openssl >/dev/null || skip "openssl not installed"
 	command -v python3 >/dev/null || skip "python3 not installed"
 	cat >api.py <<'PY'
-import http.server, json, sys
+import http.server, json, socketserver
 
 class Api(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body=b""):
@@ -221,7 +221,8 @@ class Api(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
+# Not ThreadingHTTPServer: it looks up the host name, which is slow on macOS runners.
+server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Api)
 print("port", server.server_address[1], flush=True)
 server.serve_forever()
 PY
@@ -232,6 +233,7 @@ PY
 		grep -q "^port" api.log && break
 		sleep 0.1
 	done
+	grep -q "^port" api.log || fail "the API did not start: $(cat api.log)"
 	cat >fnox.toml <<CONFIG
 root = true
 
