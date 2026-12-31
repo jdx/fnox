@@ -36,7 +36,7 @@ These are not vulnerabilities:
 - access that you gave it in the `sandbox_*` settings, or that your proxy rules allow
 - a bug in the kernel, `bwrap` or `sandbox-exec`
 
-Without `--sandbox`, the proxy only keeps real values out of the command's environment and traffic. It does not contain the command.
+Without `--sandbox`, the proxy only keeps the values of secrets in your fnox config out of the command's environment and traffic. It does not contain the command. With or without the sandbox, credentials that fnox doesn't know about stay in the environment, so remove them before you run an untrusted command. The proxy guide says [what else it does not protect against](/guide/proxy#what-it-does-not-protect-against).
 
 ## Reporting a vulnerability
 
