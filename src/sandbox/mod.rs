@@ -1370,6 +1370,7 @@ fn with_links(path: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// The Git metadata at or below some paths.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 struct GitScan {
     /// What could run code outside the sandbox.
     protect: std::collections::BTreeSet<PathBuf>,
