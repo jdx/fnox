@@ -102,3 +102,15 @@ replace_in_file() {
 in_own_session() {
 	exec perl -MPOSIX -e 'POSIX::setsid() != -1 or die "setsid: $!\n"; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"
 }
+
+# Skips a test that stores secrets in the OS keychain, if it is not wanted.
+# On macOS that is the default: the tests use an empty home directory, where
+# macOS finds no keychain and opens a "Keychain Not Found" dialog for each one.
+skip_unless_keychain_tests() {
+	if [ -n "${SKIP_KEYCHAIN_TESTS:-}" ]; then
+		skip "Keychain tests disabled via SKIP_KEYCHAIN_TESTS env var"
+	fi
+	if [[ "$(uname)" == "Darwin" && "${RUN_KEYCHAIN_TESTS:-}" != "1" ]]; then
+		skip "Keychain tests open dialogs on macOS; set RUN_KEYCHAIN_TESTS=1 to run them"
+	fi
+}

@@ -8,6 +8,8 @@
 #   - macOS: Keychain Access (built-in)
 #   - Linux: Secret Service (gnome-keyring or KWallet)
 #   - Run tests: mise run test:bats -- test/keychain.bats
+#   - macOS skips them unless RUN_KEYCHAIN_TESTS=1 is set, because they open
+#     dialogs there
 #
 # Note: Tests use a dedicated "fnox-test" service name to avoid conflicts.
 #
@@ -16,10 +18,7 @@ setup() {
 	load 'test_helper/common_setup'
 	_common_setup
 
-	# Check if keychain tests are disabled via env var
-	if [ -n "$SKIP_KEYCHAIN_TESTS" ]; then
-		skip "Keychain tests disabled via SKIP_KEYCHAIN_TESTS env var"
-	fi
+	skip_unless_keychain_tests
 
 	# Detect platform
 	local platform

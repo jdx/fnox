@@ -4,6 +4,7 @@ load 'test_helper/bats-support/load'
 load 'test_helper/bats-assert/load'
 
 setup() {
+	load 'test_helper/setup_helpers'
 	# Create a temporary test directory
 	TEST_DIR="$(mktemp -d)"
 	cd "$TEST_DIR" || exit 1
@@ -270,6 +271,7 @@ EDITOR_SCRIPT
 }
 
 @test "edit command: create, edit, and remove keychain secrets" {
+	skip_unless_keychain_tests
 	# Skip if keychain is not available (CI environments)
 	if ! command -v security &>/dev/null && ! command -v secret-tool &>/dev/null; then
 		skip "Keychain/secret-tool not available"
