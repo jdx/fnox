@@ -887,6 +887,12 @@ impl SetCommand {
             (None, None)
         };
 
+        // A profile entry gets the limit of the global one it copies only once
+        // they are merged
+        let env_limited = config
+            .get_effective_secret(&write_profile_stack, self.key())?
+            .is_some_and(|secret| secret.has_env_limit());
+
         // Now update the config — use the resolved write_profile, not the
         // full stack, so the secret lands in the correct TOML section.
         let profile_secrets = config.get_secrets_mut(&write_profile_stack);
@@ -910,6 +916,10 @@ impl SetCommand {
             && self.key_name.is_none()
             && self.source.is_none();
         let updates_in_place = metadata_only && target_secret.is_some();
+        // In a project, naming the default provider would stop the copy from
+        // matching the global entry it came from, and lose the global `env`
+        // limit. The global config may have another default, so name it there.
+        let copies_limited = metadata_only && !self.global && env_limited;
         if let Some(target_secret) = target_secret.as_ref().filter(|_| metadata_only) {
             *secret_config = target_secret.clone();
         }
@@ -991,6 +1001,7 @@ impl SetCommand {
         if let Some(ref provider) = self.provider {
             secret_config.set_provider(Some(provider.clone()));
         } else if !updates_in_place
+            && !copies_limited
             && provider_name_to_use.is_some()
             && secret_config.provider().is_none()
         {

@@ -1074,6 +1074,39 @@ EOF
 	assert_output --partial "No secrets to sync"
 }
 
+@test "fnox sync --local-file keeps a global secret within the global env default" {
+	setup_sync_env
+	mkdir -p "$HOME/.config/fnox"
+	cat >"$HOME/.config/fnox/config.toml" <<'EOF'
+env = "exec"
+
+[providers.global-plain]
+type = "plain"
+
+[secrets]
+GLOBAL_SECRET = { provider = "global-plain", value = "global-value" }
+EOF
+	{
+		echo 'env = true'
+		cat fnox.toml
+	} >fnox.tmp && mv fnox.tmp fnox.toml
+
+	assert_fnox_success sync GLOBAL_SECRET MY_SECRET -p age --local-file --force
+
+	run grep -E '^GLOBAL_SECRET[[:space:]]*=.*sync = ' fnox.local.toml
+	assert_success
+	assert_fnox_success export
+	refute_output --partial "global-value"
+	assert_fnox_success exec -- printenv GLOBAL_SECRET
+	assert_output "global-value"
+
+	# The copy follows a project default that becomes stricter
+	sed 's/^env = true/env = false/' fnox.toml >fnox.tmp && mv fnox.tmp fnox.toml
+	assert_fnox_failure exec -- printenv GLOBAL_SECRET
+	assert_fnox_success get GLOBAL_SECRET
+	assert_output "global-value"
+}
+
 @test "fnox sync --global keeps the env default the secret was defined under" {
 	setup_sync_env
 	{

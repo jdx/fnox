@@ -90,7 +90,7 @@
       ]
     },
     "env": {
-      "description": "Default env injection mode for all secrets in this config.\nSet `env = \"exec\"` to keep every secret out of the interactive shell\n(secrets are still injected into `fnox exec` subprocesses) unless a\nsecret explicitly opts back in with `env = true`.",
+      "description": "Default env injection mode for all secrets in this config.\nSet `env = \"exec\"` to keep every secret out of the interactive shell\n(secrets are still injected into `fnox exec` subprocesses) unless a\nsecret explicitly opts back in with `env = true`. A project can restrict\nsecrets from the global config further, but not loosen the default that\nthe global config sets for them.",
       "anyOf": [
         {
           "$ref": "#/$defs/EnvMode"

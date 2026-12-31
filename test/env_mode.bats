@@ -135,3 +135,174 @@ EOF
 	run grep -c unused/path "$PASS_CALLS"
 	assert_output 0
 }
+
+@test "a project env default does not loosen the global one for global secrets" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+
+[secrets]
+GLOBAL_EXAMPLE = { default = "global-value" }
+GLOBAL_OPEN = { default = "open-value", env = true }
+EOF
+	cat >fnox.toml <<'EOF'
+root = true
+env = true
+
+[secrets]
+PROJECT_EXAMPLE = { default = "project-value" }
+EOF
+
+	for args in "hook-env -s bash" "export" "-c ./fnox.toml export"; do
+		# shellcheck disable=SC2086
+		run "$FNOX_BIN" $args
+		assert_success
+		assert_output --partial "project-value"
+		assert_output --partial "open-value"
+		refute_output --partial "global-value"
+	done
+
+	run "$FNOX_BIN" exec -- sh -c 'echo "${GLOBAL_EXAMPLE}:${PROJECT_EXAMPLE}"'
+	assert_success
+	assert_output "global-value:project-value"
+}
+
+@test "fnox set on a global secret in a project keeps the global env limit" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+GLOBAL_EXAMPLE = { provider = "plain", value = "global-value" }
+EOF
+	printf 'root = true\nenv = true\n' >fnox.toml
+
+	run "$FNOX_BIN" set GLOBAL_EXAMPLE --description "for this project"
+	assert_success
+	run grep GLOBAL_EXAMPLE fnox.toml
+	assert_success
+
+	run "$FNOX_BIN" export
+	assert_success
+	refute_output --partial "global-value"
+	run "$FNOX_BIN" exec -- printenv GLOBAL_EXAMPLE
+	assert_success
+	assert_output "global-value"
+}
+
+@test "fnox set on a global secret in a project with a default provider keeps the limit" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+default_provider = "plain"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+GLOBAL_EXAMPLE = { value = "global-value" }
+EOF
+	printf 'root = true\nenv = true\n' >fnox.toml
+
+	run "$FNOX_BIN" set GLOBAL_EXAMPLE --description "for this project"
+	assert_success
+	run grep GLOBAL_EXAMPLE fnox.toml
+	assert_success
+
+	run "$FNOX_BIN" export
+	assert_success
+	refute_output --partial "global-value"
+	run "$FNOX_BIN" exec -- printenv GLOBAL_EXAMPLE
+	assert_success
+	assert_output "global-value"
+}
+
+@test "fnox set --global names the project's default provider in the copy" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+default_provider = "global-plain"
+
+[providers.global-plain]
+type = "plain"
+
+[providers.plain]
+type = "plain"
+EOF
+	cat >fnox.toml <<'EOF'
+root = true
+default_provider = "plain"
+
+[secrets]
+TOKEN = { value = "token-value" }
+EOF
+
+	run "$FNOX_BIN" set TOKEN --global --description "copied"
+	assert_success
+	run grep -E '^TOKEN.*provider ?= ?"plain"' "$FNOX_CONFIG_DIR/config.toml"
+	assert_success
+}
+
+@test "fnox set on a default-only global secret keeps the global env limit" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR"
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+default_provider = "plain"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+GLOBAL_EXAMPLE = { default = "global-value" }
+EOF
+	printf 'root = true\nenv = true\n' >fnox.toml
+
+	run "$FNOX_BIN" set GLOBAL_EXAMPLE --description "for this project"
+	assert_success
+	run "$FNOX_BIN" export
+	assert_success
+	refute_output --partial "global-value"
+}
+
+@test "fnox set on a profile copy of a global secret keeps the global env limit" {
+	export FNOX_CONFIG_DIR="$TEST_TEMP_DIR/global-config"
+	mkdir -p "$FNOX_CONFIG_DIR" child
+	cat >"$FNOX_CONFIG_DIR/config.toml" <<'EOF'
+env = "exec"
+default_provider = "plain"
+
+[providers.plain]
+type = "plain"
+
+[secrets]
+GLOBAL_EXAMPLE = { value = "global-value" }
+EOF
+	cat >fnox.toml <<'EOF'
+root = true
+env = true
+
+[profiles.dev.secrets]
+GLOBAL_EXAMPLE = { value = "global-value" }
+EOF
+	touch child/fnox.toml
+	cd child
+
+	run "$FNOX_BIN" -P dev set GLOBAL_EXAMPLE --description "child"
+	assert_success
+	run grep GLOBAL_EXAMPLE fnox.toml
+	assert_success
+	run "$FNOX_BIN" -P dev export
+	assert_success
+	refute_output --partial "global-value"
+	run "$FNOX_BIN" -P dev exec -- printenv GLOBAL_EXAMPLE
+	assert_success
+	assert_output "global-value"
+}
