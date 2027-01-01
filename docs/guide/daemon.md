@@ -154,6 +154,15 @@ and `NO DEFAULTS` columns appear when they limit which reads can use an entry.
 
 The timers limit how long a value stays readable by other programs running as you. They don't affect a value that was already read or exported, and they are not rotation.
 
+## After upgrading fnox
+
+Upgrading fnox doesn't stop a running daemon. What happens next depends on the daemon's protocol version, which most releases don't change:
+
+- **Same protocol:** the new fnox keeps using the running daemon and its cache. Fixes to the daemon itself take effect once it restarts. To restart it right away, run `fnox daemon stop`; the next read starts the new version with an empty cache.
+- **Different protocol:** the first read starts a new daemon with an empty cache. The old one exits after its idle timeout.
+
+The same applies when projects use different fnox versions: they can share a daemon if their protocol versions match.
+
 ## Where the socket lives
 
 The daemon's socket goes in `$XDG_RUNTIME_DIR/fnox` when that is set. Otherwise it goes in `/tmp/fnox-<uid>/fnox`, or on macOS in the per-user directory from `confstr(_CS_DARWIN_USER_TEMP_DIR)`. `TMPDIR` is ignored, so tools that set their own `TMPDIR` (nix-shell, CI runners, sandboxed agents) share one daemon instead of each starting their own.
@@ -227,7 +236,7 @@ Rules for client authors:
 - Send exactly the environment you would give `fnox env --json`. The cache is keyed on `FNOX_*` and provider credential variables, so a different environment always misses.
 - A `disabled` answer means this project, or `FNOX_DAEMON=off` in the request, doesn't use the daemon. Resolve directly.
 
-The wire protocol is version 10. After upgrading fnox, the old daemon keeps running until its idle timeout, and the first command after the upgrade starts a new one with an empty cache.
+The wire protocol is version 10.
 
 ## Daemon or sync?
 
