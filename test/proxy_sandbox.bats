@@ -618,6 +618,10 @@ PY
 	outside="$(defaults read "$domain" outside 2>&1)" || true
 	inside="$(defaults read "$domain" inside 2>&1)" || true
 	defaults delete "$domain" || true
+	# macOS keeps the emptied file, in the account's home rather than $HOME.
+	local home
+	home="$(unset HOME && cd ~ && pwd)"
+	rm -f "$home/Library/Preferences/$domain.plist"
 
 	[ "$control" -eq 0 ] || fail "defaults write failed without the sandbox"
 	[ "$outside" = yes ] || fail "the control wrote nothing: $outside"
