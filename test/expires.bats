@@ -50,6 +50,40 @@ EOF
 	assert_fnox_failure check --strict
 }
 
+@test "expiry warnings use renew for stored secrets with token settings" {
+	local extra_url command
+	for extra_url in '' ', url = "https://example.com/manage"'; do
+		write_config '' \
+			"TOKEN = { provider = \"plain\", value = \"synthetic-value\", expires = $(days_from_today -1), renew = { type = \"github\", name = \"Example token\" }$extra_url }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial 'renew it with `fnox renew TOKEN`'
+			refute_output --partial 'fnox set TOKEN'
+			refute_output --partial 'create a new value at https://example.com/manage'
+		done
+	done
+}
+
+@test "revocation reminders keep management links for renewal-only secrets" {
+	write_config '' 'TOKEN = { provider = "plain", value = "synthetic-value", revoke_old = true, renew = { type = "github", name = "Example token" } }'
+	local command
+	for command in check list; do
+		assert_fnox_success "$command"
+		assert_output --partial "revoke it at https://github.com/settings/personal-access-tokens, then run"
+		assert_output --partial 'fnox renew TOKEN --revoked'
+	done
+}
+
+@test "revocation reminders prefer an explicit URL to the service management page" {
+	write_config '' 'TOKEN = { provider = "plain", value = "synthetic-value", url = "https://example.com/manage", revoke_old = true, renew = { type = "github", name = "Example token" } }'
+	local command
+	for command in check list; do
+		assert_fnox_success "$command"
+		assert_output --partial 'revoke it at https://example.com/manage, then run'
+		refute_output --partial 'revoke it at https://github.com/'
+	done
+}
+
 @test "fnox check warns within the warning window and not before it" {
 	write_config '' \
 		"SOON = { provider = \"plain\", value = \"x\", expires = $(days_from_today 5) }

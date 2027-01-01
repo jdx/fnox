@@ -23,7 +23,7 @@ use crate::pending_input::uninterrupted;
 /// one, fnox opens its `url` or the form configured by `renew`, asks for the new
 /// value with hidden input, writes it to every target in the secret's `push`
 /// field and records the new `expires` date.
-/// Each distinct creation URL opens once per run, even if several secrets share it.
+/// Secrets with the same creation URL and token settings share one browser opening.
 ///
 /// fnox stores the new value only when the secret already has a `provider` or a
 /// `value`. Otherwise it goes to the push targets and no copy is kept. A secret
@@ -155,7 +155,7 @@ impl RenewCommand {
 
         let mut renewed = 0;
         let mut failed = Vec::new();
-        let mut opened_urls = HashSet::new();
+        let mut opened_pages = HashSet::new();
         for (i, item) in items.iter().enumerate() {
             eprintln!(
                 "\n{} {} {}",
@@ -182,15 +182,18 @@ impl RenewCommand {
             {
                 eprintln!("{instructions}");
             }
-            if let Some(url) = item.secret.renewal_url()
-                && !opened_urls.contains(&url)
-            {
-                eprintln!("Opening {}", console::style(&url).underlined());
-                match fnox_core::browser::open_browser(&url) {
-                    Ok(()) => {
-                        opened_urls.insert(url);
+            if let Some(url) = item.secret.renewal_url() {
+                // R2 cannot encode token settings in its URL. Different tokens
+                // still need a new form, while the two halves of one share it.
+                let page = (url, item.secret.renew.as_ref());
+                if !opened_pages.contains(&page) {
+                    eprintln!("Opening {}", console::style(&page.0).underlined());
+                    match fnox_core::browser::open_browser(&page.0) {
+                        Ok(()) => {
+                            opened_pages.insert(page);
+                        }
+                        Err(err) => tracing::debug!("Failed to open browser: {err}"),
                     }
-                    Err(err) => tracing::debug!("Failed to open browser: {err}"),
                 }
             }
             match self

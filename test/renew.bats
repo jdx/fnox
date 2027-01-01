@@ -320,6 +320,18 @@ SECRET_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucke
 	assert_equal "$(cat "$BROWSER_LOG")" '1|https://github.com/settings/personal-access-tokens/new?name=Example+token'
 }
 
+@test "renew opens separate forms for different R2 tokens with the same URL" {
+	write_config 'ACCESS_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }
+OTHER_TOKEN = { renew = { type = "cloudflare-r2", name = "Other storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }
+SECRET_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }'
+	run in_terminal renew ACCESS_KEY OTHER_TOKEN SECRET_KEY -- "n" "n" "n"
+	assert_success
+	local url='https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+	assert_equal "$(cat "$BROWSER_LOG")" "1|$url
+1|$url"
+	[ ! -e "$STUB_LOG" ]
+}
+
 @test "renew dry-run previews generated links and R2 instructions without opening pages" {
 	write_config 'TOKEN = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }'
 	assert_fnox_success renew TOKEN --dry-run

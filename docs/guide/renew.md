@@ -85,7 +85,7 @@ Preview the generated links and manual instructions with `fnox renew KEY --dry-r
 
 `fnox list --due` shows the secrets whose warning has started. `fnox renew` walks through them, soonest first. For each one, it:
 
-1. opens the secret's `url` or generated `renew` page in your browser, once per distinct URL during the run
+1. opens the secret's `url` or generated `renew` page in your browser; secrets with the same URL and token settings share one opening, while different token settings open separately
 2. asks for the new value with hidden input; leave it empty to skip this secret
 3. asks when the new value expires, and suggests one year from today; clear the date if the value never expires
 4. writes the value to every push target

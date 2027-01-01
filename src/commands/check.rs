@@ -110,16 +110,16 @@ impl CheckCommand {
                     if secret_config.revoke_old {
                         warnings.push(fnox_core::expiry::revoke_reminder(
                             name,
-                            secret_config.url.as_deref(),
+                            secret_config.revocation_url().as_deref(),
                             &flags,
                         ));
                     }
                     let Some((status, message)) = fnox_core::expiry::warning(
                         name,
                         secret_config.expires,
-                        secret_config.url.as_deref(),
+                        secret_config.renewal_url().as_deref(),
                         &flags,
-                        secret_config.has_value(),
+                        secret_config.has_value() && secret_config.renew.is_none(),
                         today,
                         config.expires_warn_days(secret_config),
                     ) else {

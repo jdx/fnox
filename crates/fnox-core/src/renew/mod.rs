@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use url::Url;
 
 /// Where and how to create a replacement token with `fnox renew`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum RenewConfig {
     /// GitHub fine-grained personal access token form.
@@ -43,7 +43,7 @@ pub enum RenewConfig {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum GithubPermission {
     Read,
@@ -51,7 +51,7 @@ pub enum GithubPermission {
     Admin,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CloudflarePermission {
     /// Cloudflare short permission key or canonical permission group ID.
@@ -60,7 +60,7 @@ pub struct CloudflarePermission {
     access: CloudflareAccess,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CloudflareAccess {
     Read,
@@ -70,7 +70,7 @@ pub enum CloudflareAccess {
     Purge,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum R2Permission {
     ObjectReadWrite,

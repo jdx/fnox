@@ -482,9 +482,9 @@ impl ListCommand {
             if let Some((_, message)) = fnox_core::expiry::warning(
                 key,
                 entry.expires,
-                entry.url.as_deref(),
+                entry.renewal_url().as_deref(),
                 &flags,
-                entry.has_value(),
+                entry.has_value() && entry.renew.is_none(),
                 due.today,
                 due.config.expires_warn_days(entry),
             ) {
@@ -494,7 +494,11 @@ impl ListCommand {
                 eprintln!(
                     "{} {}",
                     console::style("warning:").yellow().bold(),
-                    fnox_core::expiry::revoke_reminder(key, entry.url.as_deref(), &flags,)
+                    fnox_core::expiry::revoke_reminder(
+                        key,
+                        entry.revocation_url().as_deref(),
+                        &flags,
+                    )
                 );
             }
         }
