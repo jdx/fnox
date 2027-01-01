@@ -4,7 +4,6 @@
 use super::*;
 use crate::proxy::{ReloadSource, Reloaded};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,12 +15,11 @@ const REJECTED_RETRY: Duration = Duration::from_secs(3);
 /// Refuses a changed config that the sandboxed command could have written, or
 /// that names files its sandbox doesn't hide
 pub(super) fn sandbox_check(
-    cli: &Cli,
+    source: ConfigSource,
     policy: SandboxPolicy,
     proxy: &ProxyConfig,
     backend: SandboxBackend,
 ) -> impl Fn(&Config) -> Result<()> + Send + Sync + use<> {
-    let source = ConfigSource::from(cli);
     let proxy = proxy.clone();
     move |config| policy.check_reload(&source, config, &proxy, backend)
 }
@@ -33,6 +31,8 @@ pub(super) struct ConfigReload {
     source: ConfigSource,
     profile: Vec<String>,
     session: Arc<SecretSession>,
+    /// Whether the project's own config is ignored
+    ignores_project: bool,
     state: Mutex<State>,
     /// Whether `State::rejected` is set, readable while a reload runs
     is_rejected: AtomicBool,
@@ -49,11 +49,13 @@ struct State {
 }
 
 impl ConfigReload {
-    pub(super) fn new(cli: &Cli, config: &Config, session: Arc<SecretSession>) -> Self {
+    pub(super) fn new(inputs: &Inputs, session: Arc<SecretSession>) -> Self {
+        let config = &inputs.config;
         Self {
-            source: ConfigSource::from(cli),
-            profile: Config::get_profiles(&cli.profile),
+            source: inputs.config_source(),
+            profile: Config::get_profiles(&inputs.cli.profile),
             session,
+            ignores_project: inputs.ignored.is_some(),
             state: Mutex::new(State {
                 config: Arc::new(config.clone()),
                 seen: None,
@@ -239,7 +241,14 @@ impl ConfigReload {
         // The files that only the new config names weren't in `before`, so
         // read it again between two looks at them. `seen` then describes what
         // `config` was read from, and a later edit is noticed.
-        let config = Arc::new(self.session.load_config()?);
+        let mut config = self.session.load_config()?;
+        if let Some(proxy) = &mut config.proxy {
+            proxy.add_project_rules(&crate::env::current_dir()?)?;
+        }
+        if self.ignores_project {
+            check_ignores_project_files(&config, &self.profile)?;
+        }
+        let config = Arc::new(config);
         let seen = self.contents(&config)?;
         if seen != named {
             state.seen = None;
@@ -426,7 +435,13 @@ TOKEN = {{ value = "key", default = "${{A}}-${{B}}" }}
         let argv = ["-c", main.to_str().unwrap(), "list"].map(std::ffi::OsStr::new);
         let (cli, _) = Cli::parse_from_with_settings(&argv)
             .unwrap_or_else(|error| panic!("parse {argv:?}: {error:?}"));
-        let mut source = ConfigReload::new(&cli, &config, Arc::new(session));
+        let inputs = Inputs {
+            cli: &cli,
+            config_path: cli.config.clone(),
+            config,
+            ignored: None,
+        };
+        let mut source = ConfigReload::new(&inputs, Arc::new(session));
         source.profile = profile.clone();
 
         std::fs::write(&token, "first").unwrap();

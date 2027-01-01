@@ -2778,7 +2778,7 @@
           "type": "boolean"
         },
         "projects": {
-          "description": "More sandbox paths, devices and ports for single projects, by the\nproject's directory, such as `~/src/app`. They are added to this\n`[proxy]` section when `fnox proxy run` starts in that directory or\nbelow it. Only files in fnox's own config directory (`~/.config/fnox`)\nmay set this, so a repository can't add exceptions for itself.",
+          "description": "More rules, and more sandbox paths, devices and ports, for single\nprojects, by the project's directory, such as `~/src/app`. They are\nadded to this `[proxy]` section when fnox starts in that directory or\nbelow it. Only files in fnox's own config directory (`~/.config/fnox`)\nmay set this, so a repository can't add any for itself.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/ProxyProjectConfig"
@@ -2951,9 +2951,20 @@
       ]
     },
     "ProxyProjectConfig": {
-      "description": "What one project adds to the sandbox settings of `[proxy]`. Each list has\nthe same meaning as there.",
+      "description": "What one project adds to `[proxy]`. Each list has the same meaning as\nthere. Only `fnox proxy run` uses the sandbox settings.",
       "type": "object",
       "properties": {
+        "ignore_project_config": {
+          "description": "Let `fnox proxy` use only the global config and its imports for this\nproject: its rules, secrets, providers, leases and profiles. The\nproject's own config files then can't change where a credential goes or\nwhich one it is.",
+          "type": "boolean"
+        },
+        "rules": {
+          "description": "More rules, added to the ones of `[proxy]`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProxyRule"
+          }
+        },
         "sandbox_allow_write": {
           "description": "Extra paths the sandboxed command may write.",
           "type": "array",

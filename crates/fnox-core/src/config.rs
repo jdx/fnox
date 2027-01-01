@@ -1012,20 +1012,35 @@ pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_allow_keychain: bool,
 
-    /// More sandbox paths, devices and ports for single projects, by the
-    /// project's directory, such as `~/src/app`. They are added to this
-    /// `[proxy]` section when `fnox proxy run` starts in that directory or
+    /// More rules, and more sandbox paths, devices and ports, for single
+    /// projects, by the project's directory, such as `~/src/app`. They are
+    /// added to this `[proxy]` section when fnox starts in that directory or
     /// below it. Only files in fnox's own config directory (`~/.config/fnox`)
-    /// may set this, so a repository can't add exceptions for itself.
+    /// may set this, so a repository can't add any for itself.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub projects: IndexMap<String, ProxyProjectConfig>,
+
+    /// The config file this section comes from (not serialized)
+    #[serde(skip)]
+    pub source_path: Option<PathBuf>,
 }
 
-/// What one project adds to the sandbox settings of `[proxy]`. Each list has
-/// the same meaning as there.
+/// What one project adds to `[proxy]`. Each list has the same meaning as
+/// there. Only `fnox proxy run` uses the sandbox settings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyProjectConfig {
+    /// Let `fnox proxy` use only the global config and its imports for this
+    /// project: its rules, secrets, providers, leases and profiles. The
+    /// project's own config files then can't change where a credential goes or
+    /// which one it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_project_config: bool,
+
+    /// More rules, added to the ones of `[proxy]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<ProxyRule>,
+
     /// Extra paths the sandboxed command may write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sandbox_allow_write: Vec<String>,
@@ -1063,22 +1078,56 @@ fn project_dir(name: &str) -> PathBuf {
 }
 
 impl ProxyConfig {
-    /// These settings with what `projects` adds for a command that runs in
-    /// `dir`. All entries that hold `dir` apply.
-    pub fn for_directory(&self, dir: &Path) -> Result<Self> {
+    /// The keys of the `projects` entries that hold `dir`
+    fn projects_holding(&self, dir: &Path) -> Result<Vec<String>> {
         let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let mut settings = self.clone();
-        for (name, project) in std::mem::take(&mut settings.projects) {
-            if !crate::config_path::expand_tilde(&name).is_absolute() {
+        let mut holding = Vec::new();
+        for name in self.projects.keys() {
+            if !crate::config_path::expand_tilde(name).is_absolute() {
                 return Err(FnoxError::Config(format!(
                     "proxy.projects: '{name}' must be an absolute path or start with ~"
                 )));
             }
-            if !dir.starts_with(project_dir(&name)) {
+            if dir.starts_with(project_dir(name)) {
+                holding.push(name.clone());
+            }
+        }
+        Ok(holding)
+    }
+
+    /// The entry of `projects` that makes fnox ignore the project config for a
+    /// command that runs in `dir`, if any does
+    pub fn ignoring_project(&self, dir: &Path) -> Result<Option<String>> {
+        let mut holding = self.projects_holding(dir)?.into_iter();
+        Ok(holding.find(|name| self.projects[name].ignore_project_config))
+    }
+
+    /// Move the rules that `projects` has for `dir` to the end of `rules`.
+    /// Returns the entry that each of them comes from.
+    pub fn add_project_rules(&mut self, dir: &Path) -> Result<Vec<String>> {
+        let mut origins = Vec::new();
+        for name in self.projects_holding(dir)? {
+            let rules = std::mem::take(&mut self.projects[&name].rules);
+            origins.extend(rules.iter().map(|_| name.clone()));
+            self.rules.extend(rules);
+        }
+        Ok(origins)
+    }
+
+    /// These settings with what `projects` adds to the sandbox for a command
+    /// that runs in `dir`. All entries that hold `dir` apply.
+    pub fn for_directory(&self, dir: &Path) -> Result<Self> {
+        let holding = self.projects_holding(dir)?;
+        let mut settings = self.clone();
+        for (name, project) in std::mem::take(&mut settings.projects) {
+            if !holding.contains(&name) {
                 continue;
             }
             tracing::debug!("using the sandbox settings of proxy.projects.\"{name}\"");
             let ProxyProjectConfig {
+                ignore_project_config: _,
+                // See `add_project_rules`
+                rules: _,
                 sandbox_allow_write,
                 sandbox_deny_read,
                 sandbox_allow_read,
@@ -1122,6 +1171,7 @@ impl Default for ProxyConfig {
             sandbox_allow_loopback_ports: Vec::new(),
             sandbox_allow_keychain: false,
             projects: IndexMap::new(),
+            source_path: None,
         }
     }
 }
@@ -1649,7 +1699,7 @@ impl Config {
 
     /// Whether `dir` is fnox's own config directory or in it. It is resolved,
     /// so `..` can't lead out of there.
-    fn is_in_config_dir(dir: &Path) -> bool {
+    pub fn is_in_config_dir(dir: &Path) -> bool {
         let dir = if dir == Path::new("") {
             Path::new(".")
         } else {
@@ -1662,8 +1712,8 @@ impl Config {
     }
 
     /// Fails if the file at `path` has `[proxy.projects]` without being in
-    /// fnox's own config directory: a repository could add exceptions to the
-    /// sandbox for itself.
+    /// fnox's own config directory: a repository could add rules, or exceptions
+    /// to the sandbox, for itself.
     fn check_proxy_projects_location(&self, path: &Path) -> Result<()> {
         if self
             .proxy
@@ -3687,6 +3737,10 @@ impl Config {
 
         for file in self.files.values_mut() {
             file.source_path = Some(path.to_path_buf());
+        }
+
+        if let Some(proxy) = &mut self.proxy {
+            proxy.source_path = Some(path.to_path_buf());
         }
 
         // Set source paths for default profile providers
@@ -6073,6 +6127,53 @@ sandbox_deny_read = ["private"]
         let relative: ProxyConfig =
             toml_edit::de::from_str("[projects.app]\nsandbox_allow_write = ['x']").unwrap();
         assert!(relative.for_directory(root.path()).is_err());
+    }
+
+    #[test]
+    fn proxy_projects_add_rules_in_their_directory_only() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["app/sub", "other"] {
+            fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        let app = format!("{}/app", root.path().display());
+        let text = format!(
+            r#"
+rules = [{{ secret = "SHARED", domain = "shared.example.com" }}]
+[projects.'{app}/sub']
+rules = [{{ secret = "SUB", domain = "sub.example.com" }}]
+[projects.'{app}']
+ignore_project_config = true
+rules = [{{ secret = "APP", domain = "app.example.com" }}]
+"#
+        );
+        let parsed: ProxyConfig = toml_edit::de::from_str(&text).unwrap();
+        let of = |dir: &str| {
+            let dir = root.path().join(dir);
+            let mut proxy = parsed.clone();
+            let origins = proxy.add_project_rules(&dir).unwrap();
+            // Nothing is left to add a second time
+            assert!(proxy.add_project_rules(&dir).unwrap().is_empty());
+            let names: Vec<_> = proxy.rules.iter().map(|rule| rule.name().into()).collect();
+            (names, origins, parsed.ignoring_project(&dir).unwrap())
+        };
+        let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(of("other"), (strings(&["SHARED"]), vec![], None));
+        assert_eq!(
+            of("app"),
+            (
+                strings(&["SHARED", "APP"]),
+                vec![app.clone()],
+                Some(app.clone())
+            )
+        );
+        assert_eq!(
+            of("app/sub"),
+            (
+                strings(&["SHARED", "SUB", "APP"]),
+                vec![format!("{app}/sub"), app.clone()],
+                Some(app)
+            )
+        );
     }
 
     #[test]
