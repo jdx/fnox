@@ -174,9 +174,9 @@ If you use `mise upgrade fnox`, add a [tool-level postinstall command](https://m
 fnox = { version = "latest", postinstall = "fnox daemon stop" }
 ```
 
-When mise installs fnox, including on a fresh install or reinstall, it stops the daemon selected by that command. The next daemon-enabled read starts it again with an empty cache. If the version is already installed and mise skips installation, the hook doesn't run.
+When mise installs fnox, including on a fresh install or reinstall, it asks the selected daemon to stop. Once it exits, the next daemon-enabled read starts a new one with an empty cache. If mise skips installation, the hook doesn't run.
 
-Run the upgrade from the project and shell environment you normally use. For reads with `--profile prod`, use `postinstall = "fnox --profile prod daemon stop"`. A global mise entry won't stop every project's daemon.
+Run the upgrade from the project and shell environment you normally use. A global mise entry won't stop every project's daemon. The hook can also miss mise `[env]` values marked `tools = true` that your reads get through `mise exec`. Pass the profile explicitly and set any required socket or config variables in the hook. For example, if your reads use `FNOX_PROFILE=prod`, use `postinstall = "fnox --profile prod daemon stop"`.
 
 ## Where the socket lives
 
