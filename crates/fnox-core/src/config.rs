@@ -1675,6 +1675,12 @@ impl Config {
         self.loaded_files.get(&path).copied()
     }
 
+    /// Whether this config and `other` were read from the same files with the
+    /// same content.
+    pub fn loaded_same_files(&self, other: &Config) -> bool {
+        self.loaded_files == other.loaded_files
+    }
+
     /// Keep the imported exceptions for single projects when the `[proxy]` of
     /// this file, which is in `dir`, replaces the imported one: both belong to
     /// the user. An entry of this file wins over one for the same directory.

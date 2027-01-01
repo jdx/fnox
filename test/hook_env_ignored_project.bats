@@ -132,6 +132,47 @@ TOML
 	[ -z "${FNOX_LOGIN:-}" ]
 }
 
+@test "values of an inherited profile file do not reach global secrets" {
+	export FNOX_PROFILE=agent
+	cat >>user/config.toml <<'TOML'
+[secrets.LOGIN]
+if_missing = "ignore"
+[profiles.base]
+[profiles.agent]
+inherits = ["base"]
+TOML
+	# The only file of this project belongs to a profile that `agent` inherits
+	cat >work/other/fnox.base.toml <<'TOML'
+[secrets]
+LOGIN = { default = "from-other" }
+TOML
+	cd work/other
+	eval "$(hook)"
+	[ "$LOGIN" = from-other ]
+	cd ../app
+	eval "$(hook)"
+	[ -z "${LOGIN:-}" ]
+}
+
+@test "the user's own variables stay set when entering an ignored project" {
+	export LOGIN=from-user
+	cat >>user/config.toml <<'TOML'
+[secrets.LOGIN]
+if_missing = "ignore"
+TOML
+	# No project config applies here, so the value can only be the user's. The
+	# other directories are in this repository, which has a fnox.toml.
+	cd "$BATS_TEST_TMPDIR"
+	eval "$(hook)"
+	[ "$LOGIN" = from-user ]
+	cd "$TEST_TEMP_DIR/work/app"
+	eval "$(hook)"
+	[ "$LOGIN" = from-user ]
+	cd sub
+	eval "$(hook)"
+	[ "$LOGIN" = from-user ]
+}
+
 @test "turning the option on unloads what the project had set" {
 	write_global false
 	cat >work/app/fnox.toml <<'TOML'

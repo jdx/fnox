@@ -47,6 +47,10 @@ pub struct HookEnvSession {
     /// global config ignores the config of some projects.
     #[serde(default)]
     pub depends_on_dir: bool,
+    /// Whether nothing but the global config and its imports was loaded.
+    /// `config_path` doesn't tell: it misses files of inherited profiles.
+    #[serde(default)]
+    pub only_global: bool,
 }
 
 /// Global previous session state, loaded from __FNOX_SESSION env var
@@ -124,6 +128,7 @@ impl HookEnvSession {
             hook_temp_dir,
             needs_retry: false,
             depends_on_dir: false,
+            only_global: false,
         })
     }
 

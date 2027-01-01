@@ -140,6 +140,7 @@ impl HookEnvCommand {
 
         session.needs_retry = loaded_data.needs_retry;
         session.depends_on_dir = loaded_data.depends_on_dir;
+        session.only_global = loaded_data.only_global;
 
         // Export session state for next invocation
         let session_encoded = session.encode()?;
@@ -248,6 +249,8 @@ struct LoadedSecrets {
     ignored_project: Option<String>,
     /// See [`HookEnvSession::depends_on_dir`].
     depends_on_dir: bool,
+    /// See [`HookEnvSession::only_global`].
+    only_global: bool,
 }
 
 impl LoadedSecrets {
@@ -261,26 +264,31 @@ impl LoadedSecrets {
 }
 
 /// Which config the hook loads in the working directory
-#[derive(Default)]
 struct HookSource {
     /// The `[proxy.projects]` entry that has fnox ignore the project's config
     ignored_project: Option<String>,
     /// Whether another directory can have another answer
     depends_on_dir: bool,
+    /// The global config and its imports alone
+    global: Config,
 }
 
 impl HookSource {
     /// Only the global config decides this, so a project can't.
     fn find() -> Result<Self> {
-        let Some(proxy) = Config::load_global_only()?.proxy else {
-            return Ok(Self::default());
-        };
-        if !proxy.projects.values().any(|p| p.ignore_project_config) {
-            return Ok(Self::default());
+        let global = Config::load_global_only()?;
+        let mut ignored_project = None;
+        let mut depends_on_dir = false;
+        if let Some(proxy) = &global.proxy
+            && proxy.projects.values().any(|p| p.ignore_project_config)
+        {
+            ignored_project = proxy.ignoring_project(&crate::env::current_dir()?)?;
+            depends_on_dir = true;
         }
         Ok(Self {
-            ignored_project: proxy.ignoring_project(&crate::env::current_dir()?)?,
-            depends_on_dir: true,
+            ignored_project,
+            depends_on_dir,
+            global,
         })
     }
 }
@@ -288,8 +296,8 @@ impl HookSource {
 /// Take what another config put into the shell out of this process, where it
 /// could redirect or log in a provider of the global config. Returns whether a
 /// variable that configures fnox itself was among them: it was already read.
-fn forget_previous_project(global: &Path) -> bool {
-    if PREV_SESSION.config_path.as_deref() == Some(global) {
+fn forget_previous_project() -> bool {
+    if PREV_SESSION.only_global {
         return false;
     }
     let mut configured_fnox = false;
@@ -312,7 +320,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     if source.ignored_project.is_some() {
         // The daemon loads the config again, so it has to get this path too
         context.config = Config::global_config_path();
-        needs_retry = forget_previous_project(&context.config);
+        needs_retry = forget_previous_project();
     } else {
         // A bare default filename triggers full upward discovery (including the
         // `.config/` and local override variants), so one call is authoritative.
@@ -321,6 +329,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         context.config = crate::config::DEFAULT_CONFIG_FILENAME.into();
     }
     let config = Config::load_smart(&context.config)?;
+    let only_global = config.loaded_same_files(&source.global);
 
     // Get the active profile (settings was already loaded above)
     let profile_name = &settings.profile;
@@ -438,6 +447,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         needs_retry,
         ignored_project: source.ignored_project,
         depends_on_dir: source.depends_on_dir,
+        only_global,
     })
 }
 
