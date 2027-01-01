@@ -355,9 +355,7 @@ impl<'a> Inputs<'a> {
         // environment, where a secret without a value or a provider's login
         // would be looked up
         for name in crate::hook_env::PREV_SESSION.secret_hashes.keys() {
-            // SAFETY: as in `TempEnvGuard`; nothing has been resolved yet, so
-            // no other thread reads the environment.
-            unsafe { std::env::remove_var(name) };
+            crate::env::remove_var(name);
         }
         let to_json = |config: &Config| serde_json::to_value(&config.proxy).ok();
         let own_section = to_json(&self.config) != to_json(&global);
