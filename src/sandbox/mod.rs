@@ -1742,11 +1742,8 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
     }
     let mut fallbacks = std::collections::BTreeSet::new();
     for top in commit_tops(&granted) {
-        fallbacks.extend(
-            fallback_git_dirs(top, &policy.writable)
-                // Git stops at a repository that the command can't break.
-                .take_while(|dir| !git.contains(&dir.join(".git"))),
-        );
+        // Also past a read-only `.git`, which may not be a valid one.
+        fallbacks.extend(fallback_git_dirs(top, &policy.writable));
     }
     let mut blocks = Vec::new();
     for dir in fallbacks {
@@ -1819,16 +1816,17 @@ fn git_excludes(policy: &SandboxPolicy) -> std::collections::BTreeMap<PathBuf, V
         .collect();
     let mut excludes = std::collections::BTreeMap::<PathBuf, Vec<u8>>::new();
     for top in tops {
-        if let Some((path, contents)) = git_exclude(policy, top) {
-            // Worktrees share one.
-            excludes.entry(path).or_default().extend(contents);
+        if let Some((path, contents, patterns)) = git_exclude(policy, top) {
+            // Worktrees share one. A `!` pattern in it must not come after ours.
+            excludes.entry(path).or_insert(contents).extend(patterns);
         }
     }
     excludes
 }
 
+/// The file for the repository in `top`, what it holds, and what to add.
 #[cfg(target_os = "linux")]
-fn git_exclude(policy: &SandboxPolicy, top: &Path) -> Option<(PathBuf, Vec<u8>)> {
+fn git_exclude(policy: &SandboxPolicy, top: &Path) -> Option<(PathBuf, Vec<u8>, Vec<u8>)> {
     use std::os::unix::ffi::OsStrExt;
     let dir = git_dirs_of(&top.join(".git")).pop()?;
     let exclude = std::fs::canonicalize(dir).ok()?.join("info/exclude");
@@ -1847,12 +1845,12 @@ fn git_exclude(policy: &SandboxPolicy, top: &Path) -> Option<(PathBuf, Vec<u8>)>
     {
         return None;
     }
-    let mut contents = if missing {
+    let contents = if missing {
         Vec::new()
     } else {
         std::fs::read(&exclude).ok()?
     };
-    contents.extend(b"\n# Files that the fnox sandbox hides or protects\n");
+    let mut patterns = Vec::from(b"\n# Files that the fnox sandbox hides or protects\n");
     let masks = hidden_masks(policy)
         .into_iter()
         .filter_map(|mask| match mask {
@@ -1873,16 +1871,16 @@ fn git_exclude(policy: &SandboxPolicy, top: &Path) -> Option<(PathBuf, Vec<u8>)>
         if name.is_empty() || name.contains(&b'\n') {
             continue;
         }
-        contents.push(b'/');
+        patterns.push(b'/');
         for &byte in name {
             if b"\\*?[ ".contains(&byte) {
-                contents.push(b'\\');
+                patterns.push(b'\\');
             }
-            contents.push(byte);
+            patterns.push(byte);
         }
-        contents.push(b'\n');
+        patterns.push(b'\n');
     }
-    Some((exclude, contents))
+    Some((exclude, contents, patterns))
 }
 
 #[cfg(target_os = "linux")]
@@ -3070,7 +3068,7 @@ mod tests {
                 move |path: &str| policy.read_only.contains(&cwd.join(path))
             })
         };
-        // Git goes on to the parents, up to a repository that stays intact.
+        // Git goes on to the parents.
         let all = protected().unwrap();
         for dir in ["deep/nested", "deep", "."] {
             let dir = Path::new(dir);
@@ -3078,10 +3076,10 @@ mod tests {
                 assert!(all(dir.join(name).to_str().unwrap()), "{dir:?} {name}");
             }
         }
+        // An empty `.git` doesn't stop it, even if the command can't write that.
         std::fs::create_dir_all(cwd.join("deep/.git")).unwrap();
-        let some = protected().unwrap();
-        assert!(some("deep/nested/refs"));
-        assert!(!some("deep/refs") && !some("refs"));
+        let past = protected().unwrap();
+        assert!(past("deep/.git") && past("deep/refs") && past("refs"));
         // A directory of the project stays writable, and one is enough.
         std::fs::create_dir(cwd.join("deep/nested/refs")).unwrap();
         let other = protected().unwrap();

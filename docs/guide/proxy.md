@@ -489,17 +489,19 @@ A repository's config and hooks can run code as soon as Git uses it. The sandbox
 
 A shell prompt or an editor that shows the Git status runs these commands for you, also during the run.
 
-After a command that you don't trust, look for new repositories before you use Git there. These two don't run anything from them:
+After a command that you don't trust, look for new repositories before you use Git. This lists every `.git`, and every `HEAD` outside one, which is the sign of a repository without a `.git`:
 
 ```bash
 find . -iname .git -o -iname HEAD -not -path '*/.git/*'
 ```
 
+This lists the submodules and other repositories in the index. Only run it at the top of a repository that existed before the run, as in a planted one it runs code like any Git command:
+
 ```bash
 git ls-files --stage | grep ^160000
 ```
 
-The first lists every `.git`, and every `HEAD` outside one, which is the sign of a repository without a `.git`. The second lists the submodules and other repositories in the index. Both also show the ones that you already had. Setting `git config --global safe.bareRepository explicit` makes Git refuse a repository that has no `.git`, but it doesn't help against the others.
+Both also show the repositories that you already had. Setting `git config --global safe.bareRepository explicit` makes Git refuse a repository that has no `.git`, but it doesn't help against the others.
 
 ### Devices such as the GPU
 

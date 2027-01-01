@@ -443,6 +443,20 @@ _allow_commits() {
 	assert_file_not_exists nested/refs
 }
 
+@test "bwrap keeps its files out of commits in a worktree whose excludes are negated" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	# The worktree comes before this directory by name, and both use the same file.
+	git worktree add -q -b other ../a-$$
+	mkdir -p .git/info
+	echo '!/fnox.local.toml' >.git/info/exclude
+	run bash -c 'cd "$1" && "$2" proxy run --sandbox -- git check-ignore fnox.local.toml' _ "../a-$$" "$FNOX_BIN"
+	assert_success
+	assert_output --partial "fnox.local.toml"
+	git worktree remove --force ../a-$$
+}
+
 @test "bwrap refuses to let the command commit where it could make a repository" {
 	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
 	_require_sandbox
