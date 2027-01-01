@@ -165,6 +165,19 @@ Run `daemon stop` from the same project and shell environment as your reads, bec
 
 Projects that use different fnox versions can also share a daemon if their protocol versions match. The daemon runs the version of whichever fnox started it, so after a stop, run the new fnox first.
 
+### Stop the daemon after a mise upgrade
+
+If you use `mise upgrade fnox`, add a [tool-level postinstall command](https://mise.jdx.dev/dev-tools/tool-options.html#tool-postinstall-commands) to your existing fnox entry in `mise.toml`. Keep your version constraint. For example, if you track `latest`:
+
+```toml
+[tools]
+fnox = { version = "latest", postinstall = "fnox daemon stop" }
+```
+
+When mise installs fnox, including on a fresh install or reinstall, it stops the daemon selected by that command. The next daemon-enabled read starts it again with an empty cache. If the version is already installed and mise skips installation, the hook doesn't run.
+
+Run the upgrade from the project and shell environment you normally use. For reads with `--profile prod`, use `postinstall = "fnox --profile prod daemon stop"`. A global mise entry won't stop every project's daemon.
+
 ## Where the socket lives
 
 The daemon's socket goes in `$XDG_RUNTIME_DIR/fnox` when that is set. Otherwise it goes in `/tmp/fnox-<uid>/fnox`, or on macOS in the per-user directory from `confstr(_CS_DARWIN_USER_TEMP_DIR)`. `TMPDIR` is ignored, so tools that set their own `TMPDIR` (nix-shell, CI runners, sandboxed agents) share one daemon instead of each starting their own.
