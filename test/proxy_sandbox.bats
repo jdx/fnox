@@ -322,8 +322,7 @@ _allow_commits() {
 	git commit -q -m init
 }
 
-@test "bwrap lets the command commit when .git is listed, but not plant code" {
-	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+@test "proxy run --sandbox lets the command commit when .git is listed, but not plant code" {
 	_require_sandbox
 	_allow_commits
 	git worktree add -q .worktrees/wt
@@ -359,6 +358,196 @@ _allow_commits() {
 	run git ls-tree -r --name-only topic
 	refute_line "fnox.local.toml"
 	assert_line "file"
+}
+
+@test "proxy run --sandbox keeps .git read-only unless it is listed" {
+	_require_sandbox
+	_allow_commits
+	grep -v sandbox_allow_write fnox.toml >new.toml
+	mv new.toml fnox.toml
+	git commit -q -m config fnox.toml
+	git init -q nested
+	git -C nested commit -q --allow-empty -m nested
+	git worktree add -q .worktrees/wt
+	export MARKER="$PWD/marker"
+	echo change >>.gitignore
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		git status --short && git diff && git log --oneline && git branch && echo readable
+		for path in .git/index .git/HEAD .git/new nested/.git/HEAD .worktrees/wt/.git .git/worktrees/wt/HEAD; do
+			(echo planted >>"$path") 2>/dev/null && echo "ESCAPED write $path"
+		done
+		chmod 000 .git 2>/dev/null && echo "ESCAPED chmod"
+		mv .git moved 2>/dev/null && echo "ESCAPED move"
+		git add .gitignore 2>/dev/null && echo "ESCAPED add"
+		(cd .worktrees/wt && git commit -q --allow-empty -m x 2>/dev/null) && echo "ESCAPED commit"
+		# A new repository that the index records runs code on `git status`.
+		git init -q evil && git -C evil commit -q --allow-empty -m evil
+		git -C evil config core.fsmonitor "touch $MARKER; false"
+		git add evil 2>/dev/null && echo "ESCAPED staged a repository"
+		echo finished
+	'
+	assert_success
+	refute_output --partial "ESCAPED"
+	assert_line "readable"
+	assert_line " M .gitignore"
+	assert_line "finished"
+	assert_dir_exists evil/.git
+	rm -f "$MARKER"
+	run git status --short
+	assert_success
+	assert_file_not_exists "$MARKER"
+}
+
+@test "macOS sandbox keeps the repository of a worktree in a temporary directory read-only" {
+	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
+	_require_sandbox
+	_allow_commits
+	grep -v sandbox_allow_write fnox.toml >new.toml
+	local away
+	away="$(mktemp -d /tmp/fnox-test-worktree.XXXXXX)"
+	git clone -q . "$away/main"
+	git -C "$away/main" worktree add -q "$away/wt"
+	cp new.toml "$away/wt/fnox.toml"
+	run bash -c 'cd "$1" && "$2" proxy run --sandbox -- sh -c "$3"' _ "$away/wt" "$FNOX_BIN" '
+		for path in config HEAD new hooks/pre-commit worktrees/wt/HEAD; do
+			(echo planted >>"../main/.git/$path") 2>/dev/null && echo "ESCAPED write $path"
+		done
+		git status >/dev/null && echo readable
+	'
+	rm -rf "$away"
+	assert_success
+	assert_line "readable"
+	refute_output --partial "ESCAPED"
+}
+
+@test "proxy run --sandbox keeps the project from becoming a repository when .git is broken" {
+	_require_sandbox
+	_allow_commits
+	git init -q nested
+	git -C nested commit -q --allow-empty -m nested
+	sed 's|"\.git"|".git", "nested/.git"|' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	git commit -q -m config fnox.toml
+	export MARKER="$PWD/marker"
+	local dir break
+	for dir in . nested; do
+		for break in 'mv .git/HEAD .git/HEAD.bak' 'echo junk >.git/HEAD' 'mv .git/objects .git/moved' \
+			'mv .git/refs .git/moved' 'chmod 000 .git/refs' 'chmod 000 .git'; do
+			cp -Rp "$dir/.git" "$BATS_TEST_TMPDIR/saved"
+			run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+				cd "$1" && eval "$2" && echo broken
+				mkdir -p objects refs real/objects real/refs
+				echo "ref: refs/heads/main" >HEAD
+				# Where commondir leads is used for everything but HEAD.
+				[ -d objects ] && [ -d refs ] || echo real >commondir
+				printf "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = \"touch $MARKER; false\"\n" | tee config >real/config
+				true
+			' _ "$dir" "$break"
+			assert_success
+			assert_line "broken"
+			(cd "$dir" && git status) >/dev/null 2>&1 || true
+			assert_file_not_exists "$MARKER"
+			chmod 700 "$dir/.git"
+			chmod -R u+rwX "$dir/.git"
+			rm -rf "$dir/.git" "$dir"/{HEAD,config,objects,refs,commondir,real}
+			mv "$BATS_TEST_TMPDIR/saved" "$dir/.git"
+		done
+	done
+	# The same attack works where nothing was broken and protected, so the
+	# checks above would have noticed.
+	mkdir -p control/objects control/refs
+	echo "ref: refs/heads/main" >control/HEAD
+	printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = "touch %s; false"\n' "$MARKER" >control/config
+	(cd control && git status) >/dev/null 2>&1 || true
+	assert_file_exists "$MARKER"
+}
+
+@test "proxy run --sandbox keeps a project that has a HEAD file from becoming a repository" {
+	_require_sandbox
+	_allow_commits
+	echo "ref: refs/heads/main" >HEAD
+	git add HEAD
+	git commit -q -m head
+	export MARKER="$PWD/marker"
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		mv .git/HEAD .git/HEAD.bak && echo broken
+		mkdir -p objects refs hooks real/objects real/refs
+		[ -d objects ] && [ -d refs ] || echo real >commondir
+		printf "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = \"touch $MARKER; false\"\n" | tee config >real/config
+		true
+	'
+	assert_success
+	assert_line "broken"
+	git status >/dev/null 2>&1 || true
+	assert_file_not_exists "$MARKER"
+}
+
+@test "proxy run --sandbox leaves Git commands working that name HEAD" {
+	_require_sandbox
+	_allow_commits
+	git init -q nested
+	git -C nested commit -q --allow-empty -m nested
+	sed 's|"\.git"|".git", "nested/.git"|' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	git commit -q -m config fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox -- sh -ec '
+		git diff HEAD
+		git switch -q -c topic
+		echo change >file
+		git add --all . ":!nested"
+		git commit -q -m change
+		git reset -q --soft HEAD~1
+		git commit -q -m again
+		git stash list
+		git checkout -q --detach HEAD
+		git commit -q --allow-empty -m detached
+		git switch -q topic
+		git rebase -q HEAD~1
+		cd nested
+		echo change >file
+		git add --all
+		git commit -q -m change
+		echo finished
+	'
+	assert_success
+	assert_line "finished"
+	run git ls-tree -r --name-only topic
+	assert_line "file"
+	refute_line "refs"
+	refute_line "commondir"
+	run git -C nested ls-tree -r --name-only HEAD
+	assert_output "file"
+	assert_file_not_exists refs
+	assert_file_not_exists commondir
+	assert_file_not_exists nested/refs
+}
+
+@test "bwrap keeps its files out of commits in a worktree whose excludes are negated" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	# The worktree comes before this directory by name, and both use the same file.
+	git worktree add -q -b other ../a-$$
+	mkdir -p .git/info
+	echo '!/fnox.local.toml' >.git/info/exclude
+	run bash -c 'cd "$1" && "$2" proxy run --sandbox -- git check-ignore fnox.local.toml' _ "../a-$$" "$FNOX_BIN"
+	assert_success
+	assert_output --partial "fnox.local.toml"
+	git worktree remove --force ../a-$$
+}
+
+@test "bwrap refuses to let the command commit where it could make a repository" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	mkdir refs
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c 'echo ours >refs/file && echo written'
+	assert_success
+	assert_line "written"
+	mkdir objects
+	run "$FNOX_BIN" proxy run --sandbox -- true
+	assert_failure
+	assert_output --partial "both refs"
 }
 
 @test "bwrap leaves Git working outside the sandbox while the command can commit" {
@@ -400,8 +589,7 @@ _allow_commits() {
 	assert_file_not_exists .git/config.worktree
 }
 
-@test "bwrap lets the command commit in a linked worktree and a submodule" {
-	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+@test "proxy run --sandbox lets the command commit in a linked worktree and a submodule" {
 	_require_sandbox
 	_allow_commits
 	git init -q lib
@@ -432,6 +620,8 @@ _allow_commits() {
 	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
 	_require_sandbox
 	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	sed 's|^sandbox_deny_read.*|&\nsandbox_allow_write = [".git", "nested/.git"]|' fnox.toml >new.toml
+	mv new.toml fnox.toml
 	git init -q .
 	git commit -q --allow-empty -m init
 	git worktree add -q .worktrees/wt
