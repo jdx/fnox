@@ -207,7 +207,7 @@ fn canonical_path(path: &str) -> Option<String> {
 }
 
 /// `path` without any percent-encoding, or `None` if it has too many layers
-fn fully_decoded(path: &str) -> Option<String> {
+pub(super) fn fully_decoded(path: &str) -> Option<String> {
     let mut path = path.to_string();
     for _ in 0..5 {
         let decoded = percent_decode(&path);
