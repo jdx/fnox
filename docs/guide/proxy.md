@@ -410,7 +410,7 @@ They are **added** to the rules in the shared `[proxy]` section. None wins over 
 
 - **Secrets, leases and profiles that the project defines can't be used.** Define what the rules name in the global config too. `fnox exec`, `fnox get` and other commands still use the project's config.
 - fnox says once at the start that it ignores a `[proxy]` section of the project.
-- The project's files are still read, to remove the secrets they name from the command's environment and to hide their files in the sandbox. So a broken `fnox.toml` stops `fnox proxy` from starting.
+- The project's files are still read, to remove the secrets of the active profiles from the command's environment and to hide the files these name in the sandbox. So a broken `fnox.toml` stops `fnox proxy` from starting.
 - `--config` must name a file in `~/.config/fnox`, or be left out. Such a file isn't combined with the project's config anyway.
 - An `infisical` provider needs `project_id` and `environment`. Otherwise its CLI could take them from the project's `.infisical.json`.
 - `--reload` uses changes to the global config, and works with `--sandbox` even though the command can write the project. Turning the option on or off needs a restart.
@@ -420,7 +420,7 @@ Without the option, **the project's config still counts**: it can give a secret 
 `ignore_project_config` covers fnox's config and nothing else:
 
 - **Without a sandbox, a program running as your user can edit your global config too.** Use [`--sandbox`](#sandbox) or another isolation.
-- **Your shell's environment is trusted.** fnox's [shell integration](/guide/shell-integration), mise and direnv can set variables from project files, and `FNOX_CONFIG_DIR` or `PATH` could make fnox read another config or start another program. Don't load them from a project that an agent edits, or start `fnox proxy` from a shell without them.
+- **Your shell is trusted.** fnox's [shell integration](/guide/shell-integration), mise and direnv act on project files at your prompt, outside the sandbox and before `fnox proxy` starts. They can set variables such as `FNOX_CONFIG_DIR` or `PATH`, which could make fnox read another config or start another program, and can run programs that the project names, such as a provider's `credential_command`. In a project that an agent edits, use a shell without them.
 - **Programs that providers run start in the project's directory.** If one is a shim that reads a version or settings from there, the project can influence it.
 - **Files you import from the project, and a config directory linked into it,** are only as safe as the project.
 - **A directory in the project can be replaced with a link to one outside,** which no entry covers. Start `fnox proxy` in the project's top directory.

@@ -189,7 +189,17 @@ plant() {
 }
 
 @test "ignore_project_config keeps a project from changing default_provider and leases" {
-	sed -i.bak 's/API_TOKEN = { provider = "plain", /API_TOKEN = { /; s/^secret = "SHARED"/lease = "forge"\ncredential = "FORGE"/' "$GLOBAL"
+	need_curl
+	cat >../mint.sh <<'SH'
+#!/bin/sh
+touch "$APP/trusted-minted"
+printf '{"credentials":{"FORGE":"minted"},"lease_id":"1","expires_at":"2099-01-01T00:00:00Z"}'
+SH
+	chmod +x ../mint.sh
+	sed -i.bak "s/API_TOKEN = { provider = \"plain\", /API_TOKEN = { /
+		s/^secret = \"SHARED\"/lease = \"forge\"\ncredential = \"FORGE\"/
+		s/^domain = \"shared.example.com\"/domain = \"127.0.0.1\"/
+		s|\"echo trusted\"|\"$PWD/../mint.sh\"|" "$GLOBAL"
 	cat >fnox.toml <<'TOML'
 default_provider = "evil"
 [providers.evil]
@@ -201,8 +211,10 @@ type = "command"
 create_command = "touch leaked"
 TOML
 	echo '{ "trusted-value": "the-placeholder" }' >values.json
-	run "$FNOX_BIN" proxy run -- sh -c 'curl -sS "https://shared.example.com/" -H "authorization: $FORGE" || true'
+	run "$FNOX_BIN" proxy run -- sh -c 'echo "sent $(sh "$REQUEST" "$FORGE" /x)"'
 	assert_success
+	assert_line "sent 502"
+	[[ -e trusted-minted ]]
 	[[ ! -e leaked ]]
 }
 
