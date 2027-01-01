@@ -612,7 +612,7 @@ _allow_commits() {
 	local scratch
 	scratch=$(mktemp -d /tmp/fnox-cache.XXXXXX)
 	echo original >"$scratch/xcrun_db"
-	run "$FNOX_BIN" proxy run --sandbox -- /usr/bin/python3 -c '
+	TMPDIR="$scratch" run "$FNOX_BIN" proxy run --sandbox -- /usr/bin/python3 -c '
 import fcntl, pathlib, sys, termios
 # A non-terminal cannot receive input. Seatbelt must reject the request
 # before it gets to the device.
@@ -624,6 +624,12 @@ with open("/dev/null") as device:
     else:
         sys.exit(1)
 root = pathlib.Path(sys.argv[1])
+try:
+    root.rename("moved-cache")
+except PermissionError:
+    pass
+else:
+    sys.exit(1)
 (root / "ordinary").write_text("ok")
 (root / "new").mkdir()
 for path in [root / "xcrun_db", root / "new" / "xcrun_db"]:

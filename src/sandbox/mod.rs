@@ -2650,6 +2650,15 @@ impl Sandbox {
             let address = proxy.address.expect("a loopback proxy has an address");
             let mut policy = self.policy.clone();
             protect_seatbelt_git(&mut policy)?;
+            // Pin the cache's ancestors too. The system temp directory
+            // from confstr can differ from the one selected by TMPDIR.
+            for temp in [
+                fnox_client::RuntimeEnv::from_process().tmpdir,
+                std::env::temp_dir(),
+            ] {
+                let cache = canonicalize_lossy(&temp).join("xcrun_db");
+                policy.read_only.extend(with_links(&cache));
+            }
             let mut args = vec![
                 OsString::from("-p"),
                 OsString::from(seatbelt_profile(&policy, address.port())),
