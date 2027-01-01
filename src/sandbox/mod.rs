@@ -2422,9 +2422,11 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     profile.push_str(")\n");
     // xcrun shares its cache with tools outside the sandbox. Match the
     // name even when the file is absent or TMPDIR was overridden.
-    profile.push_str(
-        "(deny file-write* (regex #\"^/private/(var/folders|tmp)/(.*/)?[xX][cC][rR][uU][nN]_[dD][bB]($|/|-)\"))\n",
-    );
+    let temp = canonicalize_lossy(&std::env::temp_dir());
+    profile.push_str(&format!(
+        "(deny file-write* (require-all (require-any (subpath \"/private/var/folders\") (subpath \"/private/tmp\") (subpath {})) (regex #\"/[xX][cC][rR][uU][nN]_[dD][bB]($|/|-)\")))\n",
+        quote(&temp)
+    ));
     if let Some(roots) = &policy.readable {
         // Looking up a path's attributes reveals that it exists, not what it
         // holds, and resolving any path needs it.

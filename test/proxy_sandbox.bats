@@ -610,7 +610,7 @@ _allow_commits() {
 	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
 	_require_sandbox
 	local scratch
-	scratch=$(mktemp -d /tmp/fnox-cache.XXXXXX)
+	scratch=$(mktemp -d "$PWD/fnox-cache.XXXXXX")
 	echo original >"$scratch/xcrun_db"
 	TMPDIR="$scratch" run "$FNOX_BIN" proxy run --sandbox -- /usr/bin/python3 -c '
 import fcntl, os, pathlib, sys, termios
