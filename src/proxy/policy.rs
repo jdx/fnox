@@ -431,11 +431,17 @@ impl ProxyPolicy {
 
     /// Whether a destination without a rule may be tunneled uninspected.
     pub(super) fn allows_tunnel(&self, domain: &str) -> bool {
+        // DNS accepts a trailing root dot. Never tunnel an alternate spelling
+        // of a protected host, or grant it a credential by normalizing it.
+        let host = domain.trim_end_matches('.');
+        if host != domain && self.has_domain(host) {
+            return false;
+        }
         // Removing the last active rule must not open an uninspected tunnel.
         if self
             .dormant_rules
             .iter()
-            .any(|rule| domain_matches(&rule.domain, domain))
+            .any(|rule| domain_matches(&rule.domain, host))
         {
             return false;
         }

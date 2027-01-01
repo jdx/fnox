@@ -358,6 +358,8 @@ paths = ["/status"]
 
 When the active profiles don't declare `SITE_TOKEN`, `fnox proxy rules` marks the rule dormant. It grants no route and creates no placeholder. The command won't inherit `SITE_TOKEN` or the rule's `env` variable from the shell. Other active rules for the host still work. Even with permissive egress or `allow_domains`, the proxy won't open an uninspected tunnel to a dormant rule's host.
 
+[Reloading](#changing-the-config-during-a-run) leaves existing tunnels open until they close. fnox never injects credentials into them.
+
 With `--reload`, adding the declaration activates the rule and removing it withdraws access. A running command's environment stays the same. Use the [MCP `get_secret` tool](/guide/mcp#inside-fnox-proxy-run) to get a new placeholder.
 
 By default, undeclared names are errors. `optional = true` only applies to exact secret names. It doesn't support leases, match patterns, suppress provider errors or change how fnox handles a declared but unset secret.

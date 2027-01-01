@@ -2805,3 +2805,35 @@ fn redacts_long_runs_of_a_repeated_value_quickly() {
     // Seconds more than this if every position is searched byte by byte
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
+
+#[test]
+fn dormant_rules_still_validate_names_and_placeholders() {
+    let mut config = config();
+    let rule = &mut config.rules[0];
+    rule.optional = true;
+    rule.dormant = true;
+    rule.secret = Some("API_*".into());
+    assert!(validate_rule(rule).is_err());
+    rule.secret = Some("API_TOKEN".into());
+    rule.placeholder = Some(String::new());
+    assert!(validate_rule(rule).is_err());
+    rule.placeholder = Some("valid".into());
+    validate_rule(rule).unwrap();
+}
+
+#[test]
+fn permissive_egress_never_tunnels_dotted_rule_hosts() {
+    let mut config = config();
+    config.egress = ProxyEgress::Permissive;
+    for pattern in ["api.example.com", "*.example.com"] {
+        config.rules[0].domain = pattern.into();
+        for dormant in [true, false] {
+            config.rules[0].optional = true;
+            config.rules[0].dormant = dormant;
+            let plan = ProxyPlan::new(&config, &IndexMap::new()).unwrap();
+            let (host, _) = parse_connect_target("API.example.com.:443").unwrap();
+            assert!(!plan.policy.allows_tunnel(&host));
+            assert!(plan.policy.allows_tunnel("other.example.org"));
+        }
+    }
+}
