@@ -589,6 +589,54 @@ _allow_commits() {
 	assert_file_not_exists .git/config.worktree
 }
 
+@test "a parent commit grant keeps existing and future submodule metadata read-only" {
+	_require_sandbox
+	_allow_commits
+	for state in missing existing; do
+		if [[ "$state" == existing ]]; then
+			mkdir -p .git/modules/sample
+			echo original >.git/modules/sample/HEAD
+		fi
+		run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+			if mkdir -p .git/modules/new 2>/dev/null; then exit 1; fi
+			if (echo changed >.git/modules/sample/HEAD) 2>/dev/null; then exit 1; fi
+			git commit -q --allow-empty -m parent
+		'
+		assert_success
+	done
+}
+
+@test "macOS sandbox keeps terminal input and the developer tools cache protected" {
+	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
+	_require_sandbox
+	local scratch
+	scratch=$(mktemp -d /tmp/fnox-cache.XXXXXX)
+	echo original >"$scratch/xcrun_db"
+	run "$FNOX_BIN" proxy run --sandbox -- /usr/bin/python3 -c '
+import fcntl, pathlib, sys, termios
+# A non-terminal cannot receive input. Seatbelt must reject the request
+# before it gets to the device.
+with open("/dev/null") as device:
+    try:
+        fcntl.ioctl(device, termios.TIOCSTI, bytes(1))
+    except PermissionError:
+        pass
+    else:
+        sys.exit(1)
+root = pathlib.Path(sys.argv[1])
+(root / "ordinary").write_text("ok")
+(root / "new").mkdir()
+for path in [root / "xcrun_db", root / "new" / "xcrun_db"]:
+    try:
+        path.write_text("changed")
+    except PermissionError:
+        continue
+    sys.exit(1)
+' "$scratch"
+	rm -rf "$scratch"
+	assert_success
+}
+
 @test "proxy run --sandbox lets the command commit in a linked worktree and a submodule" {
 	_require_sandbox
 	_allow_commits

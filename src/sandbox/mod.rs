@@ -1506,6 +1506,9 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
             .iter()
             .any(|root| root.is_dir() && dir.starts_with(root))
     };
+    for dir in git_dirs.iter().filter(|dir| can_commit(dir)) {
+        read_only.extend(with_links(&dir.join("modules")));
+    }
     let mut writable = policy.writable.clone();
     writable.extend(MACOS_TEMP_DIRS.map(PathBuf::from));
     // The command can write a repository in a temporary directory that it
@@ -1835,6 +1838,19 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
         git_dirs,
         ..
     } = scan_git(granted.clone());
+    // A commit grant does not extend to repositories stored under modules.
+    // Protect the directory even before any submodule has been initialized.
+    // Ancestors of a separately granted submodule are outside that grant.
+    for dir in &git_dirs {
+        if granted.iter().any(|root| dir.starts_with(root))
+            && !dir.ancestors().any(|ancestor| git.contains(ancestor))
+        {
+            git.insert(dir.join("modules"));
+        }
+    }
+    // A read-only parent covers its children. Mounting them separately
+    // would also require creating placeholders inside the protected tree.
+    protect.retain(|path| !path.ancestors().any(|ancestor| git.contains(ancestor)));
     protect.extend(blocks);
     if git_dirs.len() > MAX_BWRAP_GIT_DIRS {
         return Err(FnoxError::Config(format!(
@@ -2357,6 +2373,8 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     let mut profile = String::from(
         "(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n(deny appleevent-send)\n",
     );
+    // Keep normal terminal I/O but never let the child queue input.
+    profile.push_str("(deny file-ioctl (ioctl-command TIOCSTI))\n");
     for service in PREFERENCES_SERVICES {
         profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
@@ -2399,6 +2417,11 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
         profile.push_str(&format!("  (subpath {})\n", quote(path)));
     }
     profile.push_str(")\n");
+    // xcrun shares its cache with tools outside the sandbox. Match the
+    // name even when the file is absent or TMPDIR was overridden.
+    profile.push_str(
+        "(deny file-write* (regex #\"^/private/(var/folders|tmp)/(.*/)?[xX][cC][rR][uU][nN]_[dD][bB]($|/)\"))\n",
+    );
     if let Some(roots) = &policy.readable {
         // Looking up a path's attributes reveals that it exists, not what it
         // holds, and resolving any path needs it.
@@ -3116,6 +3139,7 @@ mod tests {
         let args = argv(&policy);
         let git = policy.cwd.join(".git");
         assert!(!policy.read_only.contains(&git));
+        assert!(policy.read_only.contains(&git.join("modules")));
         for dir in [git.clone(), git.join("worktrees/wt")] {
             let name = dir.to_str().unwrap();
             let pin = position(&args, &["--bind", name, name]).unwrap();
@@ -3319,6 +3343,7 @@ mod tests {
             "hook.sh",
             ".git/worktrees/wt/commondir",
             ".git/worktrees/wt/config.worktree",
+            ".git/modules",
             ".git/modules/a/lost/hooks",
             ".git/modules/config/config",
             ".git/modules/objects/hooks",
@@ -3488,7 +3513,7 @@ mod tests {
             ] {
                 assert!(closed(path), "{listed:?} {path}");
             }
-            assert!(!closed("store/new"));
+            assert_eq!(closed("store/new"), !listed.is_empty());
             assert_eq!(closed(".git/index"), listed.is_empty());
         }
     }
