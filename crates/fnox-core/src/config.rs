@@ -1054,21 +1054,26 @@ pub struct ProxyProjectConfig {
     pub sandbox_allow_loopback_ports: Vec<u16>,
 }
 
+/// The directory that a key of `[proxy.projects]` names, resolved if it
+/// exists.
+fn project_dir(name: &str) -> PathBuf {
+    let path = crate::config_path::expand_tilde(name);
+    fs::canonicalize(&path).unwrap_or(path)
+}
+
 impl ProxyConfig {
     /// These settings with what `projects` adds for a command that runs in
     /// `dir`. All entries that hold `dir` apply.
     pub fn for_directory(&self, dir: &Path) -> Result<Self> {
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let dir = real(dir);
+        let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let mut settings = self.clone();
         for (name, project) in std::mem::take(&mut settings.projects) {
-            let path = crate::config_path::expand_tilde(&name);
-            if !path.is_absolute() {
+            if !crate::config_path::expand_tilde(&name).is_absolute() {
                 return Err(FnoxError::Config(format!(
                     "proxy.projects: '{name}' must be an absolute path or start with ~"
                 )));
             }
-            if !dir.starts_with(real(&path)) {
+            if !dir.starts_with(project_dir(&name)) {
                 continue;
             }
             tracing::debug!("using the sandbox settings of proxy.projects.\"{name}\"");
@@ -1536,19 +1541,7 @@ impl Config {
                     .provider_layers_mut()
                     .for_each(ProviderLayer::mark_global);
             }
-            // This file's `[proxy]` replaces the imported one, but both belong
-            // to the user, so the exceptions for single projects add up.
-            if let (Some(proxy), Some(imported)) = (&mut self.proxy, &import_config.proxy)
-                && !imported.projects.is_empty()
-                && Self::is_in_config_dir(dir)
-            {
-                for (name, project) in &imported.projects {
-                    proxy
-                        .projects
-                        .entry(name.clone())
-                        .or_insert_with(|| project.clone());
-                }
-            }
+            self.adopt_proxy_projects(&import_config, dir);
             self = Self::merge_configs(import_config, self)?;
         }
         Ok(self)
@@ -1607,6 +1600,28 @@ impl Config {
     pub fn loaded_file_digest(&self, path: &Path) -> Option<blake3::Hash> {
         let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.loaded_files.get(&path).copied()
+    }
+
+    /// Keep the imported exceptions for single projects when the `[proxy]` of
+    /// this file, which is in `dir`, replaces the imported one: both belong to
+    /// the user. An entry of this file wins over one for the same directory.
+    fn adopt_proxy_projects(&mut self, imported: &Config, dir: &Path) {
+        let (Some(proxy), Some(imported)) = (&mut self.proxy, &imported.proxy) else {
+            return;
+        };
+        if imported.projects.is_empty() || !Self::is_in_config_dir(dir) {
+            return;
+        }
+        let own: Vec<PathBuf> = proxy
+            .projects
+            .keys()
+            .map(|name| project_dir(name))
+            .collect();
+        for (name, project) in &imported.projects {
+            if !own.contains(&project_dir(name)) {
+                proxy.projects.insert(name.clone(), project.clone());
+            }
+        }
     }
 
     /// Whether `dir` is fnox's own config directory or in it. It is resolved,
