@@ -46,3 +46,56 @@ PRIVATE_KEY = {{ provider = "{provider}", value = "private-marker", if_missing =
         }
     }
 }
+
+#[test]
+fn disconnected_and_full_hosts_cannot_prevent_exec() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    for disconnected in [true, false] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut reader = Some(reader);
+        if disconnected {
+            drop(reader.take());
+        } else {
+            let fd = writer.as_raw_fd();
+            // SAFETY: the test owns both ends and restores blocking mode before spawning.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            assert!(flags >= 0);
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+                0
+            );
+            while writer.write_all(&[0u8; 512]).is_ok() {}
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("fnox.toml"), "root = true\n").unwrap();
+        let mut child=Command::new("sh")
+            .args(["-c",r#"exec 9>&1; exec "$0" exec -- sh -c 'touch started; kill -PIPE $$; exit 42' >/dev/null"#])
+            .arg(env!("CARGO_BIN_EXE_fnox"))
+            .current_dir(home.path())
+            .env_clear()
+            .env("PATH",std::env::var_os("PATH").unwrap())
+            .env("HOME",home.path())
+            .env("CLX_PROTOCOL_VERSION","1")
+            .env("CLX_PROGRESS_FD","9")
+            .stdout(writer)
+            .spawn().unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("exec blocked behind the progress host");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        drop(reader);
+        assert_eq!(status.code(), Some(128 + libc::SIGPIPE));
+        assert!(home.path().join("started").exists());
+    }
+}
