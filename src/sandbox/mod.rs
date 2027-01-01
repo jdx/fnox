@@ -295,13 +295,15 @@ impl SandboxPolicy {
         };
         for path in config.sandbox_allow_write.iter().map(resolve) {
             // A worktree or submodule has a file here that names the directory
-            // its commits go to.
+            // its commits go to. One that isn't in a `.git` directory, as
+            // after `git init --separate-git-dir`, stays read-only: what runs
+            // code in it is only looked for below that name.
             if path.ends_with(".git") && path.is_file() {
                 writable.extend(
                     git_dirs_of(&path)
                         .iter()
                         .filter_map(|dir| std::fs::canonicalize(dir).ok())
-                        .filter(|dir| holds_git_metadata(dir)),
+                        .filter(|dir| in_git(dir) && holds_git_metadata(dir)),
                 );
             }
             writable.push(path);
@@ -1668,6 +1670,11 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
             git_dirs.len()
         )));
     }
+    // Replace the shared policy's individual hooks/config mounts. In
+    // particular, don't create placeholders inside a read-only Git tree.
+    policy
+        .read_only
+        .retain(|path| !path.ancestors().any(|ancestor| git.contains(ancestor)));
     // Pin each ancestor with a writable bind. Otherwise the command
     // could move an entire nested checkout aside and replace it. Bind
     // parents first so a later parent mount never obscures a child.
@@ -1682,11 +1689,6 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
     }
     policy.writable = binds.into_iter().collect();
 
-    // Replace the shared policy's individual hooks/config mounts. In
-    // particular, don't create placeholders inside a read-only Git tree.
-    policy
-        .read_only
-        .retain(|path| !path.ancestors().any(|ancestor| git.contains(ancestor)));
     policy.read_only.extend(git);
     policy.read_only.extend(protect);
     policy.read_only.sort();
@@ -1707,15 +1709,26 @@ fn git_exclude(policy: &SandboxPolicy) -> Option<(PathBuf, Vec<u8>)> {
         .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
     let dir = git_dirs_of(&top.join(".git")).pop()?;
     let exclude = std::fs::canonicalize(dir).ok()?.join("info/exclude");
-    if !exclude.symlink_metadata().ok()?.is_file()
+    // `bwrap` makes a missing one, and leaves it as an empty file, which means
+    // the same to git.
+    let missing = exclude.symlink_metadata().is_err();
+    if !(missing || exclude.symlink_metadata().ok()?.is_file())
         || !policy
             .writable
             .iter()
             .any(|root| in_git(root) && exclude.starts_with(root))
+        || policy
+            .read_only
+            .iter()
+            .any(|path| exclude.starts_with(path))
     {
         return None;
     }
-    let mut contents = std::fs::read(&exclude).ok()?;
+    let mut contents = if missing {
+        Vec::new()
+    } else {
+        std::fs::read(&exclude).ok()?
+    };
     contents.extend(b"\n# Files that the fnox sandbox hides or protects\n");
     let masks = hidden_masks(policy)
         .into_iter()
@@ -2936,11 +2949,21 @@ mod tests {
         assert!(policy.writable.contains(&main.join("worktrees/wt")));
         assert!(policy.read_only.contains(&main.join("hooks")));
         assert!(policy.read_only.contains(&policy.cwd.join(".git")));
-        // A file that names something else opens nothing.
-        std::fs::create_dir(root.path().join("other")).unwrap();
+        // A file that names something else opens nothing, nor does one that
+        // names a Git directory whose submodules wouldn't be found.
+        let other = root.path().join("other");
+        std::fs::create_dir_all(other.join("modules/sub")).unwrap();
         std::fs::write(cwd.join(".git"), "gitdir: ../other").unwrap();
-        let policy = project(root.path(), &[], &config);
-        assert_eq!(policy.writable.len(), 2);
+        for metadata in [None, Some("HEAD"), Some("config")] {
+            if let Some(name) = metadata {
+                std::fs::write(other.join(name), "").unwrap();
+            }
+            let policy = project(root.path(), &[], &config);
+            assert_eq!(
+                policy.writable,
+                [policy.cwd.clone(), policy.cwd.join(".git")]
+            );
+        }
     }
 
     #[test]

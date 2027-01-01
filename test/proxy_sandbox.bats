@@ -327,7 +327,8 @@ _allow_commits() {
 	_require_sandbox
 	_allow_commits
 	git worktree add -q .worktrees/wt
-	echo .worktrees >>.git/info/exclude
+	# The files that fnox puts in place are left out without this one too.
+	rm -r .git/info
 	git init -q nested
 	mkdir -p evil/repo evil/hooks
 	echo "planted" | tee evil/repo/config evil/config >/dev/null
@@ -343,7 +344,7 @@ _allow_commits() {
 		done
 		git config core.fsmonitor ./evil.sh 2>/dev/null && echo "ESCAPED git config"
 		echo change >file && git add --all evil file fnox.toml && git commit -q -m change && echo committed
-		echo more >>file && git add --all . ":!nested" && git commit -q -m all && echo committed-all
+		echo more >>file && git add --all . ":!nested" ":!.worktrees" && git commit -q -m all && echo committed-all
 		git switch -q -c topic && git stash list && echo switched
 		(cd .worktrees/wt && echo change >file && git add file && git commit -q -m change && echo committed-in-worktree)
 	'
