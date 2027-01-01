@@ -2725,7 +2725,7 @@
           ]
         },
         "sandbox_allow_write": {
-          "description": "Extra paths the sandboxed command may write, besides the working\ndirectory (except under the `landlock` sandbox) and temporary files.\n`~` and relative paths are allowed. List `.git` to let the command\ncommit under the `bwrap` sandbox; Git hooks and config stay read-only.",
+          "description": "Extra paths the sandboxed command may write, besides the working\ndirectory (except under the `landlock` sandbox) and temporary files.\n`~` and relative paths are allowed. List `.git` to let the command\ncommit, except under `landlock`; Git hooks and config stay read-only.",
           "type": "array",
           "items": {
             "type": "string"

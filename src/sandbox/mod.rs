@@ -1419,11 +1419,51 @@ fn writable_git(cwd: &Path, writable: &[PathBuf]) -> std::collections::BTreeSet<
     protect
 }
 
+/// The Git directories and `.git` files that `sandbox_allow_write` lists by
+/// name, so that the command can commit.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn granted_git(writable: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let granted: Vec<PathBuf> = writable
+        .iter()
+        .filter(|root| in_git(root))
+        .cloned()
+        .collect();
+    for root in &granted {
+        if !root.ends_with(".git") && !(root.is_dir() && holds_git_metadata(root)) {
+            return Err(FnoxError::Config(format!(
+                "the sandbox cannot grant write access to a part of Git metadata at {}; list the \
+                 whole Git directory in sandbox_allow_write to let the command commit",
+                root.display()
+            )));
+        }
+    }
+    Ok(granted)
+}
+
+/// Fails if one of `granted` is inside `git`, which stays read-only.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn check_granted_inside(git: &Path, granted: &[PathBuf]) -> Result<()> {
+    match granted
+        .iter()
+        .find(|root| *root != git && root.starts_with(git))
+    {
+        None => Ok(()),
+        Some(inner) => Err(FnoxError::Config(format!(
+            "the sandbox cannot grant write access to {} inside the read-only {}; list that in \
+             sandbox_allow_write instead",
+            inner.display(),
+            git.display()
+        ))),
+    }
+}
+
 /// Finds the repositories, worktrees and submodules in the writable trees and
-/// makes what could run code read-only. Unlike `bwrap`, `sandbox-exec` can do
-/// that for single files that may not exist, so the command can still commit.
+/// makes their Git directories read-only, except for the ones that
+/// `sandbox_allow_write` lists by name. In those, only what could run code is.
+/// Unlike `bwrap`, `sandbox-exec` can protect files that don't exist.
 #[cfg(any(target_os = "macos", test))]
 fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
+    let granted = granted_git(&policy.writable)?;
     let GitScan {
         protect: mut read_only,
         git_dirs,
@@ -1450,23 +1490,56 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
             )));
         }
     }
-    // Unlike under `bwrap`, this needs no placeholder that Git could stumble on.
+    let can_commit = |dir: &Path| {
+        granted
+            .iter()
+            .any(|root| root.is_dir() && dir.starts_with(root))
+    };
     let mut writable = policy.writable.clone();
     writable.extend(MACOS_TEMP_DIRS.map(PathBuf::from));
-    let fallbacks: std::collections::BTreeSet<_> = tops
-        .iter()
-        .flat_map(|top| fallback_git_dirs(top, &writable))
-        .collect();
+    // The command can write a repository in a temporary directory that it
+    // works below, although only the working directory was scanned.
+    let around = policy
+        .cwd
+        .ancestors()
+        .filter(|dir| MACOS_TEMP_DIRS.iter().any(|temp| dir.starts_with(temp)))
+        .filter(|dir| dir.join(".git").symlink_metadata().is_ok())
+        .map(Path::to_path_buf);
+    let mut closed = std::collections::BTreeSet::new();
+    let mut fallbacks = std::collections::BTreeSet::new();
+    for top in tops.into_iter().chain(around) {
+        let git = top.join(".git");
+        if can_commit(&canonicalize_lossy(&follow_links(&git))) {
+            fallbacks.extend(fallback_git_dirs(&top, &writable).map(Path::to_path_buf));
+        } else {
+            check_granted_inside(&git, &granted)?;
+        }
+        closed.extend(with_links(&git));
+    }
+    // A link in `.git` can lead to one elsewhere, such as a submodule's.
+    closed.extend(
+        git_dirs
+            .into_iter()
+            .filter(|dir| granted.is_empty() || in_git(dir)),
+    );
+    // A link can also lead to a directory that has to stay writable.
+    closed.retain(|path| {
+        !can_commit(path) && !policy.writable.iter().any(|root| root.starts_with(path))
+    });
+    // A gitfile can be listed too, but never changed.
+    closed.extend(granted.iter().filter(|root| !root.is_dir()).cloned());
     for dir in fallbacks {
         let head = dir.join("HEAD");
         // One that is there already may be valid, and then the directory needs
         // the same protection as a repository.
         if head.symlink_metadata().is_ok() {
-            read_only.extend(git_code(dir));
+            read_only.extend(git_code(&dir));
         }
         read_only.extend(with_links(&head));
     }
     read_only.extend(policy.read_only.drain(..));
+    read_only.retain(|path| !path.ancestors().any(|dir| closed.contains(dir)));
+    read_only.extend(closed);
     policy.read_only = read_only.into_iter().collect();
     Ok(())
 }
@@ -1681,20 +1754,9 @@ fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
 fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
     let mut dirs = Vec::new();
     let mut git = std::collections::BTreeSet::new();
-    let mut granted = Vec::new();
+    let granted = granted_git(&policy.writable)?;
     for root in &policy.writable {
-        let in_git = in_git(root);
-        if in_git {
-            if !root.ends_with(".git") && !(root.is_dir() && holds_git_metadata(root)) {
-                return Err(FnoxError::Config(format!(
-                    "bwrap cannot grant write access to a part of Git metadata at {}; list the \
-                     whole Git directory in sandbox_allow_write to let the command commit",
-                    root.display()
-                )));
-            }
-            granted.push(root.clone());
-        }
-        dirs.push((root.clone(), in_git));
+        dirs.push((root.clone(), in_git(root)));
     }
     let granted_dir = |path: &Path| granted.iter().any(|root| root == path && root.is_dir());
 
@@ -1728,17 +1790,7 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
                 )));
             }
             if git_entry && !granted_dir(&entry.path()) {
-                if let Some(inner) = granted
-                    .iter()
-                    .find(|root| **root != entry.path() && root.starts_with(entry.path()))
-                {
-                    return Err(FnoxError::Config(format!(
-                        "bwrap cannot grant write access to {} inside the read-only {}; list that \
-                         in sandbox_allow_write instead",
-                        inner.display(),
-                        entry.path().display()
-                    )));
-                }
+                check_granted_inside(&entry.path(), &granted)?;
                 git.insert(entry.path());
             }
             if kind.is_dir() {
@@ -3106,7 +3158,11 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".git")).unwrap();
         std::fs::create_dir_all(cwd.join("deep/nested/.git")).unwrap();
         std::fs::create_dir_all(cwd.join("source")).unwrap();
-        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let mut policy = project(
+            root.path(),
+            &[],
+            &allow_write(&[".git", "deep/nested/.git"]),
+        );
         protect_seatbelt_git(&mut policy).unwrap();
         for (path, expected) in [
             ("HEAD", true),
@@ -3122,7 +3178,11 @@ mod tests {
         }
         // With a `HEAD` that is there already, the rest is enough.
         std::fs::write(cwd.join("HEAD"), "ref: refs/heads/main").unwrap();
-        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let mut policy = project(
+            root.path(),
+            &[],
+            &allow_write(&[".git", "deep/nested/.git"]),
+        );
         protect_seatbelt_git(&mut policy).unwrap();
         for name in GIT_CODE_PATHS {
             assert!(policy.read_only.contains(&policy.cwd.join(name)), "{name}");
@@ -3211,7 +3271,11 @@ mod tests {
         std::fs::write(cwd.join("hook.sh"), "").unwrap();
         std::os::unix::fs::symlink("deep/child", cwd.join("jump")).unwrap();
         std::os::unix::fs::symlink("../../jump/../hooks", cwd.join("dotted/.git/hooks")).unwrap();
-        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let mut policy = project(
+            root.path(),
+            &[],
+            &allow_write(&[".git", "nested/.git", "dotted/.git"]),
+        );
         protect_seatbelt_git(&mut policy).unwrap();
         for path in [
             ".git/config",
@@ -3231,7 +3295,8 @@ mod tests {
             ".worktrees/wt/.git",
             "nested/.git/config",
             "linked/.git",
-            "real-git/config",
+            // A `.git` that is a link stays read-only as a whole.
+            "real-git",
         ] {
             assert!(policy.read_only.contains(&policy.cwd.join(path)), "{path}");
         }
@@ -3257,6 +3322,70 @@ mod tests {
             let path = path.to_str().unwrap().trim_end_matches('/');
             let rule = format!("(deny file-write-unlink (literal \"{path}\"))");
             assert!(profile.contains(&rule), "{rule}");
+        }
+    }
+
+    fn allow_write(paths: &[&str]) -> ProxyConfig {
+        ProxyConfig {
+            sandbox_allow_write: paths.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn seatbelt_keeps_git_dirs_read_only_unless_they_are_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        for dir in [".git/worktrees/wt", ".git/modules/sub", "nested/.git", "wt"] {
+            std::fs::create_dir_all(cwd.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(root.path().join("extra/repo/.git")).unwrap();
+        for file in [".git/HEAD", ".git/modules/sub/HEAD", "nested/.git/HEAD"] {
+            std::fs::write(cwd.join(file), "").unwrap();
+        }
+        std::fs::write(cwd.join("wt/.git"), "gitdir: ../.git/worktrees/wt").unwrap();
+        // A hook that leads out of it is still protected.
+        std::fs::create_dir(cwd.join(".git/hooks")).unwrap();
+        std::os::unix::fs::symlink("../../hook.sh", cwd.join(".git/hooks/pre-push")).unwrap();
+        let protected = |paths: &[&str]| {
+            let mut policy = project(root.path(), &[], &allow_write(paths));
+            protect_seatbelt_git(&mut policy).map(|()| policy)
+        };
+        let all = [
+            ".git",
+            "nested/.git",
+            "../extra/repo/.git",
+            "wt/.git",
+            "hook.sh",
+        ];
+        let check = |paths: &[&str], writable: &[&str]| {
+            let policy = protected(paths).unwrap();
+            for path in all {
+                let full = std::path::absolute(policy.cwd.join(path)).unwrap();
+                let full = canonicalize_lossy(&full);
+                assert_eq!(
+                    policy.read_only.contains(&full),
+                    !writable.contains(&path),
+                    "{paths:?} {path}"
+                );
+            }
+            // Only where the command can break `.git`.
+            assert_eq!(
+                policy.read_only.contains(&policy.cwd.join("HEAD")),
+                !writable.is_empty()
+            );
+        };
+        check(&["../extra"], &[]);
+        check(&["../extra", ".git"], &[".git"]);
+        check(&["../extra", "nested/.git"], &["nested/.git"]);
+        // A worktree's file opens the directories that it names.
+        std::fs::write(cwd.join(".git/worktrees/wt/HEAD"), "").unwrap();
+        std::fs::write(cwd.join(".git/worktrees/wt/commondir"), "../..").unwrap();
+        check(&["../extra", "wt/.git"], &[".git"]);
+        // The same as under `bwrap`.
+        for path in [".git/hooks", ".git/modules/sub"] {
+            let error = protected(&[path]).err().unwrap().to_string();
+            assert!(error.contains("sandbox_allow_write"), "{error}");
         }
     }
 
@@ -3307,7 +3436,7 @@ mod tests {
         std::fs::create_dir_all(cwd.join("store/hooks/refs")).unwrap();
         std::fs::write(cwd.join("store/hooks/config"), "").unwrap();
         std::os::unix::fs::symlink("../store", cwd.join(".git/modules")).unwrap();
-        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        let mut policy = project(root.path(), &[], &allow_write(&[".git"]));
         protect_seatbelt_git(&mut policy).unwrap();
         let protected = |path: &str| policy.read_only.contains(&policy.cwd.join(path));
         assert!(protected(".git/modules"));
@@ -3357,10 +3486,10 @@ mod tests {
             };
             let mut policy = project(root.path(), &[], &config);
             protect_seatbelt_git(&mut policy).unwrap();
-            for path in ["store/hooks", "store/config"] {
-                let path = policy.cwd.join(path);
-                assert!(policy.read_only.contains(&path), "{other}: {path:?}");
-            }
+            assert!(
+                policy.read_only.contains(&policy.cwd.join("store")),
+                "{other}"
+            );
         }
     }
 

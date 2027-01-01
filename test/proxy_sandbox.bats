@@ -322,8 +322,7 @@ _allow_commits() {
 	git commit -q -m init
 }
 
-@test "bwrap lets the command commit when .git is listed, but not plant code" {
-	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+@test "proxy run --sandbox lets the command commit when .git is listed, but not plant code" {
 	_require_sandbox
 	_allow_commits
 	git worktree add -q .worktrees/wt
@@ -359,6 +358,44 @@ _allow_commits() {
 	run git ls-tree -r --name-only topic
 	refute_line "fnox.local.toml"
 	assert_line "file"
+}
+
+@test "proxy run --sandbox keeps .git read-only unless it is listed" {
+	_require_sandbox
+	_allow_commits
+	grep -v sandbox_allow_write fnox.toml >new.toml
+	mv new.toml fnox.toml
+	git commit -q -m config fnox.toml
+	git init -q nested
+	git -C nested commit -q --allow-empty -m nested
+	git worktree add -q .worktrees/wt
+	export MARKER="$PWD/marker"
+	echo change >>.gitignore
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		git status --short && git diff && git log --oneline && git branch && echo readable
+		for path in .git/index .git/HEAD .git/new nested/.git/HEAD .worktrees/wt/.git .git/worktrees/wt/HEAD; do
+			(echo planted >>"$path") 2>/dev/null && echo "ESCAPED write $path"
+		done
+		chmod 000 .git 2>/dev/null && echo "ESCAPED chmod"
+		mv .git moved 2>/dev/null && echo "ESCAPED move"
+		git add .gitignore 2>/dev/null && echo "ESCAPED add"
+		(cd .worktrees/wt && git commit -q --allow-empty -m x 2>/dev/null) && echo "ESCAPED commit"
+		# A new repository that the index records runs code on `git status`.
+		git init -q evil && git -C evil commit -q --allow-empty -m evil
+		git -C evil config core.fsmonitor "touch $MARKER; false"
+		git add evil 2>/dev/null && echo "ESCAPED staged a repository"
+		echo finished
+	'
+	assert_success
+	refute_output --partial "ESCAPED"
+	assert_line "readable"
+	assert_line " M .gitignore"
+	assert_line "finished"
+	assert_dir_exists evil/.git
+	rm -f "$MARKER"
+	run git status --short
+	assert_success
+	assert_file_not_exists "$MARKER"
 }
 
 @test "proxy run --sandbox keeps the project from becoming a repository when .git is broken" {
@@ -530,8 +567,7 @@ _allow_commits() {
 	assert_file_not_exists .git/config.worktree
 }
 
-@test "bwrap lets the command commit in a linked worktree and a submodule" {
-	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+@test "proxy run --sandbox lets the command commit in a linked worktree and a submodule" {
 	_require_sandbox
 	_allow_commits
 	git init -q lib
@@ -562,6 +598,8 @@ _allow_commits() {
 	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
 	_require_sandbox
 	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	sed 's|^sandbox_deny_read.*|&\nsandbox_allow_write = [".git", "nested/.git"]|' fnox.toml >new.toml
+	mv new.toml fnox.toml
 	git init -q .
 	git commit -q --allow-empty -m init
 	git worktree add -q .worktrees/wt
