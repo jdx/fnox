@@ -1458,7 +1458,13 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
         .flat_map(|top| fallback_git_dirs(top, &writable))
         .collect();
     for dir in fallbacks {
-        read_only.extend(with_links(&dir.join("HEAD")));
+        let head = dir.join("HEAD");
+        // One that is there already may be valid, and then the directory needs
+        // the same protection as a repository.
+        if head.symlink_metadata().is_ok() {
+            read_only.extend(git_code(dir));
+        }
+        read_only.extend(with_links(&head));
     }
     read_only.extend(policy.read_only.drain(..));
     policy.read_only = read_only.into_iter().collect();
@@ -3109,9 +3115,22 @@ mod tests {
             ("source/HEAD", false),
             // Git has to replace it to switch branches.
             (".git/HEAD", false),
+            ("config", false),
         ] {
             let path = policy.cwd.join(path);
             assert_eq!(policy.read_only.contains(&path), expected, "{path:?}");
+        }
+        // With a `HEAD` that is there already, the rest is enough.
+        std::fs::write(cwd.join("HEAD"), "ref: refs/heads/main").unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        protect_seatbelt_git(&mut policy).unwrap();
+        for name in GIT_CODE_PATHS {
+            assert!(policy.read_only.contains(&policy.cwd.join(name)), "{name}");
+            assert!(
+                !policy
+                    .read_only
+                    .contains(&policy.cwd.join("deep").join(name))
+            );
         }
     }
 

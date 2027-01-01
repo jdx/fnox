@@ -473,7 +473,7 @@ The command can then stage, commit and switch branches, but can't change `hooks`
 
 - **Worktrees and submodules:** there `.git` is a file that names the real Git directory, and listing it opens that directory. In a linked worktree, this is the `.git` of the main repository, which all its worktrees share. A Git directory outside any `.git` directory, as `git init --separate-git-dir` makes, stays read-only.
 - **If `fnox.toml` is committed,** also list it in `sandbox_allow_read`, as above. Otherwise Git sees the hidden file as changed, and `git add --all` and `git commit --all` fail. It stays read-only. fnox leaves the other files that it hides out of `git add --all`, but only in the repository you start in: in another listed repository, name the files to add if `sandbox_deny_read` hides one there.
-- **Placeholders:** while the command runs, fnox puts small files in place of a missing `config.worktree`, `commondir` or `hooks`, and of `refs` (or `objects`, if you have a `refs`) and `commondir` in the directory around `.git` and its writable parents. Git works as usual with them, and fnox removes them afterwards. In another terminal, `git status` shows the ones outside `.git` as untracked during the run. fnox refuses to start if that directory already has both `refs` and `objects`.
+- **Placeholders:** while the command runs, fnox puts small files in place of a missing `config.worktree`, `commondir` or `hooks`, and of `refs` (or `objects`, if you have a `refs`) and `commondir` in the directory around `.git` and its writable parents. Git works as usual with them, and fnox removes them afterwards. In another terminal, `git status` shows the ones outside `.git` as untracked during the run. fnox refuses to start if that directory already has both `refs` and `objects`. Linked worktrees share the list of files that `git add --all` leaves out, so add a new `refs`, `objects` or `commondir` at the top of one with `git add --force`.
 - **Git outside the sandbox:** when you change the Git config during a run, such as with `git push -u` in another terminal, the new file is writable to the command until fnox protects it, usually within a few milliseconds. A command that waits for that moment could add settings that run code the next time you use Git. If you don't trust the command that far, leave `.git` out of the list, or don't change the config during a run. See [editing files during a run](#editing-files-during-a-run).
 - **Before you continue a rebase** that the command left unfinished, look at its steps with `git rebase --edit-todo`: they can run commands. This applies on macOS too.
 
@@ -483,7 +483,7 @@ The command can then stage, commit and switch branches, but can't change `hooks`
 
 A repository's config and hooks can run code as soon as Git uses it. The sandbox protects repositories that exist when it starts, but a command that can write a directory can also create a new one there. Your own Git, outside the sandbox, then runs code from it in these cases:
 
-- **You use Git in a directory that holds one.** This works with every sandbox, also by default, in any directory that the command can write, except the top of a repository that existed before. If you start fnox in a subdirectory of a repository, that subdirectory isn't protected either, so start it at the top.
+- **You use Git in a directory that holds one.** This works with every sandbox, also by default, in any directory that the command can write, except the top of a repository that existed before and that the sandbox protects. `landlock` doesn't protect one inside a directory that you list in `sandbox_allow_write`. If you start fnox in a subdirectory of a repository, that subdirectory isn't protected either, so start it at the top.
 - **You run `git status`, `git diff` or `git commit` at the top, and the new repository is staged.** Git looks inside a repository that is recorded in the index, as it does for a submodule. The command can record one where it can commit: on macOS by default, and with `bwrap` if you list `.git`.
 - **The project has a submodule that isn't checked out.** It is in the index already, so the command only has to create a repository in its empty directory. This works wherever the command can write that directory, also if `.git` is read-only. Check out your submodules before the run.
 
@@ -495,7 +495,7 @@ After a command that you don't trust, look for new repositories before you use G
 find . -iname .git -o -iname HEAD -not -path '*/.git/*'
 ```
 
-This lists the submodules and other repositories in the index. Only run it at the top of a repository that existed before the run, as in a planted one it runs code like any Git command:
+This lists the submodules and other repositories in the index. Only run it at the top of a repository that existed before the run and that the sandbox protects, as it can run code from any other. With `landlock`, first check the `config` and `hooks` of repositories inside the directories that you listed:
 
 ```bash
 git ls-files --stage | grep ^160000

@@ -403,6 +403,26 @@ _allow_commits() {
 	assert_file_exists "$MARKER"
 }
 
+@test "proxy run --sandbox keeps a project that has a HEAD file from becoming a repository" {
+	_require_sandbox
+	_allow_commits
+	echo "ref: refs/heads/main" >HEAD
+	git add HEAD
+	git commit -q -m head
+	export MARKER="$PWD/marker"
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		mv .git/HEAD .git/HEAD.bak && echo broken
+		mkdir -p objects refs hooks real/objects real/refs
+		[ -d objects ] && [ -d refs ] || echo real >commondir
+		printf "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = \"touch $MARKER; false\"\n" | tee config >real/config
+		true
+	'
+	assert_success
+	assert_line "broken"
+	git status >/dev/null 2>&1 || true
+	assert_file_not_exists "$MARKER"
+}
+
 @test "proxy run --sandbox leaves Git commands working that name HEAD" {
 	_require_sandbox
 	_allow_commits
