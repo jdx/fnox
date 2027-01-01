@@ -101,6 +101,7 @@ jobs:
     timeout-minutes: 1
     steps:
       - name: Check selected workflow result
+        if: always()
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
@@ -116,3 +117,6 @@ jobs:
             "success/false docs=skipped trusted=skipped untrusted=success") ;;
             *) exit 1 ;;
           esac
+      - name: Fail if the run was cancelled
+        if: cancelled()
+        run: exit 1
