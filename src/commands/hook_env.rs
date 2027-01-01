@@ -1,5 +1,6 @@
 use crate::commands::Cli;
 use crate::config::Config;
+use crate::daemon::ResolveContext;
 use crate::hook_env::{self, HookEnvSession, PREV_SESSION};
 use crate::settings::Settings;
 use crate::shell;
@@ -92,19 +93,24 @@ impl HookEnvCommand {
                 Err(e) => {
                     // Log error but don't fail the shell hook
                     tracing::warn!("failed to load secrets: {}", e);
-                    LoadedSecrets {
-                        secrets: HashMap::new(),
-                        temp_files: HashMap::new(),
-                        needs_retry: true,
-                    }
+                    LoadedSecrets::incomplete()
                 }
             }
         } else {
-            LoadedSecrets {
-                secrets: HashMap::new(),
-                temp_files: HashMap::new(),
-                needs_retry: false,
-            }
+            LoadedSecrets::default()
+        };
+
+        if let Some(project) = &loaded_data.ignored_project
+            && output_mode.should_show_debug()
+        {
+            eprintln!(
+                "fnox: ignoring the project's config, because of proxy.projects.\"{project}\""
+            );
+        }
+        let config_path = if loaded_data.ignored_project.is_some() {
+            Some(Config::global_config_path())
+        } else {
+            config_path
         };
 
         // Clean up old temp files that are no longer needed
@@ -133,6 +139,7 @@ impl HookEnvCommand {
         )?;
 
         session.needs_retry = loaded_data.needs_retry;
+        session.depends_on_dir = loaded_data.depends_on_dir;
 
         // Export session state for next invocation
         let session_encoded = session.encode()?;
@@ -229,6 +236,7 @@ fn calculate_changes(
 }
 
 /// Result of loading secrets with file-based information
+#[derive(Default)]
 struct LoadedSecrets {
     /// Secret values (or file paths for file-based secrets)
     secrets: HashMap<String, String>,
@@ -236,6 +244,60 @@ struct LoadedSecrets {
     temp_files: HashMap<String, String>,
     /// At least one shell secret could not be loaded.
     needs_retry: bool,
+    /// The `[proxy.projects]` entry that has fnox ignore the project's config.
+    ignored_project: Option<String>,
+    /// See [`HookEnvSession::depends_on_dir`].
+    depends_on_dir: bool,
+}
+
+impl LoadedSecrets {
+    /// Nothing could be loaded, so the next prompt tries again
+    fn incomplete() -> Self {
+        Self {
+            needs_retry: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Which config the hook loads in the working directory
+#[derive(Default)]
+struct HookSource {
+    /// The `[proxy.projects]` entry that has fnox ignore the project's config
+    ignored_project: Option<String>,
+    /// Whether another directory can have another answer
+    depends_on_dir: bool,
+}
+
+impl HookSource {
+    /// Only the global config decides this, so a project can't.
+    fn find() -> Result<Self> {
+        let Some(proxy) = Config::load_global_only()?.proxy else {
+            return Ok(Self::default());
+        };
+        if !proxy.projects.values().any(|p| p.ignore_project_config) {
+            return Ok(Self::default());
+        }
+        Ok(Self {
+            ignored_project: proxy.ignoring_project(&crate::env::current_dir()?)?,
+            depends_on_dir: true,
+        })
+    }
+}
+
+/// Take what another config put into the shell out of this process, where it
+/// could redirect or log in a provider of the global config. Returns whether a
+/// variable that configures fnox itself was among them: it was already read.
+fn forget_previous_project(global: &Path) -> bool {
+    if PREV_SESSION.config_path.as_deref() == Some(global) {
+        return false;
+    }
+    let mut configured_fnox = false;
+    for name in PREV_SESSION.secret_hashes.keys() {
+        crate::env::remove_var(name);
+        configured_fnox |= name.starts_with("FNOX_");
+    }
+    configured_fnox
 }
 
 /// Load all secrets from a fnox.toml config file
@@ -244,17 +306,30 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     // This handles fnox.toml and fnox.local.toml with proper recursion
     let settings =
         Settings::try_get().map_err(|e| jdx_err::err!("Failed to get settings: {}", e))?;
-    // A bare default filename triggers full upward discovery (including the
-    // `.config/` and local override variants), so one call is authoritative.
-    // Trying each filename separately let a later "file not found" error mask
-    // the real parse error from the first call.
-    let config = Config::load_smart(crate::config::DEFAULT_CONFIG_FILENAME)?;
+    let source = HookSource::find()?;
+    let mut context = ResolveContext::from_cli(cli);
+    let mut needs_retry = false;
+    if source.ignored_project.is_some() {
+        // The daemon loads the config again, so it has to get this path too
+        context.config = Config::global_config_path();
+        needs_retry = forget_previous_project(&context.config);
+    } else {
+        // A bare default filename triggers full upward discovery (including the
+        // `.config/` and local override variants), so one call is authoritative.
+        // Trying each filename separately let a later "file not found" error mask
+        // the real parse error from the first call.
+        context.config = crate::config::DEFAULT_CONFIG_FILENAME.into();
+    }
+    let config = Config::load_smart(&context.config)?;
 
     // Get the active profile (settings was already loaded above)
     let profile_name = &settings.profile;
     config
         .validate_profiles(profile_name, None)
         .map_err(jdx_err::Report::diagnostic)?;
+    if source.ignored_project.is_some() {
+        crate::commands::proxy::check_ignores_project_files(&config, profile_name)?;
+    }
 
     // Get secrets for the profile using the Config method (inherits top-level secrets)
     let profile_secrets = config
@@ -276,7 +351,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         .map(|(key, _)| (key.clone(), crate::env::var_os(key)))
         .collect();
     crate::commands::provider_credentials::load_hidden(
-        cli,
+        &context,
         &config,
         profile_name,
         &in_shell,
@@ -285,8 +360,8 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     .await;
 
     // Use batch resolution for better performance.
-    let resolved = crate::daemon::resolve_batch(
-        cli,
+    let resolved = crate::daemon::resolve_batch_with_context(
+        &context,
         &config,
         profile_name,
         &profile_secrets,
@@ -306,9 +381,8 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
             // Log error but don't fail the shell hook
             tracing::warn!("failed to resolve secrets: {}", e);
             return Ok(LoadedSecrets {
-                secrets: HashMap::new(),
-                temp_files: HashMap::new(),
-                needs_retry: true,
+                depends_on_dir: source.depends_on_dir,
+                ..LoadedSecrets::incomplete()
             });
         }
     };
@@ -316,7 +390,6 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     // Process secrets: create temp files for file-based secrets
     let mut loaded_secrets = HashMap::new();
     let mut temp_files = HashMap::new();
-    let mut needs_retry = false;
 
     for (key, value_opt) in resolved {
         // Skip secrets unless their env mode allows shell injection —
@@ -363,6 +436,8 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         secrets: loaded_secrets,
         temp_files,
         needs_retry,
+        ignored_project: source.ignored_project,
+        depends_on_dir: source.depends_on_dir,
     })
 }
 

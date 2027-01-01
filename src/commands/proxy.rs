@@ -405,7 +405,7 @@ impl<'a> Inputs<'a> {
 
 /// Fails if a provider of `config` would take settings from a file in the
 /// project, whose config is ignored
-fn check_ignores_project_files(config: &Config, profile: &[String]) -> Result<()> {
+pub(super) fn check_ignores_project_files(config: &Config, profile: &[String]) -> Result<()> {
     for (name, provider) in config.get_providers(profile)? {
         if provider.provider_type() != "infisical" {
             continue;

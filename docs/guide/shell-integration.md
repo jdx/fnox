@@ -69,6 +69,20 @@ DATABASE_URL = { provider = "age", value = "YWdl..." } # fnox exec only
 
 See [choose which secrets reach a command](/guide/running-commands#choose-which-secrets-reach-a-command).
 
+## Ignore a project's config
+
+The hook loads a project's config as soon as you enter its directory. That config can set any variable, such as `PATH`, and can [run programs](/guide/security#what-you-need-to-trust) through its providers. If a project is edited by an agent or someone else you don't trust, ignore its config in your own:
+
+```toml
+# ~/.config/fnox/config.toml
+[proxy.projects."~/src/docs"]
+ignore_project_config = true
+```
+
+In `~/src/docs` and below it, the hook then loads only the secrets of `~/.config/fnox/config.toml` and its imports. Config files in parent directories are ignored too. `FNOX_PROFILE` must name a profile of the global config there. `fnox proxy` [follows the same option](/guide/proxy#rules-for-one-project), but `fnox exec`, `fnox get` and other commands still use the project's config.
+
+Open a new shell after you turn this on: variables the project set earlier, such as `FNOX_CONFIG_DIR`, can still affect an open one.
+
 ## Switch profiles
 
 ```sh

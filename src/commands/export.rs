@@ -155,7 +155,7 @@ impl ExportCommand {
                 profile_secrets.retain(|_, sc| sc.env_mode().in_shell());
             }
             provider_credentials::load_hidden(
-                cli,
+                &crate::daemon::ResolveContext::from_cli(cli),
                 &config,
                 &profile,
                 &profile_secrets,

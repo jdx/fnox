@@ -221,8 +221,11 @@ TOML
 @test "ignore_project_config doesn't use values that shell integration loaded from the project" {
 	sed -i.bak 's/^API_TOKEN = .*/API_TOKEN = {}/' "$GLOBAL"
 	echo 'secrets.API_TOKEN = { default = "the-placeholder" }' >fnox.toml
+	# The shell loaded them before the option was turned on
+	sed -i.bak 's/^ignore_project_config = true/ignore_project_config = false/' "$GLOBAL"
 	eval "$("$FNOX_BIN" hook-env -s bash)"
 	assert_equal "$API_TOKEN" the-placeholder
+	sed -i.bak 's/^ignore_project_config = false/ignore_project_config = true/' "$GLOBAL"
 	run "$FNOX_BIN" proxy run -- true
 	assert_success
 	assert_output --partial "'API_TOKEN' is not set"

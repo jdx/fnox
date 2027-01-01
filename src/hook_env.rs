@@ -43,6 +43,10 @@ pub struct HookEnvSession {
     /// Retry incomplete loads even when config and environment are unchanged.
     #[serde(default)]
     pub needs_retry: bool,
+    /// Whether the directory alone can change what is loaded, because the
+    /// global config ignores the config of some projects.
+    #[serde(default)]
+    pub depends_on_dir: bool,
 }
 
 /// Global previous session state, loaded from __FNOX_SESSION env var
@@ -119,6 +123,7 @@ impl HookEnvSession {
             temp_files,
             hook_temp_dir,
             needs_retry: false,
+            depends_on_dir: false,
         })
     }
 
@@ -199,6 +204,12 @@ fn startup_exit_allowed(
 pub fn should_exit_early() -> bool {
     if PREV_SESSION.needs_retry {
         tracing::debug!("previous secret load was incomplete, must run hook-env");
+        return false;
+    }
+
+    // The same config files can count in one directory and not in the next
+    if PREV_SESSION.depends_on_dir && std::env::current_dir().ok() != PREV_SESSION.dir {
+        tracing::debug!("directory changed, must run hook-env");
         return false;
     }
 

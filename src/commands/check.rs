@@ -153,7 +153,7 @@ impl CheckCommand {
                     .collect();
                 let credentials = provider_credentials::secrets(&config, &profile, &checked);
                 let problems = provider_credentials::load(
-                    cli,
+                    &crate::daemon::ResolveContext::from_cli(cli),
                     &config,
                     &profile,
                     &credentials,

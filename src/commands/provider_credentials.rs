@@ -1,8 +1,7 @@
 //! Loading the provider credentials a config keeps as secrets.
 
-use crate::commands::Cli;
 use crate::config::{Config, SecretConfig};
-use crate::daemon::Purpose;
+use crate::daemon::{Purpose, ResolveContext};
 use crate::secret_resolver::{self, ResolutionProblem};
 use indexmap::IndexMap;
 use std::collections::{BTreeSet, HashSet};
@@ -74,7 +73,7 @@ impl Problems {
 /// Failures do not stop the caller, whose own reads report what they could not
 /// do without. They are returned for the caller to report.
 pub async fn load(
-    cli: &Cli,
+    ctx: &ResolveContext,
     config: &Config,
     profile: &[String],
     credentials: &IndexMap<String, SecretConfig>,
@@ -88,7 +87,7 @@ pub async fn load(
     // stand in for
     let mut inputs = BTreeSet::new();
     let (result, mut problems) = read_into_env(
-        cli,
+        ctx,
         config,
         profile,
         credentials,
@@ -117,7 +116,7 @@ pub async fn load(
                     &|_| false,
                 );
                 let (result, more) = read_into_env(
-                    cli,
+                    ctx,
                     config,
                     profile,
                     &alone,
@@ -166,7 +165,7 @@ fn load_failure(key: &str, error: &crate::error::FnoxError) -> ResolutionProblem
 /// Resolves `credentials` into the environment, adding those that got a value to
 /// `loaded`, and the secrets any `default` was read from to `inputs`.
 async fn read_into_env(
-    cli: &Cli,
+    ctx: &ResolveContext,
     config: &Config,
     profile: &[String],
     credentials: &IndexMap<String, SecretConfig>,
@@ -176,7 +175,7 @@ async fn read_into_env(
 ) -> (crate::error::Result<()>, Vec<ResolutionProblem>) {
     let read = secret_resolver::collect_problems(
         true,
-        crate::daemon::resolve_batch(cli, config, profile, credentials, purpose, true),
+        crate::daemon::resolve_batch_with_context(ctx, config, profile, credentials, purpose, true),
     );
     let ((result, problems), used) = secret_resolver::collect_default_inputs(read).await;
     inputs.extend(used);
@@ -207,7 +206,7 @@ fn is_in_environment(key: &str) -> bool {
 /// Only credentials are read ahead: other hidden secrets, such as a fallback
 /// named in `default`, must not block a value that resolves without them.
 pub async fn load_hidden(
-    cli: &Cli,
+    ctx: &ResolveContext,
     config: &Config,
     profile: &[String],
     selected: &IndexMap<String, SecretConfig>,
@@ -217,7 +216,7 @@ pub async fn load_hidden(
     if credentials.keys().all(|key| selected.contains_key(key)) {
         return;
     }
-    let problems = load(cli, config, profile, &credentials, purpose).await;
+    let problems = load(ctx, config, profile, &credentials, purpose).await;
     for problem in problems.unless_read(selected) {
         secret_resolver::relay_problem(problem);
     }

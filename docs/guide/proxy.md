@@ -406,7 +406,7 @@ The rules apply when `fnox proxy` starts in `~/src/docs` or below it. Symlinks a
 
 They are **added** to the rules in the shared `[proxy]` section. None wins over another, also for the same host and header: the placeholder in the request decides which credential is sent. So an entry can't take away a shared rule. A rule that only some projects should have belongs in their entries.
 
-**`ignore_project_config = true` is for agents that can edit the project.** `fnox proxy` then uses only `~/.config/fnox/config.toml` and its imports, for everything: rules, secrets, providers, leases, profiles, sandbox settings and the audit log. The project can't choose its own routes, give a secret's name another value or provider, or turn off the sandbox.
+**`ignore_project_config = true` is for agents that can edit the project.** `fnox proxy` then uses only `~/.config/fnox/config.toml` and its imports, for everything: rules, secrets, providers, leases, profiles, sandbox settings and the audit log. The project can't choose its own routes, give a secret's name another value or provider, or turn off the sandbox. [Shell integration](/guide/shell-integration#ignore-a-project-s-config) skips the project's config too, so it can't set variables or run provider programs in your shell.
 
 - **Secrets, leases and profiles that the project defines can't be used.** Define what the rules name in the global config too. `fnox exec`, `fnox get` and other commands still use the project's config.
 - fnox says once at the start that it ignores a `[proxy]` section of the project.
@@ -420,7 +420,7 @@ Without the option, **the project's config still counts**: it can give a secret 
 `ignore_project_config` covers fnox's config and nothing else:
 
 - **Without a sandbox, a program running as your user can edit your global config too.** Use [`--sandbox`](#sandbox) or another isolation.
-- **Your shell is trusted.** fnox's [shell integration](/guide/shell-integration), mise and direnv act on project files at your prompt, outside the sandbox and before `fnox proxy` starts. They can set variables such as `FNOX_CONFIG_DIR` or `PATH`, which could make fnox read another config or start another program, and can run programs that the project names, such as a provider's `credential_command`. In a project that an agent edits, use a shell without them.
+- **Your shell is trusted.** mise and direnv act on project files at your prompt, outside the sandbox and before `fnox proxy` starts. They can set variables such as `FNOX_CONFIG_DIR` or `PATH`, which could make fnox read another config or start another program. In a project that an agent edits, use a shell without them. fnox's [shell integration](/guide/shell-integration#ignore-a-project-s-config) skips the config of a project with this option, but not of other projects you enter in the same shell. Open a new shell after you turn the option on.
 - **Programs that providers run start in the project's directory.** If one is a shim that reads a version or settings from there, the project can influence it.
 - **Files you import from the project, and a config directory linked into it,** are only as safe as the project.
 - **A directory in the project can be replaced with a link to one outside,** which no entry covers. Start `fnox proxy` in the project's top directory.
