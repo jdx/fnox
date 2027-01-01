@@ -239,7 +239,7 @@ mod tests {
         target.gitlab-ci: description environment group hidden masked protected raw repo variable_type
         target.hcp-terraform: category description hcl organization sensitive url workspace
         target.vercel: environments git_branch scope sensitive
-        secret: as_file cache_ttl daemon_cache default description env expires expires_warn_days if_missing json_path line max_cache_ttl provider push read_only revoke_old sensitive sync url value
+        secret: as_file cache_ttl daemon_cache default description env expires expires_warn_days if_missing json_path line max_cache_ttl provider push read_only renew revoke_old sensitive sync url value
         file: description provider sync value
         profile: default_provider files inherits leases providers secrets targets
         config: audit daemon default_provider env expires_warn_days files forward if_missing leases mcp plugins profiles prompt_auth providers proxy redact_exec root secrets targets

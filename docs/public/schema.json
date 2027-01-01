@@ -2286,6 +2286,17 @@
           "type": ["string", "null"],
           "pattern": "^[hH][tT][tT][pP][sS]?://[^\\s/?#]\\S*$"
         },
+        "renew": {
+          "description": "Token creation settings for `fnox renew`, used instead of `url` when opening the form.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenewConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expires": {
           "description": "Day the secret's value stops working, such as a token's expiration date\n(`2027-03-01`). `fnox check`, `fnox list` and `fnox tui` warn as it nears.",
           "type": ["string", "null"],
@@ -2407,6 +2418,124 @@
         }
       },
       "additionalProperties": false
+    },
+    "RenewConfig": {
+      "description": "Where and how to create a replacement token with `fnox renew`.",
+      "oneOf": [
+        {
+          "description": "GitHub fine-grained personal access token form.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "github"
+            },
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": ["string", "null"]
+            },
+            "target_name": {
+              "type": ["string", "null"]
+            },
+            "expires_in": {
+              "description": "Lifetime in days (1–366), subject to the resource owner's policy.",
+              "type": ["integer", "null"],
+              "format": "uint16",
+              "minimum": 1,
+              "maximum": 366
+            },
+            "permissions": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/GithubPermission"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "name"]
+        },
+        {
+          "description": "Cloudflare general account API token form, not the R2 S3 form.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cloudflare"
+            },
+            "name": {
+              "type": "string"
+            },
+            "account_id": {
+              "type": ["string", "null"]
+            },
+            "permissions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CloudflarePermission"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "name", "permissions"]
+        },
+        {
+          "description": "R2 account token form; name, permission, bucket and TTL are manual steps.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cloudflare-r2"
+            },
+            "name": {
+              "type": "string"
+            },
+            "account_id": {
+              "type": ["string", "null"]
+            },
+            "bucket": {
+              "type": "string"
+            },
+            "permission": {
+              "$ref": "#/$defs/R2Permission"
+            },
+            "ttl_days": {
+              "type": ["integer", "null"],
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "name", "bucket", "permission"]
+        }
+      ]
+    },
+    "GithubPermission": {
+      "type": "string",
+      "enum": ["read", "write", "admin"]
+    },
+    "CloudflarePermission": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "Cloudflare short permission key or canonical permission group ID.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/CloudflareAccess"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["key", "type"]
+    },
+    "CloudflareAccess": {
+      "type": "string",
+      "enum": ["read", "edit", "revoke", "run", "purge"]
+    },
+    "R2Permission": {
+      "type": "string",
+      "enum": ["object-read-write", "object-read-only"]
     },
     "IfMissing": {
       "type": "string",

@@ -229,6 +229,7 @@ Secret names are environment variable names: they must match `^[A-Za-z_][A-Za-z0
 | `line`              | integer, 1 or more              | none                          | Extract one line from a multi-line value.                                                                |
 | `description`       | string                          | none                          | Shown by `fnox list`.                                                                                    |
 | `url`               | string                          | none                          | `http(s)` page where a new value is created. Shown by `fnox list`; `fnox set KEY --open` opens it.       |
+| `renew`             | table                           | none                          | Token creation settings for [`fnox renew`](/guide/renew#token-creation-forms).                           |
 | `expires`           | date                            | none                          | Day the value stops working. See [`expires`](#expires).                                                  |
 | `expires_warn_days` | integer, 0 or more              | top-level `expires_warn_days` | Days before `expires` that warnings start. See [`expires`](#expires).                                    |
 | `revoke_old`        | boolean                         | `false`                       | Whether the previous value may still work. Written by [`fnox renew`](/guide/renew#revoke-the-old-value). |
@@ -265,6 +266,12 @@ fnox set GITHUB_TOKEN --open
 ```
 
 fnox prints the URL, opens it in your default browser, then prompts for the new value with hidden input. If no browser can be launched (for example over SSH), open the printed URL yourself. `--open` needs an interactive terminal and cannot be combined with `VALUE`, `--from-file`, or `--generate`. Without a `url` on the secret, it prints a warning and goes straight to the prompt. `fnox set KEY --url URL` records the URL without asking for a value.
+
+### `renew`
+
+`renew` builds token creation links for `fnox renew` from service settings. Supported types are `"github"` (fine-grained personal access tokens), `"cloudflare"` (general account API tokens), and `"cloudflare-r2"` (R2 account tokens). R2's name, bucket, permission and TTL are printed as manual instructions because Cloudflare does not document prefill parameters for them. When both `renew` and `url` are set, `renew` supplies the creation link and `url` remains the page for revoking the old token. See [token creation forms](/guide/renew#token-creation-forms) for fields and examples.
+
+These settings do not replace `provider`, which controls secret storage, or `expires`, which records the actual expiration date. They do not create tokens or contain credential values.
 
 ### `expires`
 
