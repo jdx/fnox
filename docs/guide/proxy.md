@@ -375,15 +375,63 @@ Before each request, fnox checks whether its config files changed. After an edit
 
 The proxy URL and its certificate don't change.
 
-**Only reload a config the command can't edit.** Otherwise it could send your credentials to another host. With `--sandbox`, fnox refuses to start if the command can write to a directory on the path of any config file. The `bwrap` and macOS sandboxes let the command write the working directory, so a project's `fnox.toml` can't be used there. Keep the config in `~/.config/fnox`, which the sandbox hides completely, and name it with `-c`. fnox also ignores an edit that names an import, key file, or other credential file the running sandbox doesn't hide, until you restart. Without `--sandbox`, nothing stops a command running as your user from editing the config, so use `--reload` there only if you isolate the command some other way.
+**Only reload a config the command can't edit.** Otherwise it could send your credentials to another host. With `--sandbox`, fnox refuses to start if the command can write to a directory on the path of any config file. The `bwrap` and macOS sandboxes let the command write the working directory, so a project's `fnox.toml` can't be used there. Keep the config in `~/.config/fnox`, which the sandbox hides completely, and name it with `-c`, or [ignore the project's config](#rules-for-one-project). fnox also ignores an edit that names an import, key file, or other credential file the running sandbox doesn't hide, until you restart. Without `--sandbox`, nothing stops a command running as your user from editing the config, so use `--reload` there only if you isolate the command some other way.
 
 These still need a restart: new or changed leases and their parent credentials, `sandbox_*` settings, `mcp.tools`, and `[audit]`. A connection that fnox tunnels without inspecting it, to a host in `allow_domains` or with permissive egress, keeps working as it did until it closes: removing the host doesn't end it, and a new rule for the host applies only to new connections. fnox checks only its config files and the `source` files of secrets, so it doesn't notice a value changed in a remote provider. `fnox proxy ssh` and `fnox proxy serve` don't have `--reload`.
+
+### Rules for one project
+
+Rules for a project can be in your own config instead of the project's. Add a `[proxy.projects]` entry with the project's directory:
+
+```toml
+# ~/.config/fnox/config.toml
+[providers.op]
+type = "1password"
+
+[secrets]
+SITE_TOKEN = { provider = "op", value = "Docs site/token", env = false }
+
+[proxy.projects."~/src/docs"]
+ignore_project_config = true
+
+[[proxy.projects."~/src/docs".rules]]
+secret = "SITE_TOKEN"
+domain = "docs.example.org"
+header = "x-site-key"
+methods = ["GET"]
+paths = ["/private"]
+```
+
+The rules apply when `fnox proxy` starts in `~/src/docs` or below it. Symlinks are resolved first. If several entries contain the directory, all of them apply. A [linked Git worktree](https://git-scm.com/docs/git-worktree) needs an entry of its own unless it is inside the directory.
+
+They are **added** to the rules in the shared `[proxy]` section. None wins over another, also for the same host and header: the placeholder in the request decides which credential is sent. So an entry can't take away a shared rule. A rule that only some projects should have belongs in their entries.
+
+**`ignore_project_config = true` is for agents that can edit the project.** `fnox proxy` then uses only `~/.config/fnox/config.toml` and its imports, for everything: rules, secrets, providers, leases, profiles, sandbox settings and the audit log. The project can't choose its own routes, give a secret's name another value or provider, or turn off the sandbox.
+
+- **Secrets, leases and profiles that the project defines can't be used.** Define what the rules name in the global config too. `fnox exec`, `fnox get` and other commands still use the project's config.
+- fnox says once at the start that it ignores a `[proxy]` section of the project.
+- The project's files are still read, to remove the secrets of the active profiles from the command's environment and to hide the files these name in the sandbox. So a broken `fnox.toml` stops `fnox proxy` from starting.
+- `--config` must name a file in `~/.config/fnox`, or be left out. Such a file isn't combined with the project's config anyway.
+- An `infisical` provider needs `project_id` and `environment`. Otherwise its CLI could take them from the project's `.infisical.json`.
+- `--reload` uses changes to the global config, and works with `--sandbox` even though the command can write the project. Turning the option on or off needs a restart.
+
+Without the option, **the project's config still counts**: it can give a secret another value, and its own `[proxy]` section replaces the shared one and all entries.
+
+`ignore_project_config` covers fnox's config and nothing else:
+
+- **Without a sandbox, a program running as your user can edit your global config too.** Use [`--sandbox`](#sandbox) or another isolation.
+- **Your shell is trusted.** fnox's [shell integration](/guide/shell-integration), mise and direnv act on project files at your prompt, outside the sandbox and before `fnox proxy` starts. They can set variables such as `FNOX_CONFIG_DIR` or `PATH`, which could make fnox read another config or start another program, and can run programs that the project names, such as a provider's `credential_command`. In a project that an agent edits, use a shell without them.
+- **Programs that providers run start in the project's directory.** If one is a shim that reads a version or settings from there, the project can influence it.
+- **Files you import from the project, and a config directory linked into it,** are only as safe as the project.
+- **A directory in the project can be replaced with a link to one outside,** which no entry covers. Start `fnox proxy` in the project's top directory.
 
 Check the effective rules without resolving any secrets:
 
 ```sh
 fnox proxy rules
 ```
+
+`config:` shows the file that the `[proxy]` section comes from, and `project=` the entry that a rule comes from.
 
 ## What happens
 
@@ -594,8 +642,8 @@ sandbox_allow_write = ["/run/libvirt"]
 `fnox proxy run` adds these to the shared settings when it starts in `~/src/vm-tool` or below it. An entry takes `sandbox_allow_write`, `sandbox_deny_read`, `sandbox_allow_read`, `sandbox_allow_devices`, `sandbox_readable` (which needs `sandbox_readable` in `[proxy]` too) and `sandbox_allow_loopback_ports`. If several entries contain the directory, all of them apply.
 
 - **Only config files in `~/.config/fnox` can have `[proxy.projects]`.** Anywhere else it is an error, so a repository can't add exceptions for itself. A file there can also import them from another one in that directory; if both have an entry for the same project, the importing file's is used.
-- **A project with its own `[proxy]` section doesn't use them,** because that section replaces the shared one. Review a repository's `fnox.toml` before you use it: its `[proxy]` section can turn off the sandbox or open more paths.
-- **`fnox proxy ssh` and `fnox proxy serve` ignore them.**
+- **A project with its own `[proxy]` section doesn't use them,** because that section replaces the shared one. Review a repository's `fnox.toml` before you use it: its `[proxy]` section can turn off the sandbox or open more paths. [`ignore_project_config`](#rules-for-one-project) in the entry prevents that.
+- **`fnox proxy ssh` and `fnox proxy serve` ignore these sandbox settings.** They do use the entry's [rules](#rules-for-one-project).
 - **Sockets:** with `bwrap`, a directory with a Unix socket in `sandbox_allow_write` lets the command use the service behind it. Some services can control the whole machine, such as Docker and the system libvirt daemon, and give the command a way out of the sandbox. `landlock` doesn't allow connections to Unix sockets.
 
 ### Reading only listed paths

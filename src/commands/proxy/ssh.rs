@@ -80,18 +80,19 @@ pub(super) struct ProxySshCommand {
 
 impl ProxySshCommand {
     #[cfg(not(unix))]
-    pub(super) async fn run(&self, _cli: &Cli, _config: Config) -> Result<()> {
+    pub(super) async fn run(&self, _inputs: Inputs<'_>) -> Result<()> {
         Err(FnoxError::Config(
             "fnox proxy ssh is only supported on Unix".to_string(),
         ))
     }
 
     #[cfg(unix)]
-    pub(super) async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+    pub(super) async fn run(&self, inputs: Inputs<'_>) -> Result<()> {
         if self.command.is_empty() {
             return Err(FnoxError::CommandNotSpecified);
         }
-        let proxy_config = config
+        let proxy_config = inputs
+            .config
             .proxy
             .as_ref()
             .ok_or_else(|| FnoxError::Config("No [proxy] configuration found".to_string()))?;
@@ -115,7 +116,7 @@ impl ProxySshCommand {
             scrub,
             guards,
             ..
-        } = prepare(cli, &config, proxy_config, [proxy_config]).await?;
+        } = prepare(&inputs, proxy_config, [proxy_config]).await?;
         let plan = plans.remove(0);
         let session = std::sync::Arc::new(RemoteSession::default());
         plan.set_remote_session(session.clone());
@@ -136,7 +137,7 @@ impl ProxySshCommand {
             env: placeholders,
             dir: self.dir.clone(),
             command: self.command.clone(),
-            profiles: config.resolve_profiles(&profile).unwrap_or(profile),
+            profiles: inputs.config.resolve_profiles(&profile).unwrap_or(profile),
             sandbox,
         };
         let (input, output) = std::io::pipe()

@@ -2,7 +2,6 @@
 //! how they and the other machines talk.
 
 use super::*;
-use std::path::PathBuf;
 
 /// Run one proxy for several other machines
 ///
@@ -69,7 +68,7 @@ pub(super) struct ProxyAcceptCommand {
 
 #[cfg(not(unix))]
 impl ProxyServeCommand {
-    pub(super) async fn run(&self, _cli: &Cli, _config: Config) -> Result<()> {
+    pub(super) async fn run(&self, _inputs: Inputs<'_>) -> Result<()> {
         Err(FnoxError::Config(
             "fnox proxy serve is only supported on Unix".to_string(),
         ))
@@ -87,13 +86,14 @@ impl ProxyAcceptCommand {
 
 #[cfg(unix)]
 impl ProxyServeCommand {
-    pub(super) async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+    pub(super) async fn run(&self, inputs: Inputs<'_>) -> Result<()> {
+        let config = &inputs.config;
         let proxy_config = config
             .proxy
             .as_ref()
             .ok_or_else(|| FnoxError::Config("No [proxy] configuration found".to_string()))?;
         let configs = crate::proxy::configs_by_machine(proxy_config)?;
-        if !fnox_core::audit::is_enabled(&config) {
+        if !fnox_core::audit::is_enabled(config) {
             return Err(FnoxError::Config(
                 "`fnox proxy serve` needs the audit log; set `enabled = true` under `[audit]`, or FNOX_AUDIT=on"
                     .to_string(),
@@ -122,7 +122,7 @@ impl ProxyServeCommand {
             socket::listen(self.socket.as_deref(), "serve", self.allow_user.is_some()).await?;
         crate::proxy::deny_inspection();
         let prepared = tokio::select! {
-            prepared = prepare(cli, &config, proxy_config, configs.values()) => Some(prepared?),
+            prepared = prepare(&inputs, proxy_config, configs.values()) => Some(prepared?),
             () = &mut stop => None,
         };
         let Some(Prepared {

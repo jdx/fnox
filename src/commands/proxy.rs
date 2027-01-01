@@ -6,6 +6,7 @@ use crate::proxy::{ProxyListener, ProxyPlan, RunningProxy};
 use crate::sandbox::{ConfigSource, Protections, Sandbox, SandboxBackend, SandboxPolicy};
 use crate::secret_session::SecretSession;
 use indexmap::IndexMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 mod relay;
@@ -265,26 +266,174 @@ impl ProxyCommand {
             ProxySubcommand::Relay(command) => return command.run().await,
             _ => {}
         }
-        let proxy = config.proxy.as_ref().ok_or_else(|| {
-            FnoxError::Config(
-                "No [proxy] configuration found; add one or more [[proxy.rules]]".to_string(),
-            )
-        })?;
+        let (inputs, origins) = Inputs::new(cli, config)?;
         match &self.command {
             ProxySubcommand::Rules => {
+                let config = &inputs.config;
                 let leases = config.get_leases(&Config::get_profiles(&cli.profile))?;
-                show_rules(proxy, &leases)
+                show_rules(config.proxy.as_ref().expect("checked"), &origins, &leases)
             }
-            ProxySubcommand::Run(command) => command.run(cli, config).await,
-            ProxySubcommand::Ssh(command) => command.run(cli, config).await,
-            ProxySubcommand::Serve(command) => command.run(cli, config).await,
+            ProxySubcommand::Run(command) => command.run(inputs).await,
+            ProxySubcommand::Ssh(command) => command.run(inputs).await,
+            ProxySubcommand::Serve(command) => command.run(inputs).await,
             ProxySubcommand::Accept(_) | ProxySubcommand::Relay(_) => unreachable!("handled above"),
         }
     }
 }
 
-fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>) -> Result<()> {
+/// The config that a proxy command uses
+struct Inputs<'a> {
+    cli: &'a Cli,
+    /// `--config`, or the global config if the project's own is ignored
+    config_path: PathBuf,
+    /// Its `[proxy]` has the rules of the `[proxy.projects]` entries for the
+    /// working directory too
+    config: Config,
+    /// The config including the project's files, if those are ignored. It only
+    /// says what the command must not get.
+    ignored: Option<Config>,
+}
+
+impl<'a> Inputs<'a> {
+    /// What to use instead of `loaded`, the config that `cli` names, if the
+    /// user has fnox ignore the project's own. Also returns the
+    /// `[proxy.projects]` entry of each rule at the end of the list that has
+    /// one.
+    fn new(cli: &'a Cli, loaded: Config) -> Result<(Self, Vec<String>)> {
+        let dir = crate::env::current_dir()?;
+        let mut inputs = Self {
+            cli,
+            config_path: cli.config.clone(),
+            config: loaded,
+            ignored: None,
+        };
+        // A file in fnox's own config directory is the user's choice, and is
+        // loaded without the project's
+        let discovers = crate::config::uses_config_discovery(&cli.config);
+        let named_own =
+            !discovers && Config::is_in_config_dir(cli.config.parent().unwrap_or(Path::new("")));
+        if !named_own
+            && let Some(global) = Config::load_global_only()?.proxy
+            && let Some(project) = global.ignoring_project(&dir)?
+        {
+            inputs.ignore_project(&project, discovers)?;
+        }
+        let proxy = inputs.config.proxy.as_mut().ok_or_else(|| {
+            FnoxError::Config(
+                "No [proxy] configuration found; add one or more [[proxy.rules]]".to_string(),
+            )
+        })?;
+        let origins = proxy.add_project_rules(&dir)?;
+        if inputs.ignored.is_some() {
+            inputs.check_rule_names()?;
+        }
+        Ok((inputs, origins))
+    }
+
+    /// Use the global config alone, as the `[proxy.projects]` entry `project`
+    /// says
+    fn ignore_project(&mut self, project: &str, discovers: bool) -> Result<()> {
+        let global_path = Config::global_config_path();
+        if !discovers {
+            return Err(FnoxError::Config(format!(
+                "--config names {}, but `ignore_project_config` of proxy.projects.\"{project}\" \
+                 allows only config files in {} here; remove one of them",
+                self.cli.config.display(),
+                crate::env::FNOX_CONFIG_DIR.display()
+            )));
+        }
+        let mut global = Config::load_smart(&global_path)?;
+        let profiles = Config::get_profiles(&self.cli.profile);
+        global.validate_profiles(&profiles, None).map_err(|error| {
+            FnoxError::Config(format!(
+                "only {} counts for this project, because of proxy.projects.\"{project}\": {error}",
+                global_path.display()
+            ))
+        })?;
+        check_ignores_project_files(&global, &profiles)?;
+        // Shell integration loads the project's secrets into this process's
+        // environment, where a secret without a value or a provider's login
+        // would be looked up
+        for name in crate::hook_env::PREV_SESSION.secret_hashes.keys() {
+            crate::env::remove_var(name);
+        }
+        let to_json = |config: &Config| serde_json::to_value(&config.proxy).ok();
+        let own_section = to_json(&self.config) != to_json(&global);
+        tracing::info!(
+            "fnox proxy: using only {}, because of proxy.projects.\"{project}\"{}",
+            global_path.display(),
+            if own_section {
+                "; the project's own [proxy] section is ignored"
+            } else {
+                ""
+            }
+        );
+        // Leases stay listed where `fnox lease` looks for them
+        global.project_dir = self.config.project_dir.clone();
+        self.ignored = Some(std::mem::replace(&mut self.config, global));
+        self.config_path = global_path;
+        Ok(())
+    }
+
+    /// Fails if a rule names something that only the ignored config can have
+    fn check_rule_names(&self) -> Result<()> {
+        let profiles = Config::get_profiles(&self.cli.profile);
+        let secrets = self.config.get_secrets(&profiles)?;
+        let leases = self.config.get_leases(&profiles)?;
+        for rule in self.config.proxy.iter().flat_map(|proxy| &proxy.rules) {
+            let (kind, known) = match (&rule.secret, &rule.lease) {
+                (Some(secret), _) => ("secret", secrets.contains_key(secret)),
+                (None, Some(lease)) => ("lease", leases.contains_key(lease)),
+                (None, None) => continue,
+            };
+            if !known {
+                return Err(FnoxError::Config(format!(
+                    "Proxy rule references unknown {kind} '{}'; define it in {}, because the \
+                     project's own config is ignored",
+                    rule.name(),
+                    self.config_path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn config_source(&self) -> ConfigSource {
+        ConfigSource::with_config(self.cli, self.config_path.clone())
+    }
+}
+
+/// Fails if a provider of `config` would take settings from a file in the
+/// project, whose config is ignored
+fn check_ignores_project_files(config: &Config, profile: &[String]) -> Result<()> {
+    for (name, provider) in config.get_providers(profile)? {
+        if provider.provider_type() != "infisical" {
+            continue;
+        }
+        let settings = serde_json::to_value(&provider)
+            .map_err(|error| FnoxError::Config(format!("failed to read a provider: {error}")))?;
+        for field in ["project_id", "environment"] {
+            if settings.get(field).is_none_or(serde_json::Value::is_null) {
+                return Err(FnoxError::Config(format!(
+                    "provider '{name}' needs `{field}` when the project's config is ignored: \
+                     without it, the Infisical CLI can use the project's .infisical.json"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `origins` names the `[proxy.projects]` entries of the last rules
+fn show_rules(
+    proxy: &ProxyConfig,
+    origins: &[String],
+    leases: &IndexMap<String, LeaseBackendConfig>,
+) -> Result<()> {
     crate::proxy::validate_config(proxy)?;
+    if let Some(path) = &proxy.source_path {
+        println!("config: {}", path.display());
+    }
     println!("egress: {:?}", proxy.egress);
     println!("audit: {}", proxy.audit);
     if !proxy.allow_domains.is_empty() {
@@ -293,7 +442,9 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
     if !proxy.allow_private.is_empty() {
         println!("allow_private: {}", proxy.allow_private.join(","));
     }
-    for rule in &proxy.rules {
+    let shared = proxy.rules.len() - origins.len();
+    for (index, rule) in proxy.rules.iter().enumerate() {
+        let origin = index.checked_sub(shared).map(|index| &origins[index]);
         let methods = if rule.methods.is_empty() {
             "*".to_string()
         } else {
@@ -319,7 +470,7 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
             .or_else(|| credential.clone())
             .unwrap_or_else(|| name.clone());
         println!(
-            "{name} -> https://{} methods={methods} paths={paths}{}{} {}{} env={env}{}{}",
+            "{name} -> https://{} methods={methods} paths={paths}{}{} {}{} env={env}{}{}{}",
             rule.domain,
             if rule.allow_encoded_slashes {
                 " allow_encoded_slashes"
@@ -359,7 +510,10 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
                 String::new()
             } else {
                 format!(" machines={}", rule.machines.join(","))
-            }
+            },
+            origin
+                .map(|project| format!(" project={project}"))
+                .unwrap_or_default()
         );
     }
     Ok(())
@@ -481,11 +635,11 @@ struct LeaseGuards {
 /// Resolves what the rules of `proxy_config` need, and builds a plan for each
 /// of `scopes`, which have some of its rules each.
 async fn prepare(
-    cli: &Cli,
-    config: &Config,
+    inputs: &Inputs<'_>,
     proxy_config: &ProxyConfig,
     scopes: impl IntoIterator<Item = &ProxyConfig>,
 ) -> Result<Prepared> {
+    let Inputs { cli, config, .. } = inputs;
     let profile = Config::get_profiles(&cli.profile);
     let all_secrets = config.get_secrets(&profile)?;
     let leases = config.get_leases(&profile)?;
@@ -494,11 +648,14 @@ async fn prepare(
     let session = SecretSession::new(
         config.clone(),
         profile.clone(),
-        crate::daemon::ResolveContext::from_cli(cli),
+        crate::daemon::ResolveContext {
+            config: inputs.config_path.clone(),
+            ..crate::daemon::ResolveContext::from_cli(cli)
+        },
         crate::daemon::Purpose::Proxy,
         all_secrets.clone(),
     )
-    .with_write_target(cli.config.clone(), cli.write_profile.clone())
+    .with_write_target(inputs.config_path.clone(), cli.write_profile.clone())
     .with_walk_up(cli.walk_up);
     // Proxy leases are always minted, so a left-out backend fails before
     // any secret is resolved.
@@ -575,7 +732,10 @@ async fn prepare(
     let mut plans = Vec::new();
     for scope in scopes {
         let setup = crate::proxy::LeaseSetup {
-            ledger: Some(crate::lease::project_dir_from_config(config, &cli.config)),
+            ledger: Some(crate::lease::project_dir_from_config(
+                config,
+                &inputs.config_path,
+            )),
             encryption: encryption.clone(),
             hidden: hidden.clone(),
         };
@@ -604,13 +764,18 @@ async fn prepare(
             .iter()
             .map(|key| key.to_string()),
     );
-    for provider in config.get_providers(&profile)?.values() {
-        scrub.extend(
-            provider
-                .env_dependencies()
-                .iter()
-                .map(|key| key.to_string()),
-        );
+    if let Some(ignored) = &inputs.ignored {
+        scrub.extend(ignored.get_secrets(&profile)?.into_keys());
+    }
+    for config in std::iter::once(config).chain(&inputs.ignored) {
+        for provider in config.get_providers(&profile)?.values() {
+            scrub.extend(
+                provider
+                    .env_dependencies()
+                    .iter()
+                    .map(|key| key.to_string()),
+            );
+        }
     }
     // A lease's parent credential may come from fnox's own environment
     for lease in rule_leases.values() {
@@ -669,10 +834,11 @@ impl ProxyRunCommand {
         self.sandbox || self.sandbox_backend.is_some() || (proxy.sandbox && !self.no_sandbox)
     }
 
-    async fn run(&self, cli: &Cli, config: Config) -> Result<()> {
+    async fn run(&self, inputs: Inputs<'_>) -> Result<()> {
         if self.command.is_empty() {
             return Err(FnoxError::CommandNotSpecified);
         }
+        let Inputs { cli, config, .. } = &inputs;
         let proxy_config = &config
             .proxy
             .as_ref()
@@ -687,11 +853,14 @@ impl ProxyRunCommand {
                 .sandbox_backend
                 .or(proxy_config.sandbox_backend)
                 .unwrap_or_default();
-            let source = ConfigSource::from(cli);
-            let policy = SandboxPolicy::from_environment(&source, &config, proxy_config, backend)?;
+            let source = inputs.config_source();
+            let own = ConfigSource::from(*cli);
+            let mut configs = vec![(&source, config)];
+            configs.extend(inputs.ignored.as_ref().map(|ignored| (&own, ignored)));
+            let policy = SandboxPolicy::from_environment(&configs, proxy_config, backend)?;
             if self.reload {
-                let check = reload::sandbox_check(cli, policy.clone(), proxy_config, backend);
-                check(&config)?;
+                let check = reload::sandbox_check(source, policy.clone(), proxy_config, backend);
+                check(config)?;
                 config_check = Some(check);
             }
             Some(Sandbox::prepare(policy, backend)?)
@@ -706,14 +875,14 @@ impl ProxyRunCommand {
             profile,
             scrub,
             guards: _guards,
-        } = prepare(cli, &config, proxy_config, [proxy_config]).await?;
+        } = prepare(&inputs, proxy_config, [proxy_config]).await?;
         let plan = plans.remove(0);
         if self.reload {
             if let Some(check) = config_check {
                 session.set_config_check(check);
             }
             plan.set_reload(
-                std::sync::Arc::new(reload::ConfigReload::new(cli, &config, session.clone())),
+                std::sync::Arc::new(reload::ConfigReload::new(&inputs, session.clone())),
                 std::sync::Arc::new(config.clone()),
             );
         }

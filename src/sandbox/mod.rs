@@ -241,6 +241,14 @@ impl From<&Cli> for ConfigSource {
 }
 
 impl ConfigSource {
+    /// As the command line says, but with this `--config`
+    pub fn with_config(cli: &Cli, config: PathBuf) -> Self {
+        Self {
+            config,
+            ..Self::from(cli)
+        }
+    }
+
     /// The requested profiles and the ones they inherit in `config`, which
     /// have files of their own.
     fn profiles_of(&self, config: &Config) -> Vec<String> {
@@ -496,16 +504,19 @@ impl SandboxPolicy {
         }
     }
 
-    /// Gathers the inputs from the running process and the loaded config.
+    /// Gathers the inputs from the running process and the loaded configs: the
+    /// one in use, and any other whose files the command must not read either.
     pub fn from_environment(
-        source: &ConfigSource,
-        config: &Config,
+        configs: &[(&ConfigSource, &Config)],
         proxy: &ProxyConfig,
         backend: SandboxBackend,
     ) -> Result<Self> {
-        let profile = source.profiles_of(config);
         let cwd = working_dir()?;
-        let files = Self::fnox_files(source, config, &profile, &cwd)?;
+        let mut files = Vec::new();
+        for (source, config) in configs {
+            let profile = source.profiles_of(config);
+            files.extend(Self::fnox_files(source, config, &profile, &cwd)?);
+        }
         Self::hiding(files, proxy, backend, cwd)
     }
 
@@ -546,7 +557,7 @@ impl SandboxPolicy {
                 )));
             }
         }
-        let new = Self::from_environment(source, config, proxy, backend)?;
+        let new = Self::from_environment(&[(source, config)], proxy, backend)?;
         let covered = |path: &Path, by: &[PathBuf]| by.iter().any(|root| path.starts_with(root));
         let hidden: Vec<PathBuf> = self.hide.iter().map(|hidden| hidden.path.clone()).collect();
         let exposed = new
