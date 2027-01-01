@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.60.0](https://github.com/jdx/fnox/compare/v1.59.0..v1.60.0) - 2027-01-01
+
+### 🚀 Features
+
+- **(exec)** report secret resolution to a parent clx display by [@jdx](https://github.com/jdx) in [#1533](https://github.com/jdx/fnox/pull/1533)
+- **(proxy)** give each repository its own GitHub App token in proxy serve by [@jdx](https://github.com/jdx) in [#1527](https://github.com/jdx/fnox/pull/1527)
+
+### 🧪 Testing
+
+- **(proxy)** start the fake GitHub API without a DNS lookup by [@jdx](https://github.com/jdx) in [#1531](https://github.com/jdx/fnox/pull/1531)
+- stop random hangups and prompt timeouts in macOS bats runs by [@jdx](https://github.com/jdx) in [#1523](https://github.com/jdx/fnox/pull/1523)
+
+### 🛡️ Security
+
+- **(proxy)** limit GraphQL operations in credential proxy rules by [@jdx](https://github.com/jdx) in [#1528](https://github.com/jdx/fnox/pull/1528)
+- **(renew)** let a value have no expiry date by [@jdx](https://github.com/jdx) in [#1529](https://github.com/jdx/fnox/pull/1529)
+- **(security)** say what the proxy sandbox protects against by [@jdx](https://github.com/jdx) in [#1525](https://github.com/jdx/fnox/pull/1525)
+- skip keychain tests on macOS unless requested by [@jdx](https://github.com/jdx) in [#1526](https://github.com/jdx/fnox/pull/1526)
+- remove Entire's Brain from the agent setup by [@jdx](https://github.com/jdx) in [#1532](https://github.com/jdx/fnox/pull/1532)
+
+### 🔍 Other Changes
+
+- **(proxy)** protect git metadata and hidden paths in the macOS sandbox by [@jdx](https://github.com/jdx) in [#1524](https://github.com/jdx/fnox/pull/1524)
+- mail when a docs deploy or advisory check fails by [@jdx](https://github.com/jdx) in [#1517](https://github.com/jdx/fnox/pull/1517)
+- update facteur to v0.1.0 by [@jdx](https://github.com/jdx) in [#1521](https://github.com/jdx/fnox/pull/1521)
+
+### 📦️ Dependency Updates
+
+- update dependency communique to latest by [@renovate[bot]](https://github.com/renovate[bot]) in [#1509](https://github.com/jdx/fnox/pull/1509)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1516](https://github.com/jdx/fnox/pull/1516)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1519](https://github.com/jdx/fnox/pull/1519)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1520](https://github.com/jdx/fnox/pull/1520)
+- lock file maintenance by [@renovate[bot]](https://github.com/renovate[bot]) in [#1522](https://github.com/jdx/fnox/pull/1522)
+- update rust crate demand to v2.4.5 by [@renovate[bot]](https://github.com/renovate[bot]) in [#1530](https://github.com/jdx/fnox/pull/1530)
+
 ## [1.59.0](https://github.com/jdx/fnox/compare/v1.58.0..v1.59.0) - 2026-12-31
 
 ### 🚀 Features
