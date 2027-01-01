@@ -38,7 +38,7 @@ impl DeactivateCommand {
         // Generate deactivation output via the shell's trait method.
         // Eval-based shells produce shell code; structured shells (nushell)
         // produce JSON that the wrapper function interprets.
-        let secret_keys: Vec<String> = PREV_SESSION.secret_hashes.keys().cloned().collect();
+        let secret_keys: Vec<String> = PREV_SESSION.set_by_fnox().cloned().collect();
         let output = shell.deactivate_output(&secret_keys);
         print!("{}", output);
 

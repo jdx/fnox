@@ -206,6 +206,32 @@ TOML
 	done
 }
 
+@test "a variable of the user that only the config left behind names stays set" {
+	export LOGIN=from-user
+	cat >work/fnox.toml <<'TOML'
+[secrets]
+LOGIN = { if_missing = "ignore" }
+PARENT_VALUE = { default = "from-parent" }
+TOML
+	cd work/other
+	eval "$(hook)"
+	[ "$LOGIN" = from-user ]
+	[ "$PARENT_VALUE" = from-parent ]
+
+	# Turning shell integration off keeps it too
+	FNOX_SHELL=bash run "$FNOX_BIN" deactivate
+	assert_success
+	assert_output --partial "PARENT_VALUE"
+	refute_output --partial "LOGIN"
+
+	cd ../app
+	eval "$(hook)"
+	[ "$LOGIN" = from-user ]
+	[ -z "${PARENT_VALUE:-}" ]
+	run hook
+	assert_output ""
+}
+
 @test "a project's value for a variable of the user does not reach global secrets" {
 	export LOGIN=from-user
 	cat >>user/config.toml <<'TOML'

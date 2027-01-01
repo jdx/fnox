@@ -136,6 +136,14 @@ impl HookEnvSession {
         })
     }
 
+    /// The variables that fnox put into the shell or changed there, without
+    /// those that the user had set to the same value
+    pub fn set_by_fnox(&self) -> impl Iterator<Item = &String> {
+        self.secret_hashes
+            .keys()
+            .filter(|name| !self.from_user.contains(name))
+    }
+
     /// Serialize session to base64-encoded msgpack
     pub fn encode(&self) -> Result<String> {
         let bytes = rmp_serde::to_vec(self)?;

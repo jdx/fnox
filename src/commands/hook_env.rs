@@ -227,8 +227,9 @@ fn calculate_changes(
         }
     }
 
-    // Find removals - keys that were in old session but not in new
-    for key in old_hashes.keys() {
+    // Find removals - keys that were in old session but not in new. The user's
+    // own variables stay.
+    for key in PREV_SESSION.set_by_fnox() {
         if !new_secrets.contains_key(key) {
             removed.push(key.clone());
         }
@@ -300,10 +301,7 @@ pub(super) fn forget_previous_project() -> bool {
         return false;
     }
     let mut configured_fnox = false;
-    for name in PREV_SESSION.secret_hashes.keys() {
-        if PREV_SESSION.from_user.contains(name) {
-            continue;
-        }
+    for name in PREV_SESSION.set_by_fnox() {
         crate::env::remove_var(name);
         configured_fnox |= name.starts_with("FNOX_");
     }
