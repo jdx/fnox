@@ -2,3 +2,9 @@ self-hosted-runner:
   labels:
     - jdx-perf-v1
     - bamboo-perf
+
+rules:
+  unpinned-uses:
+    policies:
+      # Our own shared workflows follow `v1`, which moves with each release.
+      jdx/workflows: ref-pin
