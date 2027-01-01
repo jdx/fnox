@@ -303,19 +303,9 @@ pub fn expiry_warning(
         today,
         warn_days,
     )?;
-    let hint = match unsupported(secret) {
+    let mut hint = match unsupported(secret) {
         Some(RenewalRestriction::Synced) => {
-            let create = url
-                .map(|url| format!("create a new value at {url} and "))
-                .unwrap_or_default();
-            let mut hint = format!(
-                "{create}store the new value with `fnox{flags} set {name}`, then sync again"
-            );
-            if let Some(instructions) = secret.renew.as_ref().and_then(RenewConfig::instructions) {
-                hint.push('\n');
-                hint.push_str(&instructions);
-            }
-            hint
+            format!("store the new value with `fnox{flags} set {name}`, then sync again")
         }
         Some(RenewalRestriction::Extracted) => format!(
             "its value is one part of a stored item; change that part with `fnox{flags} edit {name}`"
@@ -323,6 +313,13 @@ pub fn expiry_warning(
         Some(reason) => reason.to_string(),
         None => return Some((status, message)),
     };
+    if let Some(url) = url {
+        hint = format!("create a new value at {url}; {hint}");
+    }
+    if let Some(instructions) = secret.renew.as_ref().and_then(RenewConfig::instructions) {
+        hint.push('\n');
+        hint.push_str(&instructions);
+    }
     Some((
         status,
         format!(

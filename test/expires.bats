@@ -112,20 +112,49 @@ EOF
 	done
 }
 
-@test "synced R2 expiry warnings include the manual token settings" {
-	write_config '' \
-		"TOKEN = { provider = \"plain\", value = \"synthetic\", sync = { provider = \"plain\", value = \"cached\" }, expires = $(days_from_today -1), renew = { type = \"cloudflare-r2\", name = \"Example storage\", bucket = \"example-assets\", permission = \"object-read-write\", ttl_days = 90 } }"
-	local command
-	for command in check list; do
-		assert_fnox_success "$command"
-		assert_output --partial 'create a new value at https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
-		assert_output --partial 'store the new value with `fnox set TOKEN`, then sync again'
-		assert_output --partial 'Fill in the R2 account token form manually:'
-		assert_output --partial 'Name: Example storage'
-		assert_output --partial 'Permission: Object Read & Write'
-		assert_output --partial 'Apply to specific buckets only: example-assets'
-		assert_output --partial 'TTL: 90 days'
-		refute_output --partial 'renew it with `fnox renew TOKEN`'
+@test "manual R2 expiry warnings include the token settings for every unsupported entry type" {
+	local fields command
+	local cases=(
+		'provider = "plain", value = "synthetic", sync = { provider = "plain", value = "cached" }'
+		'provider = "plain", value = "synthetic", read_only = true'
+		'provider = "plain", value = '\''{"key":"synthetic"}'\'', json_path = "key"'
+		'provider = "plain", value = "synthetic", line = 1'
+		'default = "synthetic"'
+	)
+	for fields in "${cases[@]}"; do
+		write_config '' \
+			"TOKEN = { $fields, expires = $(days_from_today -1), renew = { type = \"cloudflare-r2\", name = \"Example storage\", bucket = \"example-assets\", permission = \"object-read-write\", ttl_days = 90 } }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial 'create a new value at https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+			assert_output --partial 'Fill in the R2 account token form manually:'
+			assert_output --partial 'Name: Example storage'
+			assert_output --partial 'Permission: Object Read & Write'
+			assert_output --partial 'Apply to specific buckets only: example-assets'
+			assert_output --partial 'TTL: 90 days'
+			refute_output --partial 'renew it with `fnox renew TOKEN`'
+			refute_output --partial -- '--open'
+		done
+	done
+}
+
+@test "manual expiry warnings retain legacy URLs without suggesting set --open" {
+	local fields command
+	local cases=(
+		'provider = "plain", value = "synthetic", read_only = true'
+		'provider = "plain", value = '\''{"key":"synthetic"}'\'', json_path = "key"'
+		'provider = "plain", value = "synthetic", line = 1'
+		'default = "synthetic"'
+	)
+	for fields in "${cases[@]}"; do
+		write_config '' \
+			"TOKEN = { $fields, expires = $(days_from_today -1), url = \"https://example.com/create\" }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial 'create a new value at https://example.com/create;'
+			refute_output --partial -- '--open'
+			refute_output --partial 'renew it with `fnox renew TOKEN`'
+		done
 	done
 }
 
