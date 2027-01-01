@@ -73,6 +73,8 @@ impl Forge {
                 env: None,
                 header: None,
                 query: None,
+                json_pointer: None,
+                json_require: Default::default(),
                 methods: vec!["GET".to_string(), "POST".to_string()],
                 paths: paths.iter().map(|path| path.to_string()).collect(),
                 allow_encoded_slashes: false,

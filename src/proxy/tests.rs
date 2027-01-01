@@ -17,6 +17,8 @@ fn config() -> ProxyConfig {
             env: None,
             header: Some("authorization".to_string()),
             query: None,
+            json_pointer: None,
+            json_require: Default::default(),
             methods: vec!["GET".to_string()],
             paths: vec!["/repos/example/**".to_string()],
             allow_encoded_slashes: false,
@@ -35,7 +37,9 @@ fn authorize(
     headers: &mut [(String, String)],
 ) -> Result<(Vec<String>, String)> {
     let mut url = reqwest::Url::parse(&format!("https://{domain}{target}")).unwrap();
-    let injected = plan.policy.authorize(domain, method, &mut url, headers)?;
+    let injected =
+        plan.policy
+            .authorize(domain, method, &mut url, headers, &mut JsonBody::default())?;
     Ok((injected, url.to_string()))
 }
 
@@ -187,6 +191,8 @@ fn redacts_overlapping_values_without_scanning_placeholders() {
         env: None,
         header: Some("x-api-key".to_string()),
         query: None,
+        json_pointer: None,
+        json_require: Default::default(),
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
@@ -547,6 +553,8 @@ fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
         env: None,
         header: Some("x-api-key".to_string()),
         query: None,
+        json_pointer: None,
+        json_require: Default::default(),
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
@@ -588,6 +596,8 @@ fn sibling_rules_allow_any_matching_route() {
         env: None,
         header: Some("authorization".to_string()),
         query: None,
+        json_pointer: None,
+        json_require: Default::default(),
         methods: vec!["GET".to_string()],
         paths: vec!["/repos/example/pulls/**".to_string()],
         allow_encoded_slashes: false,
@@ -664,6 +674,8 @@ fn rejects_overlapping_placeholders() {
         env: None,
         header: Some("x-api-key".to_string()),
         query: None,
+        json_pointer: None,
+        json_require: Default::default(),
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
@@ -704,6 +716,8 @@ fn query_rule(domain: &str, query: &str) -> ProxyRule {
         env: None,
         header: None,
         query: Some(query.to_string()),
+        json_pointer: None,
+        json_require: Default::default(),
         methods: vec![],
         paths: vec![],
         allow_encoded_slashes: false,
@@ -1721,7 +1735,13 @@ fn a_request_refreshes_only_the_pending_secrets_it_carries() {
         let url = reqwest::Url::parse(&format!("https://api.github.com{target}")).unwrap();
         let headers = vec![("authorization".to_string(), header.to_string())];
         plan.policy
-            .sources_needed("api.github.com", method, &url, &headers)
+            .sources_needed(
+                "api.github.com",
+                method,
+                &url,
+                &headers,
+                &JsonBody::default(),
+            )
             .into_iter()
             .map(|source| source.name().to_string())
             .collect::<Vec<_>>()
@@ -1774,7 +1794,7 @@ fn a_pending_query_secret_is_found_in_its_decoded_parameter_only() {
     let needed = |target: &str, headers: &[(String, String)]| {
         let url = reqwest::Url::parse(&format!("https://api.github.com{target}")).unwrap();
         plan.policy
-            .sources_needed("api.github.com", "GET", &url, headers)
+            .sources_needed("api.github.com", "GET", &url, headers, &JsonBody::default())
             .len()
     };
     // Percent-encoded in its own parameter: authorize decodes it, so this does too
@@ -1825,6 +1845,8 @@ fn lease_rule(lease: &str, credential: Option<&str>) -> ProxyRule {
         env: None,
         header: Some("private-token".to_string()),
         query: None,
+        json_pointer: None,
+        json_require: Default::default(),
         methods: vec!["POST".to_string()],
         paths: vec!["/api/v4/projects/42/merge_requests/*/notes".to_string()],
         allow_encoded_slashes: false,
@@ -1949,11 +1971,21 @@ fn note_request() -> (reqwest::Url, Vec<(String, String)>) {
 async fn send_note(plan: &ProxyPlan) -> Result<(Vec<String>, String)> {
     let (url, mut headers) = note_request();
     plan.policy
-        .refresh_pending("forge.example.com", "POST", &url, &headers)
+        .refresh_pending(
+            "forge.example.com",
+            "POST",
+            &url,
+            &headers,
+            &JsonBody::default(),
+        )
         .await;
-    let injected =
-        plan.policy
-            .authorize("forge.example.com", "POST", &mut url.clone(), &mut headers)?;
+    let injected = plan.policy.authorize(
+        "forge.example.com",
+        "POST",
+        &mut url.clone(),
+        &mut headers,
+        &mut JsonBody::default(),
+    )?;
     Ok((injected, headers[0].1.clone()))
 }
 
@@ -2576,9 +2608,13 @@ fn a_pending_secret_is_found_inside_a_basic_login() {
     let plan = pending_plan();
     let url = reqwest::Url::parse("https://api.github.com/repos/example/fnox").unwrap();
     let mut headers = login_headers("me:ghp_placeholder");
-    let needed = plan
-        .policy
-        .sources_needed("api.github.com", "GET", &url, &headers);
+    let needed = plan.policy.sources_needed(
+        "api.github.com",
+        "GET",
+        &url,
+        &headers,
+        &JsonBody::default(),
+    );
     assert_eq!(needed, [&Source::secret("GITHUB_TOKEN")]);
     let error = authorize(
         &plan,
@@ -2646,6 +2682,7 @@ fn redacts_overlapping_matches_whole() {
         value: value.as_bytes().to_vec(),
         placeholder: placeholder.as_bytes().to_vec(),
         lenient: false,
+        json: false,
     };
     let redactions = [
         redaction("overlapped", "[A]"),
@@ -2732,6 +2769,7 @@ fn redacts_long_runs_of_a_repeated_value_quickly() {
         value: vec![b'a'; 1024],
         placeholder: b"[A]".to_vec(),
         lenient: true,
+        json: false,
     }];
     let started = std::time::Instant::now();
     let redacted = redact_bytes(&vec![b'a'; 65536], &redactions);

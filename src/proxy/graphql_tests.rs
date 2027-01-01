@@ -26,7 +26,7 @@ placeholder = "placeholder"
 domain = "localhost"
 "#;
 
-fn config(rules: &str) -> ProxyConfig {
+pub(super) fn config(rules: &str) -> ProxyConfig {
     let text = format!("audit = false\nallow_private = [\"127.0.0.1\", \"::1\"]\n{rules}");
     toml_edit::de::from_str(&text).unwrap()
 }
@@ -38,14 +38,14 @@ fn plan(rules: &str) -> Result<ProxyPlan> {
 }
 
 /// What the client got, and the head and body that reached the server, if any
-struct Outcome {
-    response: String,
-    received: Option<(String, Vec<u8>)>,
+pub(super) struct Outcome {
+    pub(super) response: String,
+    pub(super) received: Option<(String, Vec<u8>)>,
 }
 
 impl Outcome {
     #[track_caller]
-    fn refused(&self, status: u16, reason: &str) {
+    pub(super) fn refused(&self, status: u16, reason: &str) {
         let line = format!("HTTP/1.1 {status} ");
         assert!(self.response.starts_with(&line), "{}", self.response);
         assert!(self.response.contains(reason), "{}", self.response);
@@ -66,10 +66,19 @@ impl Outcome {
 
 /// Sends `request` through a proxy with `rules`, as `fnox proxy run` does
 async fn exchange(rules: &str, request: &[u8]) -> Outcome {
+    exchange_with(plan(rules).unwrap(), request, |_| b"ok".to_vec()).await
+}
+
+/// Sends `request` through the proxy of `plan` to a server that answers a
+/// request body with what `answer` makes of it
+pub(super) async fn exchange_with(
+    mut plan: ProxyPlan,
+    request: &[u8],
+    answer: fn(&[u8]) -> Vec<u8>,
+) -> Outcome {
     let authority = CertificateAuthority::new().unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(authority.server_config("localhost").unwrap()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut plan = plan(rules).unwrap();
     connect_to(&mut plan, listener.local_addr().unwrap(), &authority);
     let mut upstream = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
@@ -84,8 +93,13 @@ async fn exchange(rules: &str, request: &[u8]) -> Outcome {
             .map_or(0, |(_, rest)| rest.lines().next().unwrap().parse().unwrap());
         let mut body = vec![0; length];
         stream.read_exact(&mut body).await.unwrap();
-        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
-        stream.write_all(answer).await.unwrap();
+        let answer = answer(&body);
+        let status = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+            answer.len()
+        );
+        stream.write_all(status.as_bytes()).await.unwrap();
+        stream.write_all(&answer).await.unwrap();
         stream.flush().await.unwrap();
         (head, body)
     });
@@ -131,7 +145,10 @@ fn document(text: &str) -> Vec<u8> {
 fn check(body: &[u8]) -> std::result::Result<Vec<String>, String> {
     let plan = plan(RULE).unwrap();
     let url = reqwest::Url::parse("https://localhost/graphql").unwrap();
-    let limits = plan.policy.graphql_limits("localhost", &url, &[]).unwrap();
+    let limits = plan
+        .policy
+        .graphql_limits("localhost", "POST", &url, &[])
+        .unwrap();
     limits
         .check_body(body)
         .map(|operations| operations.labels())
@@ -627,7 +644,10 @@ fn the_log_names_a_limited_number_of_operations() {
     let rules = RULE.replace("\"viewer\"", "\"*\"");
     let plan = plan(&rules).unwrap();
     let url = reqwest::Url::parse("https://localhost/graphql").unwrap();
-    let limits = plan.policy.graphql_limits("localhost", &url, &[]).unwrap();
+    let limits = plan
+        .policy
+        .graphql_limits("localhost", "POST", &url, &[])
+        .unwrap();
     let mut text = format!("{{ {} viewer viewer ", "a".repeat(10_000));
     for index in 0..100 {
         text += &format!("f{index} ");

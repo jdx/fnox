@@ -2827,12 +2827,23 @@
           "type": ["string", "null"]
         },
         "header": {
-          "description": "Case-insensitive HTTP header in which placeholder substitution is\nallowed. Defaults to `authorization` unless `query` is set.",
+          "description": "Case-insensitive HTTP header in which placeholder substitution is\nallowed. Defaults to `authorization` unless `query` or `json_pointer`\nis set.",
           "type": ["string", "null"]
         },
         "query": {
           "description": "Query parameter in which placeholder substitution is allowed, instead\nof a header. Mutually exclusive with `header`.",
           "type": ["string", "null"]
+        },
+        "json_pointer": {
+          "description": "JSON Pointer (RFC 6901) to the string in a JSON request body that is\nreplaced, instead of a header, such as `/DEPLOY_TOKEN/value`. Needs\n`methods` and `paths`. Every request that they match is refused unless\nthis string is exactly the placeholder.",
+          "type": ["string", "null"]
+        },
+        "json_require": {
+          "description": "Values that other fields of the JSON body must have, by JSON Pointer,\nsuch as `{ \"/DEPLOY_TOKEN/is_secret\" = true }`. Needs `json_pointer`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ProxyJsonValue"
+          }
         },
         "methods": {
           "description": "Allowed HTTP methods. An empty list allows every method.",
@@ -2885,6 +2896,21 @@
         },
         {
           "required": ["lease"]
+        }
+      ]
+    },
+    "ProxyJsonValue": {
+      "description": "A value that a proxy rule requires in a JSON body",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "type": "string"
         }
       ]
     },

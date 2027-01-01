@@ -187,9 +187,62 @@ query = "key"
 methods = ["GET"]
 ```
 
-A request to `https://maps.example.com/geocode?q=Paris&key=<placeholder>` is sent upstream with the real value in `key`, percent-encoded. A rule substitutes in one place: set `query` or `header`, not both. The placeholder is refused if it shows up anywhere else, such as another parameter, the path, or a header, or if it appears more than once.
+A request to `https://maps.example.com/geocode?q=Paris&key=<placeholder>` is sent upstream with the real value in `key`, percent-encoded. A rule substitutes in one place: set only one of `query`, `header`, and [`json_pointer`](#secrets-in-a-json-body). The placeholder is refused if it shows up anywhere else, such as another parameter, the path, or a header, or if it appears more than once.
 
 Query strings often end up in server logs and in `Location` headers, so prefer a header when the API accepts one. fnox redacts both the raw and the percent-encoded form of a query secret if a response echoes it.
+
+### Secrets in a JSON body
+
+Some APIs take your access token in a header and a second secret in the request body. One is an API that sets the secret variables of a build. Use `json_pointer` to name the one field that gets the real value:
+
+```toml
+[[proxy.rules]]
+secret = "DEPLOY_TOKEN"
+domain = "api.example.org"
+methods = ["PATCH"]
+paths = ["/builds/example/environment_variables"]
+json_pointer = "/DEPLOY_TOKEN/value"
+json_require = { "/DEPLOY_TOKEN/is_secret" = true }
+```
+
+The command sends this body, with the placeholder from its environment:
+
+```json
+{ "DEPLOY_TOKEN": { "value": "fnox_proxy_…", "is_secret": true } }
+```
+
+fnox checks the whole body, replaces that string with the real value, escaped for JSON, and sends the rest exactly as it was. The access token in the header needs a [header rule](#write-rules) of its own.
+
+- **`json_pointer`** is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901): the keys on the way to the field, each after a `/`. In a key, write `~` as `~0` and `/` as `~1`. A number is a position in an array, starting at 0, so `/vars/0/value` is the `value` of the first entry. There are no wildcards.
+- **`json_require`** lists other fields and the exact value each must have: a string, an integer, `true`, or `false`. `1` doesn't match `1.0` or `"1"`.
+- **`methods` and `paths` are required**, because a request for another resource could store the secret somewhere else.
+- **Leases work too**, with `lease` instead of `secret`.
+
+**Every request that matches the rule's `domain`, `methods`, and `paths` must fit the rule**, even one without a placeholder that another rule would allow. Otherwise the command could first store the secret and then send only `"is_secret": false`. If several such rules match, the request must fill in the field of each one.
+
+fnox refuses these requests before it uses a credential, and the server receives nothing:
+
+- The field is missing, isn't a string, or is anything but exactly the placeholder. `"Bearer <placeholder>"` is refused too.
+- A field in `json_require` is missing or has another value.
+- A placeholder for the same domain is anywhere else in the body, or the same placeholder is also in a header or the query string.
+- The body has a key twice, or, on the way to a field that the rule names, another key that a server could take for the same one, such as `Is_Secret` or `isSecret` for `is_secret`.
+- The body isn't one JSON object sent as `application/json`: forms, compressed bodies, other JSON types such as `application/merge-patch+json`, and batches in an array.
+- The body is over 1 MiB, or `max_body_bytes` if that is smaller.
+- An `X-Original-URL` or `X-Rewrite-URL` header names another path.
+
+Requests that no such rule matches are still passed on as they arrive. A checksum or signature of the body that the client sends along no longer fits after the replacement.
+
+With [`graphql`](#graphql-operations), the field must be a variable, such as `/variables/input/token`. The command chooses what the document does with the variable, so it could put the secret into a comment if the rule allows that mutation. To allow just one document, require its exact text: `json_require = { "/query" = "mutation…" }`.
+
+::: warning A stored secret can be read again
+A header is used for one request, but what is sent in a body is often kept. fnox controls only where the value goes, not what the server does with it afterwards. Before you add such a rule, check that the command can't get the value back:
+
+- **From the API.** A rule that lets the command read the resource shows it any value stored in a readable field. Require the setting that makes it secret, and check that no other request your rules allow can change it, such as one with another method, on another path, or with the same path written differently (`//builds/…`, a `/` at the end). Header rules for this API should have narrow `paths` too.
+- **From what uses it.** A build that the command can change can print its variables or send them somewhere.
+- **From the other fields.** The command chooses everything that `json_require` doesn't name, such as a webhook address in the same body.
+
+If the server sends the value back through the proxy, fnox replaces it with the placeholder, also if it is escaped for JSON in another way. It doesn't recognize a part of the value, or one that is encoded differently, such as in Base64 or as JSON inside a JSON string.
+:::
 
 ### Basic logins
 
@@ -285,7 +338,7 @@ The command gets a placeholder in `GITLAB_TOKEN`, the variable the lease produce
 - **Minting.** fnox resolves the lease's parent credential at startup and refuses to start if it is missing. It mints the lease the first time a matching request carries the placeholder, so a session that never uses it creates nothing. Concurrent requests share one lease. fnox mints a replacement 5 minutes before the lease expires, or after three quarters of its lifetime for a shorter lease; the old value stays redacted from responses. The proxy drops an expired GitHub App token from memory at the first renewal at least 15 minutes after it expired, or when it stops, so a proxy that runs for weeks doesn't collect them. The encrypted copy in fnox's lease ledger is cleaned up separately.
 - **Failures.** If minting the first lease fails, the request is refused, and a request at least 10 seconds later tries again. If a renewal fails, requests keep getting the current lease until it expires, and later requests try the renewal again. A backend's own error stays in fnox's log, because it can quote a parent credential (a `command` lease's stderr, for example). fnox removes the values it knows are parent credentials: the secrets the lease reads, and the variables a backend reads from fnox's environment. It can't know which other variables a `command` lease's script reads. Minting or revoking a lease may take 30 seconds, or a `command` lease's own `timeout` plus 5 seconds if that is longer. Encrypting a new lease's credentials for the ledger adds up to 5 more seconds; the ledger itself is written in the background, so a locked ledger doesn't hold up requests. At shutdown, fnox revokes all its leases at once, so it waits for the slowest backend, then up to 5 seconds more for the ledger to catch up. A lease it could neither revoke nor record by then is named in a warning, so you can revoke it in the service. A lease that has already expired is never injected.
 - **Revocation.** When the command exits, including after fnox passes it a `SIGTERM`, `SIGHUP`, or an interrupt sent to fnox without a terminal, fnox revokes every lease it minted, for backends that support revocation, except GitHub App tokens that expired long ago. Minted leases are recorded in the [lease ledger](/guide/leases#how-caching-works), so `fnox lease list` shows them and `fnox lease revoke` can retry one that fnox couldn't revoke, for example because fnox was killed. When the default provider can encrypt, such as `age`, the ledger keeps the lease's credentials encrypted for that purpose only; backends such as GitHub App revoke a token by authenticating with it, so without them a later `fnox lease revoke` can only mark the lease revoked locally. `fnox exec` never reuses these credentials, and the proxy never reuses a lease that `fnox exec` cached, because that value has been in a command's environment.
-- **Choosing a credential.** A lease that produces several variables, such as a Vault lease with an `env_map`, needs `credential = "NAME"` on the rule to pick one. So does a `command` lease, whose variables aren't known until it runs. A `command` lease may read any secret, so fnox removes every secret from the command's environment, but it can't tell which other variables the script reads: a parent credential the script takes from your shell's environment instead of a secret is still in the command's environment. `aws-sts` leases can't be used: their credentials sign requests instead of being sent in a header or query parameter.
+- **Choosing a credential.** A lease that produces several variables, such as a Vault lease with an `env_map`, needs `credential = "NAME"` on the rule to pick one. So does a `command` lease, whose variables aren't known until it runs. A `command` lease may read any secret, so fnox removes every secret from the command's environment, but it can't tell which other variables the script reads: a parent credential the script takes from your shell's environment instead of a secret is still in the command's environment. `aws-sts` leases can't be used: their credentials sign requests instead of being sent in a request.
 
 ### Secrets that aren't set yet
 
@@ -336,7 +389,7 @@ fnox proxy rules
 1. fnox blocks other processes from reading its memory, then resolves the secrets named in rules, the parent credentials of the leases named in rules, and anything their providers need. A secret without a value stays [pending](#secrets-that-aren-t-set-yet). A lease is minted when a request first needs it.
 2. It starts a proxy on `127.0.0.1` with a temporary certificate authority and a random password for this session.
 3. It starts the command with placeholders, `HTTPS_PROXY` (with the password in the URL), and the CA file in the standard environment variables.
-4. For each request, fnox checks the proxy password, verifies the real server's TLS certificate, and substitutes the placeholder only if domain, method, path, and the header or query parameter all match a rule.
+4. For each request, fnox checks the proxy password, verifies the real server's TLS certificate, and substitutes the placeholder only if domain, method, path, and the header, query parameter, or JSON field all match a rule.
 5. If a response echoes a real secret back, fnox replaces it with the placeholder.
 6. When the command exits, fnox stops the proxy, revokes the leases it minted, and deletes the CA file. The CA's private key never leaves fnox's memory, and real values go only to the matched service, over TLS, never to the child.
 
@@ -376,9 +429,9 @@ With strict egress, the destination host must also be in `allow_domains`, so lis
 
 ## Limits
 
-- Substitution happens in one HTTP header or one query parameter per rule. A header can hold a [Basic login](#basic-logins), but fnox looks inside no other encoding. Request bodies and the URL path are never rewritten.
+- Substitution happens in one HTTP header, one query parameter, or [one string of a JSON body](#secrets-in-a-json-body) per rule. A header can hold a [Basic login](#basic-logins), but fnox looks inside no other encoding. Other request bodies, such as forms, and the URL path are never rewritten.
 - Matched hosts must use HTTPS on port 443. Plain `http://` requests are refused.
-- Intercepted traffic uses HTTP/1.1. Request bodies can have a `Content-Length` or be chunked. They are passed on as they arrive, not held in memory (except for [GraphQL rules](#graphql-operations)), and have no size limit unless you set `max_body_bytes` under `[proxy]`. A request over the limit gets `413 Content Too Large`; if it is chunked, the server may already have received the start of it, but never a complete request. If the server has already begun to answer by then, the client gets that answer instead, and the rest of the upload is dropped. HTTP trailers are dropped. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
+- Intercepted traffic uses HTTP/1.1. Request bodies can have a `Content-Length` or be chunked. They are passed on as they arrive, not held in memory (except for [GraphQL rules](#graphql-operations) and [JSON fields](#secrets-in-a-json-body)), and have no size limit unless you set `max_body_bytes` under `[proxy]`. A request over the limit gets `413 Content Too Large`; if it is chunked, the server may already have received the start of it, but never a complete request. If the server has already begun to answer by then, the client gets that answer instead, and the rest of the upload is dropped. HTTP trailers are dropped. Responses are streamed to the client as they arrive, with secret values redacted on the way, so streaming APIs such as server-sent events work and responses have no size limit.
 - Domains are exact, except for a leading `*.` that matches one subdomain label.
 - The program must honor the standard proxy and CA environment variables.
 
@@ -415,7 +468,7 @@ fnox proxy run -- your-client https://api.example.com/
 fnox audit --command proxy
 ```
 
-`injected=["GITHUB_TOKEN"]` means the placeholder was substituted. `injected=[]` with a `proxied request` line means the request arrived but didn't carry a placeholder in the allowed header or parameter. A `refused request` line gives the `reason`: for example, the destination has no rule, the route or method doesn't match, the address isn't public, or the client didn't send the proxy password (a client that strips credentials from proxy URLs fails this way).
+`injected=["GITHUB_TOKEN"]` means the placeholder was substituted. `injected=[]` with a `proxied request` line means the request arrived but didn't carry a placeholder in the allowed header, parameter, or field. A `refused request` line gives the `reason`: for example, the destination has no rule, the route or method doesn't match, the address isn't public, or the client didn't send the proxy password (a client that strips credentials from proxy URLs fails this way).
 
 Uninspected tunnels (`allow_domains` and permissive egress) aren't logged. A missing audit line is not proof that the client bypassed the proxy: it is also absent when `audit = false` and when the client rejected the proxy's CA and never sent a request. Check the client's own connection errors first, make sure `audit` is on, and run with `RUST_LOG=fnox::proxy=debug` if you need more detail (with the audit log on, this also prints the lines on stderr).
 

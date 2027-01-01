@@ -95,9 +95,19 @@ async fn send(plan: &ProxyPlan, domain: &str, path: &str, placeholder: &str) -> 
     let policy = plan.policy.reloaded().await.unwrap();
     let mut url = reqwest::Url::parse(&format!("https://{domain}{path}")).unwrap();
     let mut headers = vec![("authorization".to_string(), placeholder.to_string())];
-    policy.refresh_pending(domain, "GET", &url, &headers).await;
     policy
-        .while_current(|| policy.authorize(domain, "GET", &mut url, &mut headers))
+        .refresh_pending(domain, "GET", &url, &headers, &JsonBody::default())
+        .await;
+    policy
+        .while_current(|| {
+            policy.authorize(
+                domain,
+                "GET",
+                &mut url,
+                &mut headers,
+                &mut JsonBody::default(),
+            )
+        })
         .expect("nothing replaces the policy meanwhile")?;
     Ok(headers.remove(0).1)
 }

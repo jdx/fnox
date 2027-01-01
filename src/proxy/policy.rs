@@ -60,13 +60,16 @@ pub(super) enum Target {
     Header(String),
     /// Decoded, case-sensitive query parameter name.
     Query(String),
+    /// JSON Pointer to a string in the body. See `json.rs`.
+    Json(String),
 }
 
 impl Target {
     pub(super) fn for_rule(rule: &ProxyRule) -> Self {
-        match &rule.query {
-            Some(name) => Self::Query(name.clone()),
-            None => Self::Header(
+        match (&rule.query, &rule.json_pointer) {
+            (Some(name), _) => Self::Query(name.clone()),
+            (None, Some(pointer)) => Self::Json(pointer.clone()),
+            (None, None) => Self::Header(
                 rule.header
                     .as_deref()
                     .unwrap_or(DEFAULT_HEADER)
@@ -81,6 +84,7 @@ pub fn target_label(rule: &ProxyRule) -> String {
     match Target::for_rule(rule) {
         Target::Header(name) => format!("header={name}"),
         Target::Query(name) => format!("query={name}"),
+        Target::Json(pointer) => format!("json_pointer={}", pointer.escape_debug()),
     }
 }
 
@@ -105,6 +109,7 @@ pub(super) struct PreparedRule {
     pub(super) paths: Option<GlobSet>,
     pub(super) allow_encoded_slashes: bool,
     pub(super) graphql: Option<GraphqlLimit>,
+    pub(super) json: Option<JsonField>,
     pub(super) placeholder: String,
 }
 
@@ -220,11 +225,22 @@ pub(super) struct Redaction {
     /// subset of bytes escaped) and `+` for a space, as a server may echo a
     /// query secret back in a `Location` header or body.
     pub(super) lenient: bool,
+    /// Also match the value with any JSON escapes
+    pub(super) json: bool,
 }
 
 impl Redaction {
     /// Length of the input prefix that spells this redaction's value, if any.
     pub(super) fn match_len(&self, input: &[u8]) -> Option<usize> {
+        let json = match self.json.then(|| match_json(&self.value, input)) {
+            Some(JsonMatch::Full(length)) => Some(length),
+            _ => None,
+        };
+        self.match_text(input).max(json)
+    }
+
+    /// [`Self::match_len`] without JSON escapes
+    fn match_text(&self, input: &[u8]) -> Option<usize> {
         let as_is = input.starts_with(&self.value).then_some(self.value.len());
         // Without a `%`, text that spells the value as it is has no other
         // reading, so the slower search is not needed.
@@ -235,9 +251,11 @@ impl Redaction {
     }
 
     /// The most input bytes a match can span: a lenient match may write
-    /// every value byte as a three-byte `%XX` escape.
+    /// every value byte as a three-byte `%XX` escape, and JSON as `\u00XX`.
     pub(super) fn max_match_len(&self) -> usize {
-        if self.lenient {
+        if self.json {
+            self.value.len() * 6
+        } else if self.lenient {
             self.value.len() * 3
         } else {
             self.value.len()
@@ -248,6 +266,9 @@ impl Redaction {
     /// end of `input` before the value is complete, so more input could
     /// still decide the match.
     pub(super) fn needs_more(&self, input: &[u8]) -> bool {
+        if self.json && match_json(&self.value, input) == JsonMatch::Partial {
+            return true;
+        }
         if !self.lenient {
             return input.len() < self.value.len() && self.value.starts_with(input);
         }
@@ -346,10 +367,11 @@ impl ProxyPolicy {
         method: &str,
         url: &reqwest::Url,
         headers: &[(String, String)],
+        body: &JsonBody,
     ) {
         let mut secrets = Vec::new();
         let mut leases = Vec::new();
-        for source in self.sources_needed(domain, method, url, headers) {
+        for source in self.sources_needed(domain, method, url, headers, body) {
             match source {
                 Source::Secret(secret) => secrets.push(secret.as_str()),
                 Source::Lease { lease, .. } => leases.push(lease.as_str()),
@@ -364,7 +386,7 @@ impl ProxyPolicy {
     }
 
     /// The sources of rules whose domain and route match a request and whose
-    /// placeholder it carries in the rule's own header or query parameter,
+    /// placeholder it carries in the rule's own header, query parameter or field,
     /// read the way [`Self::authorize`] reads them (query values decoded)
     pub(super) fn sources_needed(
         &self,
@@ -372,6 +394,7 @@ impl ProxyPolicy {
         method: &str,
         url: &reqwest::Url,
         headers: &[(String, String)],
+        body: &JsonBody,
     ) -> Vec<&Source> {
         let path = url.path();
         let query = QuerySegments::parse(url.query());
@@ -381,7 +404,9 @@ impl ProxyPolicy {
                 domain_matches(&rule.domain, domain)
                     && rule.route_matches(method, path)
                     // `authorize` refuses a placeholder that appears more than once
-                    && Occurrences::count(&rule.placeholder, headers, path, &query).total == 1
+                    && Occurrences::count(&rule.placeholder, headers, path, &query).total
+                        + body.occurrences(&rule.placeholder)
+                        == 1
                     && match &rule.target {
                         Target::Header(name) => headers.iter().any(|(header, value)| {
                             header.eq_ignore_ascii_case(name)
@@ -390,6 +415,7 @@ impl ProxyPolicy {
                         Target::Query(name) => query
                             .param_containing(&rule.placeholder)
                             .is_some_and(|param| param == *name),
+                        Target::Json(_) => body.occurrences(&rule.placeholder) == 1,
                     }
             })
             .map(|rule| &rule.source)
@@ -611,12 +637,15 @@ impl ProxyPolicy {
         }
     }
 
+    /// Replaces the placeholders in a request, all of them or none. `body` has
+    /// passed [`JsonFields::check_body`] with these rules.
     pub(super) fn authorize(
         &self,
         domain: &str,
         method: &str,
         url: &mut reqwest::Url,
         headers: &mut [(String, String)],
+        body: &mut JsonBody,
     ) -> Result<Vec<String>> {
         let path = url.path().to_string();
         let domain_rules: Vec<_> = self
@@ -662,6 +691,7 @@ impl ProxyPolicy {
         let mut edits: Vec<Vec<HeaderEdit>> = headers.iter().map(|_| Vec::new()).collect();
         let query = QuerySegments::parse(url.query());
         let mut query_edits: Vec<Vec<Edit>> = query.raw.iter().map(|_| Vec::new()).collect();
+        let mut body_values = Vec::new();
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
@@ -670,8 +700,10 @@ impl ProxyPolicy {
             let Occurrences {
                 in_headers,
                 in_path,
-                total: occurrences,
+                total: in_head,
             } = Occurrences::count(&rule.placeholder, headers, &path, &query);
+            let in_body = body.occurrences(&rule.placeholder);
+            let occurrences = in_head + in_body;
             if occurrences == 0 {
                 continue;
             }
@@ -771,6 +803,8 @@ impl ProxyPolicy {
                     return Err(overlap());
                 }
                 edits[index].push(new);
+            } else if in_body > 0 {
+                body_values.push((rule.placeholder.as_str(), value()?));
             } else {
                 let (index, name, at) = query.place(&rule.placeholder).ok_or_else(outside)?;
                 if !allows(&|target| matches!(target, Target::Query(allowed) if *allowed == name)) {
@@ -805,6 +839,9 @@ impl ProxyPolicy {
         }
         if query_edits.iter().any(|edits| !edits.is_empty()) {
             url.set_query(Some(&query.edited(query_edits)));
+        }
+        if !body_values.is_empty() {
+            body.fill(&body_values);
         }
         Ok(injected)
     }

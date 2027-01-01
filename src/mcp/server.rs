@@ -282,6 +282,8 @@ mod tests {
                 env: None,
                 header: None,
                 query: None,
+                json_pointer: None,
+                json_require: Default::default(),
                 methods: vec![],
                 paths: vec![],
                 allow_encoded_slashes: false,

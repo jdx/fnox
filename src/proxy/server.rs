@@ -525,9 +525,22 @@ where
         return refuse(stream, (!waits).then_some(body), &path, &error.to_string()).await;
     }
     // Before a lease is minted or a credential is used for the request
-    let mut checked = None;
-    if let Some(limits) = policy.graphql_limits(domain, &url, &request.headers) {
-        if let Err(reason) = limits.check_head(&request.method, &url, &request.headers) {
+    let limits = policy.graphql_limits(domain, &request.method, &url, &request.headers);
+    let fields = policy.json_fields(domain, &request.method, &path);
+    let holds_body = limits.is_some() || fields.is_some();
+    let mut checked_body = JsonBody::default();
+    let mut graphql = Vec::new();
+    if holds_body {
+        let head = limits
+            .as_ref()
+            .map_or(Ok(()), |limits| {
+                limits.check_head(&request.method, &url, &request.headers)
+            })
+            .and_then(|()| match &fields {
+                Some(fields) => fields.check_head(&request.headers, limits.is_some()),
+                None => Ok(()),
+            });
+        if let Err(reason) = head {
             return refuse(stream, (!waits).then_some(body), &path, &reason).await;
         }
         if std::mem::take(&mut waits) {
@@ -537,30 +550,51 @@ where
         let bytes = match body.read_all().await {
             Ok(bytes) => bytes,
             Err(error) => {
-                let reason = format!("GraphQL request can't be checked: {error}");
+                let reason = match &fields {
+                    Some(fields) => fields.refusal(&error.to_string()),
+                    None => format!("GraphQL request can't be checked: {error}"),
+                };
                 policy.audit_refused(&request.method, domain, Some(&path), &reason, served);
                 return reject(stream, Some(body), error.status(), &reason).await;
             }
         };
-        match limits.check_body(&bytes) {
-            Ok(operations) => checked = Some((bytes, operations.labels())),
+        let result = limits
+            .map_or(Ok(Vec::new()), |limits| {
+                limits
+                    .check_body(&bytes)
+                    .map(|operations| operations.labels())
+            })
+            .and_then(|operations| {
+                let body = match &fields {
+                    Some(fields) => fields.check_body(bytes)?,
+                    None => JsonBody::unchanged(bytes),
+                };
+                Ok((body, operations))
+            });
+        match result {
+            Ok(result) => (checked_body, graphql) = result,
             Err(reason) => return refuse(stream, (!waits).then_some(body), &path, &reason).await,
         }
     }
-    let (checked_body, graphql) = checked.unzip();
-    let graphql = graphql.unwrap_or_default();
     let mut headers = request.headers.clone();
     let original_url = url.clone();
     policy
-        .refresh_pending(domain, &request.method, &url, &headers)
+        .refresh_pending(domain, &request.method, &url, &headers, &checked_body)
         .await;
     // `fnox proxy serve` has no tunnels: it forwards these without credentials
     let injected = if served.is_some() && !policy.has_domain(domain) && policy.allows_tunnel(domain)
     {
         Vec::new()
     } else {
-        let authorized = policy
-            .while_current(|| policy.authorize(domain, &request.method, &mut url, &mut headers));
+        let authorized = policy.while_current(|| {
+            policy.authorize(
+                domain,
+                &request.method,
+                &mut url,
+                &mut headers,
+                &mut checked_body,
+            )
+        });
         let Some(authorized) = authorized else {
             let reason = "the proxy's rules changed while this request waited; retry it";
             policy.audit_refused(&request.method, domain, Some(&path), reason, served);
@@ -618,9 +652,9 @@ where
         outbound = outbound.header(&name, &value);
     }
     let (upstream, pieces) = streamed_body();
-    outbound = if let Some(bytes) = checked_body {
-        // Exactly what was checked. Nothing is left in `body` to pass on.
-        outbound.body(bytes)
+    outbound = if holds_body {
+        // What was checked, with its length. Nothing is left in `body` to pass on.
+        outbound.body(checked_body.bytes)
     } else if framing == BodyFraming::Length(0) {
         outbound.body(Vec::new())
     } else {

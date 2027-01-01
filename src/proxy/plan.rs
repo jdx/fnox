@@ -319,6 +319,7 @@ pub(super) fn prepare_rules(
             paths: compile_paths(&rule.paths)?,
             allow_encoded_slashes: rule.allow_encoded_slashes,
             graphql: GraphqlLimit::for_rule(rule)?,
+            json: JsonField::for_rule(rule)?,
             placeholder,
         });
     }
@@ -348,6 +349,7 @@ pub(super) fn prepare_rules(
             source: rule.source.clone(),
             placeholder: rule.placeholder.clone(),
             lenient: matches!(rule.target, Target::Query(_)),
+            json: rule.json.is_some(),
             header: matches!(rule.target, Target::Header(_)),
         })
         .collect();
@@ -478,6 +480,12 @@ pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
             rule.name()
         )));
     }
+    if rule.json_pointer.is_some() && (rule.header.is_some() || rule.query.is_some()) {
+        return Err(proxy_error(format!(
+            "rule for '{}' sets json_pointer and a header or query; choose one",
+            rule.name()
+        )));
+    }
     if let Some(header) = &rule.header
         && (header.trim().is_empty()
             || !header
@@ -507,6 +515,7 @@ pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
     }
     compile_paths(&rule.paths)?;
     GraphqlLimit::for_rule(rule)?;
+    JsonField::for_rule(rule)?;
     Ok(())
 }
 
