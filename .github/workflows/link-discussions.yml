@@ -17,40 +17,10 @@ concurrency:
 permissions: {}
 
 jobs:
-  find-pull-request:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      number: ${{ steps.find.outputs.number }}
-    steps:
-      - id: find
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # GitHub can take a moment to associate a new commit with its pull
-        # request. A commit pushed without one leaves the number empty.
-        run: |
-          for attempt in 1 2 3 4 5; do
-            number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-              --jq "map(select(.merged_at and .merge_commit_sha == \"$GITHUB_SHA\" and .base.ref == \"$GITHUB_REF_NAME\")) | .[0].number // empty")
-            if [[ -n "$number" || "$attempt" == 5 ]]; then
-              break
-            fi
-            sleep 10
-          done
-          echo "Pull request: ${number:-none}"
-          echo "number=$number" >>"$GITHUB_OUTPUT"
-
   link-discussions:
-    needs: find-pull-request
-    if: needs.find-pull-request.outputs.number != ''
     permissions:
       contents: read
       issues: read
       pull-requests: read
       discussions: write
-    uses: jdx/workflows/.github/workflows/link-discussions.yml@70c416727cc1ecd495dfc01330b7c7a120ea0e03 # v1.5.0
-    with:
-      pr_number: ${{ fromJSON(needs.find-pull-request.outputs.number || '0') }}
+    uses: jdx/workflows/.github/workflows/link-discussions.yml@v1
