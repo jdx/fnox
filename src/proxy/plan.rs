@@ -287,6 +287,16 @@ pub(super) fn prepare_rules(
             }
         };
 
+        // It takes the value's place in a JSON response as it is
+        if rule.json_pointer.is_some()
+            && placeholder.contains(|c: char| matches!(c, '"' | '\\') || c.is_control())
+        {
+            return Err(proxy_error(format!(
+                "placeholder for '{}' cannot have a quote, backslash, or control character, because a rule with json_pointer uses it",
+                source.name()
+            )));
+        }
+
         let env_name = rule.env.as_deref().unwrap_or(&default_env);
         check_env_name(rule, env_name)?;
         if !config.without_command

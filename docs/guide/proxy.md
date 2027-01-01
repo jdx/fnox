@@ -217,6 +217,7 @@ fnox checks the whole body, replaces that string with the real value, escaped fo
 - **`json_require`** lists other fields and the exact value each must have: a string, an integer, `true`, or `false`. `1` doesn't match `1.0` or `"1"`.
 - **`methods` and `paths` are required**, because a request for another resource could store the secret somewhere else.
 - **Leases work too**, with `lease` instead of `secret`.
+- **A `placeholder` you set yourself** can't have a quote, a backslash, or a control character.
 
 **Every request that matches the rule's `domain`, `methods`, and `paths` must fit the rule**, even one without a placeholder that another rule would allow. Otherwise the command could first store the secret and then send only `"is_secret": false`. If several such rules match, the request must fill in the field of each one.
 

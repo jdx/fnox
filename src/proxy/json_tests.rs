@@ -790,3 +790,19 @@ async fn nothing_is_minted_for_a_request_that_is_refused_for_another_placeholder
         assert_eq!(backend.mints(), 0);
     }
 }
+
+#[test]
+fn a_placeholder_that_json_would_escape_is_an_error() {
+    let header = "[[rules]]\nsecret = \"TOKEN\"\nplaceholder = 'a\"b'\ndomain = \"localhost\"\n";
+    assert!(plan_with(header, "real-token").is_ok());
+    let inherits = RULE.replace("placeholder = \"placeholder\"\n", "");
+    for rules in [
+        RULE.replace("\"placeholder\"", "'a\"b'"),
+        RULE.replace("\"placeholder\"", r"'a\b'"),
+        RULE.replace("\"placeholder\"", r#""a\nb""#),
+        format!("{header}{inherits}"),
+    ] {
+        let error = plan_with(&rules, "real-token").err().unwrap().to_string();
+        assert!(error.contains("cannot have a quote"), "{error}");
+    }
+}
