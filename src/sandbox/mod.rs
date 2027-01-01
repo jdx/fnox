@@ -1370,11 +1370,12 @@ fn holds_git_metadata(dir: &Path) -> bool {
         .any(|name| is_file_or_link(&dir.join(name)))
 }
 
-/// The Git directory that `path` is in, if it is one of [`GIT_CODE_PATHS`].
+/// The Git directory that `path` is in, if it protects code or the submodule store.
 #[cfg(target_os = "linux")]
 fn git_dir_of(path: &Path) -> Option<&Path> {
     let name = path.file_name()?;
-    (in_git(path) && GIT_CODE_PATHS.iter().any(|code| name == *code)).then(|| path.parent())?
+    (in_git(path) && (name == "modules" || GIT_CODE_PATHS.iter().any(|code| name == *code)))
+        .then(|| path.parent())?
 }
 
 fn is_file_or_link(path: &Path) -> bool {
