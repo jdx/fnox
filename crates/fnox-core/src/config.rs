@@ -1536,6 +1536,19 @@ impl Config {
                     .provider_layers_mut()
                     .for_each(ProviderLayer::mark_global);
             }
+            // This file's `[proxy]` replaces the imported one, but both belong
+            // to the user, so the exceptions for single projects add up.
+            if let (Some(proxy), Some(imported)) = (&mut self.proxy, &import_config.proxy)
+                && !imported.projects.is_empty()
+                && Self::is_in_config_dir(dir)
+            {
+                for (name, project) in &imported.projects {
+                    proxy
+                        .projects
+                        .entry(name.clone())
+                        .or_insert_with(|| project.clone());
+                }
+            }
             self = Self::merge_configs(import_config, self)?;
         }
         Ok(self)
@@ -1596,6 +1609,20 @@ impl Config {
         self.loaded_files.get(&path).copied()
     }
 
+    /// Whether `dir` is fnox's own config directory or in it. It is resolved,
+    /// so `..` can't lead out of there.
+    fn is_in_config_dir(dir: &Path) -> bool {
+        let dir = if dir == Path::new("") {
+            Path::new(".")
+        } else {
+            dir
+        };
+        matches!(
+            (fs::canonicalize(dir), fs::canonicalize(env::FNOX_CONFIG_DIR.as_path())),
+            (Ok(dir), Ok(own)) if dir.starts_with(&own)
+        )
+    }
+
     /// Fails if the file at `path` has `[proxy.projects]` without being in
     /// fnox's own config directory: a repository could add exceptions to the
     /// sandbox for itself.
@@ -1607,16 +1634,8 @@ impl Config {
         {
             return Ok(());
         }
-        // Resolved, so `..` can't lead out of the directory. The file itself
-        // may be a link, such as to a dotfiles repository.
-        let parent = match path.parent() {
-            Some(parent) if parent != Path::new("") => parent,
-            _ => Path::new("."),
-        };
-        let own = fs::canonicalize(env::FNOX_CONFIG_DIR.as_path());
-        if let (Ok(parent), Ok(own)) = (fs::canonicalize(parent), own)
-            && parent.starts_with(own)
-        {
+        // The file itself may be a link, such as to a dotfiles repository.
+        if Self::is_in_config_dir(path.parent().unwrap_or_else(|| Path::new(""))) {
             return Ok(());
         }
         Err(FnoxError::Config(format!(
@@ -5987,12 +6006,12 @@ sandbox = true
 sandbox_allow_write = ["shared"]
 sandbox_readable = []
 
-[projects."{root}/app"]
+[projects.'{root}/app']
 sandbox_allow_write = ["/run/service"]
 sandbox_readable = ["/data"]
 sandbox_allow_loopback_ports = [5432]
 
-[projects."{root}/app/sub"]
+[projects.'{root}/app/sub']
 sandbox_deny_read = ["private"]
 "#,
             root = root.path().display()

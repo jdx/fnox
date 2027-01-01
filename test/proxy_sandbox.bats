@@ -825,7 +825,11 @@ _replace_links() {
 	export FNOX_CONFIG_DIR="$PWD/user"
 	mkdir -p user app/sub other shared extra
 	mv fnox.toml user/config.toml
-	cat >>user/config.toml <<TOML
+	# The shared [proxy] section replaces an imported one, but not its projects.
+	sed -i.bak '1i\
+import = ["projects.toml"]
+' user/config.toml
+	cat >user/projects.toml <<TOML
 [proxy.projects."$PWD/app"]
 sandbox_allow_write = ["$PWD/extra"]
 TOML
