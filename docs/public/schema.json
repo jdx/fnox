@@ -2776,6 +2776,13 @@
         "sandbox_allow_keychain": {
           "description": "Let the sandboxed command use the macOS Keychain. By default the\nsandbox blocks the services that serve keychain items and hides\n`~/Library/Keychains`, so the command can't read tokens that other\ntools keep there. Linux ignores this setting.",
           "type": "boolean"
+        },
+        "projects": {
+          "description": "More sandbox paths, devices and ports for single projects, by the\nproject's directory, such as `~/src/app`. They are added to this\n`[proxy]` section when `fnox proxy run` starts in that directory or\nbelow it. Only files in fnox's own config directory (`~/.config/fnox`)\nmay set this, so a repository can't add exceptions for itself.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ProxyProjectConfig"
+          }
         }
       },
       "additionalProperties": false
@@ -2916,6 +2923,58 @@
           "const": "landlock"
         }
       ]
+    },
+    "ProxyProjectConfig": {
+      "description": "What one project adds to the sandbox settings of `[proxy]`. Each list has\nthe same meaning as there.",
+      "type": "object",
+      "properties": {
+        "sandbox_allow_write": {
+          "description": "Extra paths the sandboxed command may write.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sandbox_deny_read": {
+          "description": "Extra paths the sandboxed command may not read.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sandbox_allow_read": {
+          "description": "Paths the sandbox would hide by default but the command may read.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sandbox_allow_devices": {
+          "description": "Devices under `/dev` that the sandboxed command may use.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sandbox_readable": {
+          "description": "More paths for `sandbox_readable`. Without that setting in `[proxy]`\nthe command can read everything that isn't hidden, and this has no\neffect.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sandbox_allow_loopback_ports": {
+          "description": "Ports of services on this machine that the sandboxed command may\nconnect to directly.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "AuditConfig": {
       "description": "Local access audit log configuration",

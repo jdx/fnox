@@ -457,6 +457,27 @@ sandbox_allow_read = ["fnox.toml"]
 
 `sandbox_allow_read` takes a path the sandbox hides by default, or a directory containing one.
 
+### Exceptions for one project
+
+A project's own `[proxy]` section replaces the one from your global config as a whole. When only the sandbox of one project needs something more, keep a shared `[proxy]` section in `~/.config/fnox/config.toml` and add a `[proxy.projects]` entry with the project's directory:
+
+```toml
+# ~/.config/fnox/config.toml
+[proxy]
+sandbox = true
+sandbox_allow_write = ["~/.cache"]
+
+[proxy.projects."~/src/vm-tool"]
+sandbox_allow_write = ["/run/libvirt"]
+```
+
+`fnox proxy run` adds these to the shared settings when it starts in `~/src/vm-tool` or below it. An entry takes `sandbox_allow_write`, `sandbox_deny_read`, `sandbox_allow_read`, `sandbox_allow_devices`, `sandbox_readable` (which needs `sandbox_readable` in `[proxy]` too) and `sandbox_allow_loopback_ports`. If several entries contain the directory, all of them apply.
+
+- **Only config files in `~/.config/fnox` can have `[proxy.projects]`.** Anywhere else it is an error, so a repository can't add exceptions for itself.
+- **A project with its own `[proxy]` section doesn't use them,** because that section replaces the shared one. Review a repository's `fnox.toml` before you use it: its `[proxy]` section can turn off the sandbox or open more paths.
+- **`fnox proxy ssh` and `fnox proxy serve` ignore them.**
+- **Sockets:** with `bwrap`, a directory with a Unix socket in `sandbox_allow_write` lets the command use the service behind it. Some services can control the whole machine, such as Docker and the system libvirt daemon, and give the command a way out of the sandbox. `landlock` doesn't allow connections to Unix sockets.
+
 ### Devices such as the GPU
 
 The command gets standard devices such as `/dev/null` and `/dev/urandom` and no others on Linux, so a program that needs the GPU can't open it. List the devices it may use in `sandbox_allow_devices`:

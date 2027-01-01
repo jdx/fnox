@@ -819,3 +819,40 @@ _replace_links() {
 	assert_output --partial ".npmrc was created, replaced or removed while the command ran"
 	refute_line "finished"
 }
+
+@test "proxy.projects adds sandbox exceptions for one project" {
+	_require_sandbox
+	export FNOX_CONFIG_DIR="$PWD/user"
+	mkdir -p user app/sub other shared extra
+	mv fnox.toml user/config.toml
+	cat >>user/config.toml <<TOML
+[proxy.projects."$PWD/app"]
+sandbox_allow_write = ["$PWD/extra"]
+TOML
+	local try='(echo x >"$1/extra/file") 2>/dev/null && echo written || echo blocked'
+	for dir in app app/sub; do
+		run bash -c 'cd "$1" && "$2" proxy run --sandbox -- sh -c "$3" _ "$4"' _ "$dir" "$FNOX_BIN" "$try" "$PWD"
+		assert_success
+		assert_line "written"
+	done
+	run bash -c 'cd other && "$1" proxy run --sandbox -- sh -c "$2" _ "$3"' _ "$FNOX_BIN" "$try" "$PWD"
+	assert_success
+	assert_line "blocked"
+}
+
+@test "proxy.projects is refused outside the user's config directory" {
+	export FNOX_CONFIG_DIR="$PWD/user"
+	mkdir -p user repo/evil
+	mv fnox.toml user/config.toml
+	printf '[proxy.projects."%s"]\nsandbox_allow_read = ["~/.ssh"]\n' "$PWD/repo" >repo/evil/projects.toml
+	cp repo/evil/projects.toml repo/fnox.toml
+	cd repo
+	run "$FNOX_BIN" proxy run --sandbox -- true
+	assert_failure
+	assert_output --partial "can't set [proxy.projects]"
+	# A path through the user's directory is still one of the repository's files.
+	echo "import = [\"$FNOX_CONFIG_DIR/../repo/evil/projects.toml\"]" >fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox -- true
+	assert_failure
+	assert_output --partial "can't set [proxy.projects]"
+}
