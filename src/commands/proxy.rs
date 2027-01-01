@@ -354,8 +354,12 @@ impl<'a> Inputs<'a> {
         // Shell integration loads the project's secrets into this process's
         // environment, where a secret without a value or a provider's login
         // would be looked up
-        for name in crate::hook_env::PREV_SESSION.secret_hashes.keys() {
-            crate::env::remove_var(name);
+        if super::hook_env::forget_previous_project() {
+            return Err(FnoxError::Config(format!(
+                "this shell has FNOX_ variables from a project's config, which can change what \
+                 fnox reads, but proxy.projects.\"{project}\" ignores the project's config; \
+                 open a new shell"
+            )));
         }
         let to_json = |config: &Config| serde_json::to_value(&config.proxy).ok();
         let own_section = to_json(&self.config) != to_json(&global);

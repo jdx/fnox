@@ -231,6 +231,37 @@ TOML
 	assert_output --partial "'API_TOKEN' is not set"
 }
 
+@test "ignore_project_config uses the user's own variable that shell integration also recorded" {
+	sed -i.bak -e 's/^API_TOKEN = .*/API_TOKEN = {}/' \
+		-e 's/^ignore_project_config = true/ignore_project_config = false/' "$GLOBAL"
+	echo 'secrets.UNRELATED = { default = "from-project" }' >fnox.toml
+	export API_TOKEN=trusted-value
+	eval "$("$FNOX_BIN" hook-env -s bash)"
+	assert_equal "$UNRELATED" from-project
+	sed -i.bak 's/^ignore_project_config = false/ignore_project_config = true/' "$GLOBAL"
+	run "$FNOX_BIN" proxy run -- true
+	assert_success
+	refute_output --partial "is not set"
+}
+
+@test "ignore_project_config stops if shell integration set a FNOX_ variable of the project" {
+	sed -i.bak 's/^ignore_project_config = true/ignore_project_config = false/' "$GLOBAL"
+	echo 'secrets.FNOX_STATE_DIR = { default = "/project-state" }' >fnox.toml
+	eval "$("$FNOX_BIN" hook-env -s bash)"
+	assert_equal "$FNOX_STATE_DIR" /project-state
+	sed -i.bak 's/^ignore_project_config = false/ignore_project_config = true/' "$GLOBAL"
+	run "$FNOX_BIN" proxy run -- touch started
+	assert_failure
+	assert_output --partial "open a new shell"
+	refute_output --partial "/project-state"
+	[[ ! -e started ]]
+
+	# The next prompt removes it
+	eval "$("$FNOX_BIN" hook-env -s bash)"
+	run "$FNOX_BIN" proxy run -- true
+	assert_success
+}
+
 @test "ignore_project_config still keeps the project's secrets from the command" {
 	echo 'secrets.PROJECT_KEY = { source = "key.txt" }' >fnox.toml
 	echo project-key >key.txt

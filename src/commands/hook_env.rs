@@ -291,10 +291,11 @@ impl HookSource {
     }
 }
 
-/// Take what a project's config may have put into the shell out of this process,
-/// where it could redirect or log in a provider of the global config. Returns whether a
-/// variable that configures fnox itself was among them: it was already read.
-fn forget_previous_project() -> bool {
+/// Take what a project's config may have put into the shell out of this
+/// process, where it could redirect or log in a provider of the global config.
+/// Returns whether a variable that configures fnox itself was among them: it
+/// was already read.
+pub(super) fn forget_previous_project() -> bool {
     if PREV_SESSION.ignored_project {
         return false;
     }
