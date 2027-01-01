@@ -12,6 +12,7 @@ setup() {
 
 	STUB_DIR="$BATS_TEST_TMPDIR/stub"
 	export STUB_LOG="$BATS_TEST_TMPDIR/stub.log"
+	export BROWSER_LOG="$BATS_TEST_TMPDIR/browser.log"
 	mkdir -p "$STUB_DIR"
 	# STUB_FAIL makes calls whose arguments contain it fail
 	cat >"$STUB_DIR/gh" <<'STUB'
@@ -24,7 +25,10 @@ if [ -n "$STUB_FAIL" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then
 fi
 printf '%s|%s\n' "$*" "$(cat)" >>"$STUB_LOG"
 STUB
-	printf '#!/bin/sh\nexit 0\n' >"$STUB_DIR/xdg-open"
+	cat >"$STUB_DIR/xdg-open" <<'STUB'
+#!/bin/sh
+printf '%s|%s\n' "$#" "$1" >>"$BROWSER_LOG"
+STUB
 	cp "$STUB_DIR/xdg-open" "$STUB_DIR/open"
 	chmod +x "$STUB_DIR"/*
 	export PATH="$STUB_DIR:$PATH"
@@ -262,6 +266,80 @@ SKIPPED = { expires = $(days_from_today 7), push = [\"gh\"] }"
 	refute_output --partial "revoke_old"
 	run grep SKIPPED fnox.toml
 	assert_output --partial "expires = $(days_from_today 7)"
+}
+
+@test "renew opens each distinct page once even for nonadjacent secrets" {
+	local url='https://example.com/tokens?name=Deploy%20bot&scope=read%2Bwrite#new'
+	write_config "ACCESS_KEY = { url = \"$url\" }
+OTHER_KEY = { url = \"https://example.org/tokens\" }
+SECRET_KEY = { url = \"$url\" }"
+	cp fnox.toml before.toml
+
+	# Decline every manual renewal: no values, dates or targets change.
+	run in_terminal renew ACCESS_KEY OTHER_KEY SECRET_KEY -- "n" "n" "n"
+	assert_success
+	assert_equal "$(cat "$BROWSER_LOG")" "1|$url
+1|https://example.org/tokens"
+	cmp fnox.toml before.toml
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "renew builds GitHub links and keeps renewal settings after writing a date" {
+	write_config 'TOKEN = { renew = { type = "github", name = "Deploy bot", expires_in = 30, permissions = { contents = "read" } } }'
+
+	run in_terminal renew TOKEN --expires 2099-01-01 -- "y"
+	assert_success
+	assert_equal "$(cat "$BROWSER_LOG")" '1|https://github.com/settings/personal-access-tokens/new?name=Deploy+bot&expires_in=30&contents=read'
+	run cat fnox.toml
+	assert_output --partial 'expires = 2099-01-01'
+	assert_output --partial 'type = "github"'
+	assert_output --partial 'contents = "read"'
+	assert_fnox_success renew TOKEN --dry-run
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "renew shows R2 settings as manual instructions and opens the shared account form once" {
+	write_config 'ACCESS_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }
+SECRET_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }'
+
+	run in_terminal renew ACCESS_KEY SECRET_KEY -- "n" "n"
+	assert_success
+	assert_output --partial 'Fill in the R2 account token form manually:'
+	assert_output --partial 'Name: Example storage'
+	assert_output --partial 'Permission: Object Read & Write'
+	assert_output --partial 'Apply to specific buckets only: example-assets'
+	assert_output --partial 'TTL: 90 days'
+	assert_equal "$(cat "$BROWSER_LOG")" '1|https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "renew uses creation settings and keeps the existing URL for revocation" {
+	write_config 'TOKEN = { url = "https://example.com/runbook", renew = { type = "github", name = "Example token" } }'
+	run in_terminal renew TOKEN -- "n"
+	assert_success
+	assert_equal "$(cat "$BROWSER_LOG")" '1|https://github.com/settings/personal-access-tokens/new?name=Example+token'
+}
+
+@test "renew opens separate forms for different R2 tokens with the same URL" {
+	write_config 'ACCESS_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }
+OTHER_TOKEN = { renew = { type = "cloudflare-r2", name = "Other storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }
+SECRET_KEY = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }'
+	run in_terminal renew ACCESS_KEY OTHER_TOKEN SECRET_KEY -- "n" "n" "n"
+	assert_success
+	local url='https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+	assert_equal "$(cat "$BROWSER_LOG")" "1|$url
+1|$url"
+	[ ! -e "$STUB_LOG" ]
+}
+
+@test "renew dry-run previews generated links and R2 instructions without opening pages" {
+	write_config 'TOKEN = { renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 } }'
+	assert_fnox_success renew TOKEN --dry-run
+	assert_output --partial 'Open: https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+	assert_output --partial 'Apply to specific buckets only: example-assets'
+	assert_output --partial 'TTL: 90 days'
+	[ ! -e "$BROWSER_LOG" ]
+	[ ! -e "$STUB_LOG" ]
 }
 
 @test "renew can repeat only the writes that failed" {

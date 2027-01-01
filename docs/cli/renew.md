@@ -10,7 +10,7 @@ description: "Replace secrets that expire soon, one after the other. Usage, flag
 
 Replace secrets that expire soon, one after the other
 
-Without KEYS, goes through the secrets that `fnox list --due` shows. For each one, fnox opens its `url`, asks for the new value with hidden input, writes it to every target in the secret's `push` field and records the new `expires` date.
+Without KEYS, goes through the secrets that `fnox list --due` shows. For each one, fnox opens its `url` or the form configured by `renew`, asks for the new value with hidden input, writes it to every target in the secret's `push` field and records the new `expires` date. Secrets with the same creation URL and token settings share one browser opening.
 
 fnox stores the new value only when the secret already has a `provider` or a `value`. Otherwise it goes to the push targets and no copy is kept. A secret with neither is renewed by hand: fnox opens the page and asks for the new date.
 

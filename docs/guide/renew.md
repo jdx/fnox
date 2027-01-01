@@ -28,11 +28,64 @@ This secret has no `provider` and no `value`, so fnox never keeps a copy of the 
 
 A secret that does have a `provider` works too: fnox stores the new value there first, then pushes it. It refuses to store a value in plain text.
 
+## Token creation forms
+
+Use `renew` to have fnox build a token creation link from settings in `fnox.toml`. This describes the service that issues the token; `provider` still describes where fnox stores its value. These settings contain names and permissions, never credentials.
+
+### GitHub
+
+For a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#pre-filling-fine-grained-personal-access-token-details-using-url-parameters):
+
+```toml
+[secrets.GITHUB_TOKEN]
+provider = "keychain"
+value = "GITHUB_TOKEN"
+renew = { type = "github", name = "Example reader", target_name = "example-org", expires_in = 30, permissions = { contents = "read" } }
+```
+
+`fnox renew GITHUB_TOKEN` opens GitHub's form with the name, resource owner, 30-day lifetime and Contents read permission filled in. Replace `example-org` with a user or organization you can access. Select the repositories in the form, review the permissions and create the token yourself. GitHub's organization policies can restrict its lifetime or require approval.
+
+`name` is required. `description`, `target_name`, `expires_in` and `permissions` are optional. `expires_in` accepts 1–366 days. Permission values are `"read"`, `"write"` or `"admin"`; use the permission names and supported levels in GitHub's documentation.
+
+### Cloudflare account API tokens
+
+Cloudflare's [general account token form](https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/) supports prefilled names and permissions:
+
+```toml
+[secrets.CLOUDFLARE_API_TOKEN]
+provider = "keychain"
+value = "CLOUDFLARE_API_TOKEN"
+renew = { type = "cloudflare", name = "Example DNS editor", permissions = [{ key = "dns", type = "edit" }] }
+```
+
+`name` and a nonempty `permissions` list are required. Each permission has a Cloudflare short `key` or permission group ID and a `type`: `"read"`, `"edit"`, `"revoke"`, `"run"` or `"purge"`. A permission group ID selects that exact group; Cloudflare ignores its `type`. Optionally set `account_id` to a 32-character hexadecimal account ID; otherwise the dashboard lets you choose the account. Select resource restrictions and TTL in the dashboard. This form is separate from R2's S3 credential form.
+
+### Cloudflare R2 account tokens
+
+Cloudflare does not document URL parameters to prefill the R2 form's name, Object Read & Write permission, bucket or TTL. Fnox opens the account-token creation form and prints those settings as manual instructions:
+
+```toml
+[secrets.R2_SECRET_ACCESS_KEY]
+provider = "keychain"
+value = "R2_SECRET_ACCESS_KEY"
+renew = { type = "cloudflare-r2", name = "Example storage", bucket = "example-assets", permission = "object-read-write", ttl_days = 90 }
+```
+
+`name`, `bucket` and `permission` are required. `permission` accepts `"object-read-write"` or `"object-read-only"`. `ttl_days` is an optional positive number of days to enter manually. `account_id` is optional, as above. Follow Cloudflare's [R2 token instructions](https://developers.cloudflare.com/r2/api/tokens/) and copy the appropriate Access Key ID or Secret Access Key into fnox. For a token's two halves, give both secrets the same `renew` settings; fnox opens their shared page once per run. Each secret still has its own value, expiry date and push targets.
+
+### Other services and custom links
+
+A plain `url` can already contain a service's supported query parameters. Fnox passes them to the browser without needing a built-in service type. If both `url` and `renew` are set, `renew` supplies the creation link and fnox uses `url` in reminders to revoke the old token. Without `url`, those reminders point to the service's token management page. Keep credentials out of URLs, which can appear in browser history and terminal output.
+
+Token creation settings only prepare the browser workflow. They do not create tokens or set fnox's `expires` date; enter the actual expiration shown by the service when fnox asks.
+
+Preview the generated links and manual instructions with `fnox renew KEY --dry-run`. This opens no pages and changes no values or dates.
+
 ## Go through what is due
 
 `fnox list --due` shows the secrets whose warning has started. `fnox renew` walks through them, soonest first. For each one, it:
 
-1. opens the secret's `url` in your browser
+1. opens the secret's `url` or generated `renew` page in your browser; secrets with the same URL and token settings share one opening, while different token settings open separately
 2. asks for the new value with hidden input; leave it empty to skip this secret
 3. asks when the new value expires, and suggests one year from today; clear the date if the value never expires
 4. writes the value to every push target

@@ -50,6 +50,114 @@ EOF
 	assert_fnox_failure check --strict
 }
 
+@test "expiry warnings use renew for stored secrets with token settings" {
+	local extra_url command
+	for extra_url in '' ', url = "https://example.com/manage"'; do
+		write_config '' \
+			"TOKEN = { provider = \"plain\", value = \"synthetic-value\", expires = $(days_from_today -1), renew = { type = \"github\", name = \"Example token\" }$extra_url }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial 'renew it with `fnox renew TOKEN`'
+			refute_output --partial 'fnox set TOKEN'
+			refute_output --partial 'create a new value at https://example.com/manage'
+		done
+	done
+}
+
+@test "revocation reminders keep management links for renewal-only secrets" {
+	write_config '' 'TOKEN = { provider = "plain", value = "synthetic-value", revoke_old = true, renew = { type = "github", name = "Example token" } }'
+	local command
+	for command in check list; do
+		assert_fnox_success "$command"
+		assert_output --partial "revoke it at https://github.com/settings/personal-access-tokens, then run"
+		assert_output --partial 'fnox renew TOKEN --revoked'
+	done
+}
+
+@test "expiry warnings explain unsupported renewal paths instead of suggesting renew" {
+	local fields expected command
+	local cases=(
+		'provider = "plain", value = "synthetic", sync = { provider = "plain", value = "cached" }|store the new value with `fnox set TOKEN`, then sync again'
+		'provider = "plain", value = "synthetic", read_only = true|it is read-only, so renew it where it is managed'
+		'provider = "plain", value = "synthetic", read_only = true, sync = { provider = "plain", value = "cached" }|it is read-only, so renew it where it is managed'
+		'provider = "plain", value = '\''{"key":"synthetic"}'\'', json_path = "key"|change that part with `fnox edit TOKEN`'
+		'provider = "plain", value = "synthetic", line = 1|change that part with `fnox edit TOKEN`'
+		'default = "synthetic"|change it there'
+	)
+	local entry
+	for entry in "${cases[@]}"; do
+		fields=${entry%|*}
+		expected=${entry##*|}
+		write_config '' \
+			"TOKEN = { $fields, expires = $(days_from_today -1), renew = { type = \"github\", name = \"Example token\" } }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial "$expected"
+			refute_output --partial 'renew it with `fnox renew TOKEN`'
+			if [[ $expected == *'fnox set TOKEN'* ]]; then
+				assert_output --partial 'create a new value at https://github.com/settings/personal-access-tokens/new?name=Example+token'
+				refute_output --partial -- '--open'
+			fi
+		done
+	done
+}
+
+@test "revocation reminders prefer an explicit URL to the service management page" {
+	write_config '' 'TOKEN = { provider = "plain", value = "synthetic-value", url = "https://example.com/manage", revoke_old = true, renew = { type = "github", name = "Example token" } }'
+	local command
+	for command in check list; do
+		assert_fnox_success "$command"
+		assert_output --partial 'revoke it at https://example.com/manage, then run'
+		refute_output --partial 'revoke it at https://github.com/'
+	done
+}
+
+@test "manual R2 expiry warnings include the token settings for every unsupported entry type" {
+	local fields command
+	local cases=(
+		'provider = "plain", value = "synthetic", sync = { provider = "plain", value = "cached" }'
+		'provider = "plain", value = "synthetic", read_only = true'
+		'provider = "plain", value = '\''{"key":"synthetic"}'\'', json_path = "key"'
+		'provider = "plain", value = "synthetic", line = 1'
+		'default = "synthetic"'
+	)
+	for fields in "${cases[@]}"; do
+		write_config '' \
+			"TOKEN = { $fields, expires = $(days_from_today -1), renew = { type = \"cloudflare-r2\", name = \"Example storage\", bucket = \"example-assets\", permission = \"object-read-write\", ttl_days = 90 } }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial 'create a new value at https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+			assert_output --partial 'Fill in the R2 account token form manually:'
+			assert_output --partial 'Name: Example storage'
+			assert_output --partial 'Permission: Object Read & Write'
+			assert_output --partial 'Apply to specific buckets only: example-assets'
+			assert_output --partial 'TTL: 90 days'
+			refute_output --partial 'renew it with `fnox renew TOKEN`'
+			refute_output --partial -- '--open'
+		done
+	done
+}
+
+@test "manual expiry warnings retain legacy URLs without suggesting set --open" {
+	local fields command
+	local cases=(
+		'provider = "plain", value = "synthetic", read_only = true'
+		'provider = "plain", value = '\''{"key":"synthetic"}'\'', json_path = "key"'
+		'provider = "plain", value = "synthetic", line = 1'
+		'default = "synthetic"'
+	)
+	for fields in "${cases[@]}"; do
+		write_config '' \
+			"TOKEN = { $fields, expires = $(days_from_today -1), url = \"https://example.com/create\" }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial 'create a new value at https://example.com/create;'
+			refute_output --partial -- '--open'
+			refute_output --partial 'renew it with `fnox renew TOKEN`'
+		done
+	done
+}
+
 @test "fnox check warns within the warning window and not before it" {
 	write_config '' \
 		"SOON = { provider = \"plain\", value = \"x\", expires = $(days_from_today 5) }

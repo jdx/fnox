@@ -9,9 +9,10 @@ use crate::push_targets::{PushEntry, PushTargetConfig};
 use chrono::{Months, NaiveDate};
 use demand::{Confirm, Input};
 use fnox_core::expiry::{Expires, command_flags, entry_flags};
+use fnox_core::renew::unsupported;
 use fnox_core::secret_resolver::with_read_dependencies;
 use indexmap::IndexMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
@@ -20,8 +21,10 @@ use crate::pending_input::uninterrupted;
 /// Replace secrets that expire soon, one after the other
 ///
 /// Without KEYS, goes through the secrets that `fnox list --due` shows. For each
-/// one, fnox opens its `url`, asks for the new value with hidden input, writes it
-/// to every target in the secret's `push` field and records the new `expires` date.
+/// one, fnox opens its `url` or the form configured by `renew`, asks for the new
+/// value with hidden input, writes it to every target in the secret's `push`
+/// field and records the new `expires` date.
+/// Secrets with the same creation URL and token settings share one browser opening.
 ///
 /// fnox stores the new value only when the secret already has a `provider` or a
 /// `value`. Otherwise it goes to the push targets and no copy is kept. A secret
@@ -124,6 +127,19 @@ impl RenewCommand {
         if self.dry_run {
             for item in &items {
                 println!("{}: {}", console::style(&item.key).cyan(), describe(item));
+                if item.renew {
+                    if let Some(url) = item.secret.renewal_url() {
+                        println!("  Open: {url}");
+                    }
+                    if let Some(instructions) = item
+                        .secret
+                        .renew
+                        .as_ref()
+                        .and_then(|renew| renew.instructions())
+                    {
+                        println!("{instructions}");
+                    }
+                }
             }
             print_plan(&plan, &targets);
             return Ok(());
@@ -140,6 +156,7 @@ impl RenewCommand {
 
         let mut renewed = 0;
         let mut failed = Vec::new();
+        let mut opened_pages = HashSet::new();
         for (i, item) in items.iter().enumerate() {
             eprintln!(
                 "\n{} {} {}",
@@ -157,6 +174,28 @@ impl RenewCommand {
             }
             if !item.renew {
                 continue;
+            }
+            if let Some(instructions) = item
+                .secret
+                .renew
+                .as_ref()
+                .and_then(|renew| renew.instructions())
+            {
+                eprintln!("{instructions}");
+            }
+            if let Some(url) = item.secret.renewal_url() {
+                // R2 cannot encode token settings in its URL. Different tokens
+                // still need a new form, while the two halves of one share it.
+                let page = (url, item.secret.renew.as_ref());
+                if !opened_pages.contains(&page) {
+                    eprintln!("Opening {}", console::style(&page.0).underlined());
+                    match fnox_core::browser::open_browser(&page.0) {
+                        Ok(()) => {
+                            opened_pages.insert(page);
+                        }
+                        Err(err) => tracing::debug!("Failed to open browser: {err}"),
+                    }
+                }
             }
             match self
                 .renew_interactively(cli, &targets, item, expires)
@@ -252,13 +291,6 @@ impl RenewCommand {
         item: &Item,
         expires: Option<Expires>,
     ) -> Result<Outcome> {
-        if let Some(url) = &item.secret.url {
-            eprintln!("Opening {}", console::style(url).underlined());
-            if let Err(err) = fnox_core::browser::open_browser(url) {
-                tracing::debug!("Failed to open browser: {err}");
-            }
-        }
-
         // Nothing here receives a value, so it is renewed wherever it lives
         if item.targets.is_empty() && !item.stored() {
             let question = format!("Have you renewed {}?", item.key);
@@ -303,7 +335,7 @@ impl RenewCommand {
         if item.secret.revoke_old {
             return Err(FnoxError::Config(fnox_core::expiry::revoke_reminder(
                 &item.key,
-                item.secret.url.as_deref(),
+                item.secret.revocation_url().as_deref(),
                 &entry_flags(&cli.config, Some(&item.profile)),
             )));
         }
@@ -332,7 +364,7 @@ impl RenewCommand {
             "{}",
             fnox_core::expiry::revoke_reminder(
                 &item.key,
-                item.secret.url.as_deref(),
+                item.secret.revocation_url().as_deref(),
                 &entry_flags(&cli.config, Some(&item.profile)),
             )
         );
@@ -723,21 +755,6 @@ fn stored_elsewhere(
     }))
 }
 
-/// Why `fnox renew` cannot replace this secret, if it can't
-fn unsupported(secret: &SecretConfig) -> Option<&'static str> {
-    if secret.is_read_only() {
-        Some("it is read-only, so renew it where it is managed")
-    } else if secret.json_path.is_some() || secret.line.is_some() {
-        Some("its value is one part of a stored item; change that part with `fnox edit`")
-    } else if secret.default.is_some() && !secret.needs_provider() {
-        Some("its value is a plain `default` in the config; change it there")
-    } else if secret.sync.is_some() {
-        Some("it is cached by `fnox sync`; store the new value with `fnox set`, then sync again")
-    } else {
-        None
-    }
-}
-
 fn undefined(key: &str) -> FnoxError {
     FnoxError::Config(format!(
         "secret '{key}' is not defined in the active profile"
@@ -861,7 +878,7 @@ fn ask_value(cli: &Cli, item: &Item) -> Result<Option<String>> {
 
 /// Ask whether the old value is revoked, and record it if so
 fn ask_revoked(cli: &Cli, item: &Item) -> Result<bool> {
-    let place = match &item.secret.url {
+    let place = match item.secret.revocation_url() {
         Some(url) => format!(" at {url}"),
         None => String::new(),
     };

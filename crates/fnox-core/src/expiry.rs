@@ -168,7 +168,7 @@ pub fn today() -> NaiveDate {
 }
 
 /// The warning for a secret whose `expires` date is due, with what to do about it.
-/// It takes only the entry's date, `url` and whether fnox holds a value for it,
+/// It takes only the entry's date, `url` and whether to recommend `fnox set`,
 /// never the entry itself, so the message can't carry the secret's value. `flags`
 /// are the `command_flags` that select the entry.
 pub fn warning(
@@ -176,7 +176,7 @@ pub fn warning(
     expires: Option<Expires>,
     url: Option<&str>,
     flags: &str,
-    has_value: bool,
+    use_set: bool,
     today: NaiveDate,
     warn_days: u32,
 ) -> Option<(ExpiryStatus, String)> {
@@ -186,8 +186,9 @@ pub fn warning(
         return None;
     }
     let hint = match url {
-        // `fnox set` would start storing a value that so far lives elsewhere
-        _ if !has_value => format!("renew it with `fnox{flags} renew {name}`"),
+        // Use the renewal workflow for explicit token settings or when `set`
+        // would start storing a value that so far lives elsewhere.
+        _ if !use_set => format!("renew it with `fnox{flags} renew {name}`"),
         Some(url) => format!(
             "create a new value at {url} and store it with `fnox{flags} set {name} --open --expires <date>`"
         ),

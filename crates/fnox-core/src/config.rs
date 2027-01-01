@@ -531,6 +531,14 @@ pub struct SecretConfig {
     #[schemars(regex(pattern = r"^[hH][tT][tT][pP][sS]?://[^\s/?#]\S*$"))]
     pub url: Option<String>,
 
+    /// Token creation settings for `fnox renew`, used instead of `url` when opening the form.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::renew::deserialize"
+    )]
+    pub renew: Option<crate::renew::RenewConfig>,
+
     /// Day the secret's value stops working, such as a token's expiration date
     /// (`2027-03-01`). `fnox check`, `fnox list` and `fnox tui` warn as it nears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4030,6 +4038,7 @@ impl SecretConfig {
         Self {
             description: None,
             url: None,
+            renew: None,
             expires: None,
             expires_warn_days: None,
             revoke_old: false,
@@ -4070,6 +4079,23 @@ impl SecretConfig {
             || self.value.is_some()
             || self.source.is_some()
             || self.sync.is_some()
+    }
+
+    /// Use token creation settings when present, or the existing URL otherwise.
+    pub fn renewal_url(&self) -> Option<String> {
+        self.renew
+            .as_ref()
+            .map(crate::renew::RenewConfig::url)
+            .or_else(|| self.url.clone())
+    }
+
+    /// Prefer the configured management page when reminding users to revoke a token.
+    pub fn revocation_url(&self) -> Option<String> {
+        self.url.clone().or_else(|| {
+            self.renew
+                .as_ref()
+                .map(crate::renew::RenewConfig::management_url)
+        })
     }
 
     /// Effective env injection mode for this secret.
@@ -4142,6 +4168,9 @@ impl SecretConfig {
         }
         if let Some(ref url) = self.url {
             inline.insert("url", toml_edit::Value::from(url.as_str()));
+        }
+        if let Some(renew) = &self.renew {
+            inline.insert("renew", renew.to_toml_value());
         }
         if let Some(expires) = self.expires {
             inline.insert("expires", expires.to_toml_value());
@@ -4243,6 +4272,13 @@ impl SecretConfig {
             self.description.as_deref().map(Value::from),
         );
         set_or_remove(table, "url", self.url.as_deref().map(Value::from));
+        set_or_remove(
+            table,
+            "renew",
+            self.renew
+                .as_ref()
+                .map(crate::renew::RenewConfig::to_toml_value),
+        );
         // A date written as a quoted string stays quoted while it is unchanged
         let expires = self.expires.map(|expires| expires.to_toml_value());
         let expires_unchanged = matches!(
