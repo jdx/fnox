@@ -238,6 +238,42 @@ fn replaced_parent_cannot_redirect_creation() {
     assert!(!outside.join("placeholder").exists());
 }
 
+/// What a placeholder at `path` holds. Git takes an empty `commondir` for an
+/// error, also outside the sandbox. This one names the directory it is in,
+/// which is what a missing one means.
+fn placeholder_contents(path: &Path) -> &'static [u8] {
+    if path.ends_with("commondir") {
+        b".\n"
+    } else {
+        b""
+    }
+}
+
+/// Whether what is at `path` could be a placeholder of `fnox`, going by what it
+/// holds.
+pub(super) fn like_placeholder(path: &Path) -> bool {
+    let contents = placeholder_contents(path);
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() == contents.len() as u64)
+        && (contents.is_empty() || fs::read(path).is_ok_and(|read| read == contents))
+}
+
+/// Makes the placeholder at `path`, which never shows up half written.
+fn create_placeholder(path: &Path) -> io::Result<File> {
+    let contents = placeholder_contents(path);
+    if contents.is_empty() {
+        return File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path);
+    }
+    let dir = path.parent().expect("a placeholder is in a directory");
+    let mut file = tempfile::Builder::new().prefix(".fnox-").tempfile_in(dir)?;
+    io::Write::write_all(&mut file, contents)?;
+    Ok(file.persist_noclobber(path)?)
+}
+
 impl MountPoint {
     pub fn acquire(path: PathBuf) -> io::Result<Option<Self>> {
         let _registry = lock_registry()?;
@@ -245,18 +281,11 @@ impl MountPoint {
         let (parent, path) = pinned_path(&path)?;
         let (file, created) = match open_path(&path, libc::O_NOFOLLOW) {
             Ok(file) => (file, false),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (
-                File::options()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&path)?,
-                true,
-            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (create_placeholder(&path)?, true),
             Err(e) => return Err(e),
         };
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() != 0 {
+        if !like_placeholder(&path) {
             return Ok(None);
         }
         // A hard link at another name is not our mount point.
@@ -307,7 +336,8 @@ impl MountPoint {
 fn remove_if_unchanged(path: &Path, file: &File) -> io::Result<()> {
     let original = file.metadata()?;
     let current = fs::symlink_metadata(path)?;
-    if current.len() == 0 && current.dev() == original.dev() && current.ino() == original.ino() {
+    if like_placeholder(path) && current.dev() == original.dev() && current.ino() == original.ino()
+    {
         fs::remove_file(path)?;
     }
     Ok(())

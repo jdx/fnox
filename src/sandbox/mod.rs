@@ -293,7 +293,21 @@ impl SandboxPolicy {
         } else {
             Vec::new()
         };
-        writable.extend(config.sandbox_allow_write.iter().map(resolve));
+        for path in config.sandbox_allow_write.iter().map(resolve) {
+            // A worktree or submodule has a file here that names the directory
+            // its commits go to. One that isn't in a `.git` directory, as
+            // after `git init --separate-git-dir`, stays read-only: what runs
+            // code in it is only looked for below that name.
+            if path.ends_with(".git") && path.is_file() {
+                writable.extend(
+                    git_dirs_of(&path)
+                        .iter()
+                        .filter_map(|dir| std::fs::canonicalize(dir).ok())
+                        .filter(|dir| in_git(dir) && holds_git_metadata(dir)),
+                );
+            }
+            writable.push(path);
+        }
         writable.retain(|path| path.exists());
         let writable_path = |path: &Path| writable.iter().any(|bound| path.starts_with(bound));
 
@@ -1289,6 +1303,13 @@ fn holds_git_metadata(dir: &Path) -> bool {
         .any(|name| is_file_or_link(&dir.join(name)))
 }
 
+/// The Git directory that `path` is in, if it is one of [`GIT_CODE_PATHS`].
+#[cfg(target_os = "linux")]
+fn git_dir_of(path: &Path) -> Option<&Path> {
+    let name = path.file_name()?;
+    (in_git(path) && GIT_CODE_PATHS.iter().any(|code| name == *code)).then(|| path.parent())?
+}
+
 fn is_file_or_link(path: &Path) -> bool {
     path.symlink_metadata()
         .is_ok_and(|metadata| !metadata.is_dir())
@@ -1298,6 +1319,11 @@ fn is_file_or_link(path: &Path) -> bool {
 /// with their square. It refuses a profile with a few times more than this.
 #[cfg(any(target_os = "macos", test))]
 const MAX_SEATBELT_GIT_DIRS: usize = 500;
+
+/// Each Git directory that the command may commit to adds several mounts, and
+/// `bwrap` takes at most 9000 arguments.
+#[cfg(any(target_os = "linux", test))]
+const MAX_BWRAP_GIT_DIRS: usize = 300;
 
 /// What could run code in a repository that is writable as a whole, or whose
 /// Git metadata is, such as the one that `cwd` is below. Landlock refuses such
@@ -1437,12 +1463,12 @@ fn git_code(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The Git metadata at or below some paths.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 struct GitScan {
     /// What could run code outside the sandbox.
     protect: std::collections::BTreeSet<PathBuf>,
     git_dirs: std::collections::BTreeSet<PathBuf>,
     /// How many `.git` files and links there are.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pointers: usize,
 }
 
@@ -1558,19 +1584,32 @@ fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
 /// A linked worktree's .git is a file, and its shared metadata can be
 /// anywhere under another writable root. Protect whole entries so Git's
 /// internal pointers and missing files need no individual mount points.
+///
+/// A Git directory that `sandbox_allow_write` lists by name stays writable, so
+/// the command can commit, and only what could run code in it is read-only.
+/// That takes placeholders for missing files, and a mount on `config` is lost
+/// for a moment when something outside the sandbox replaces it, so it is not
+/// the default.
 #[cfg(any(target_os = "linux", test))]
 fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
     let mut dirs = Vec::new();
     let mut git = std::collections::BTreeSet::new();
+    let mut granted = Vec::new();
     for root in &policy.writable {
-        if root.ancestors().any(|path| path.ends_with(".git")) {
-            return Err(FnoxError::Config(format!(
-                "bwrap cannot grant write access to Git metadata at {}",
-                root.display()
-            )));
+        let in_git = in_git(root);
+        if in_git {
+            if !root.ends_with(".git") && !(root.is_dir() && holds_git_metadata(root)) {
+                return Err(FnoxError::Config(format!(
+                    "bwrap cannot grant write access to a part of Git metadata at {}; list the \
+                     whole Git directory in sandbox_allow_write to let the command commit",
+                    root.display()
+                )));
+            }
+            granted.push(root.clone());
         }
-        dirs.push((root.clone(), false));
+        dirs.push((root.clone(), in_git));
     }
+    let granted_dir = |path: &Path| granted.iter().any(|root| root == path && root.is_dir());
 
     // Include ignored and hidden directories. Never follow directory links:
     // writable targets are themselves covered by a writable root.
@@ -1601,7 +1640,18 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
                     entry.path().display()
                 )));
             }
-            if git_entry {
+            if git_entry && !granted_dir(&entry.path()) {
+                if let Some(inner) = granted
+                    .iter()
+                    .find(|root| **root != entry.path() && root.starts_with(entry.path()))
+                {
+                    return Err(FnoxError::Config(format!(
+                        "bwrap cannot grant write access to {} inside the read-only {}; list that \
+                         in sandbox_allow_write instead",
+                        inner.display(),
+                        entry.path().display()
+                    )));
+                }
                 git.insert(entry.path());
             }
             if kind.is_dir() {
@@ -1609,11 +1659,27 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
             }
         }
     }
+    let GitScan {
+        protect, git_dirs, ..
+    } = scan_git(granted);
+    if git_dirs.len() > MAX_BWRAP_GIT_DIRS {
+        return Err(FnoxError::Config(format!(
+            "bwrap cannot protect the {} Git directories of the repositories, worktrees and \
+             submodules that sandbox_allow_write lets the command commit to, only \
+             {MAX_BWRAP_GIT_DIRS}",
+            git_dirs.len()
+        )));
+    }
+    // Replace the shared policy's individual hooks/config mounts. In
+    // particular, don't create placeholders inside a read-only Git tree.
+    policy
+        .read_only
+        .retain(|path| !path.ancestors().any(|ancestor| git.contains(ancestor)));
     // Pin each ancestor with a writable bind. Otherwise the command
     // could move an entire nested checkout aside and replace it. Bind
     // parents first so a later parent mount never obscures a child.
     let mut binds: std::collections::BTreeSet<_> = policy.writable.iter().cloned().collect();
-    for path in &git {
+    for path in git.iter().chain(&protect).chain(&policy.read_only) {
         for parent in path.ancestors().skip(1) {
             if !policy.writable.iter().any(|root| parent.starts_with(root)) {
                 break;
@@ -1623,13 +1689,77 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
     }
     policy.writable = binds.into_iter().collect();
 
-    // Replace the shared policy's individual hooks/config mounts. In
-    // particular, don't create placeholders inside a read-only Git tree.
-    policy
-        .read_only
-        .retain(|path| !path.ancestors().any(|ancestor| git.contains(ancestor)));
     policy.read_only.extend(git);
+    policy.read_only.extend(protect);
+    policy.read_only.sort();
+    policy.read_only.dedup();
     Ok(())
+}
+
+/// The `info/exclude` of the repository that the command works in, and what it
+/// has to hold in the sandbox so that `git add --all` leaves out what fnox
+/// mounts in the worktree: `git` fails on a file that isn't a regular one, and
+/// would add an empty placeholder. `None` if the command can't commit there.
+#[cfg(target_os = "linux")]
+fn git_exclude(policy: &SandboxPolicy) -> Option<(PathBuf, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    let top = policy
+        .cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
+    let dir = git_dirs_of(&top.join(".git")).pop()?;
+    let exclude = std::fs::canonicalize(dir).ok()?.join("info/exclude");
+    // `bwrap` makes a missing one, and leaves it as an empty file, which means
+    // the same to git.
+    let missing = exclude.symlink_metadata().is_err();
+    if !(missing || exclude.symlink_metadata().ok()?.is_file())
+        || !policy
+            .writable
+            .iter()
+            .any(|root| in_git(root) && exclude.starts_with(root))
+        || policy
+            .read_only
+            .iter()
+            .any(|path| exclude.starts_with(path))
+    {
+        return None;
+    }
+    let mut contents = if missing {
+        Vec::new()
+    } else {
+        std::fs::read(&exclude).ok()?
+    };
+    contents.extend(b"\n# Files that the fnox sandbox hides or protects\n");
+    let masks = hidden_masks(policy)
+        .into_iter()
+        .filter_map(|mask| match mask {
+            Mask::Mount(path, _) => Some(path),
+            Mask::WhenCreated(_) => None,
+        });
+    let placeholders = policy
+        .read_only
+        .iter()
+        .filter(|path| !in_git(path) && mount_point::like_placeholder(path))
+        .cloned();
+    for path in masks.chain(placeholders) {
+        let Ok(name) = path.strip_prefix(top) else {
+            continue;
+        };
+        let name = name.as_os_str().as_bytes();
+        // A pattern can't hold a line break.
+        if name.is_empty() || name.contains(&b'\n') {
+            continue;
+        }
+        contents.push(b'/');
+        for &byte in name {
+            if b"\\*?[ ".contains(&byte) {
+                contents.push(b'\\');
+            }
+            contents.push(byte);
+        }
+        contents.push(b'\n');
+    }
+    Some((exclude, contents))
 }
 
 #[cfg(target_os = "linux")]
@@ -1663,7 +1793,7 @@ fn prepare_mount_points(policy: &SandboxPolicy) -> Result<Vec<MountPoint>> {
         .filter(|path| !hidden_by_tmpfs(path, policy) && !policy.links_to_hidden(path))
         .chain(&policy.read_only)
         .filter_map(|path| writable_mount_target(path, policy))
-        .filter(|path| !std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() != 0))
+        .filter(|path| path.symlink_metadata().is_err() || mount_point::like_placeholder(path))
         .collect::<std::collections::BTreeSet<_>>();
     // A fresh /tmp already hides the registry. Only initialize it if a
     // placeholder might be shared, or a bind can expose its host path.
@@ -1811,12 +1941,14 @@ const SYSTEM_MOUNTS: &[&str] = &[
 
 /// The `bwrap` arguments up to and including the command to run inside.
 /// `socket` is the proxy's, and the ones for `loopback_ports` are in `dir`.
+/// `exclude` is a file to show in place of another, from [`git_exclude`].
 pub fn bwrap_args(
     policy: &SandboxPolicy,
     exe: &Path,
     socket: &Path,
     dir: &Path,
     ca: &Path,
+    exclude: Option<(&Path, &Path)>,
     command: &[String],
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = BASE_FLAGS.iter().map(OsString::from).collect();
@@ -1867,12 +1999,16 @@ pub fn bwrap_args(
         push(&[s("--symlink"), target.as_os_str(), path.as_os_str()]);
     }
     for (path, exists) in read_only_mounts(policy) {
+        // A missing one that has its placeholder by now exists here.
         let source = if exists { path } else { Path::new("/dev/null") };
         let target = if exists {
             path.to_path_buf()
         } else {
             mask_target(path)
         };
+        push(&[s("--ro-bind"), source.as_os_str(), target.as_os_str()]);
+    }
+    if let Some((source, target)) = exclude {
         push(&[s("--ro-bind"), source.as_os_str(), target.as_os_str()]);
     }
     let [bridge_exe, bridge_socket, bridge_ca] =
@@ -2235,8 +2371,25 @@ impl Sandbox {
                     let mut policy = self.policy.clone();
                     protect_bwrap_git(&mut policy)?;
                     let mount_points = prepare_mount_points(&policy)?;
-                    let args =
-                        bwrap_args(&policy, &exe, socket, socket_dir.path(), &proxy.ca, command);
+                    let exclude = match git_exclude(&policy) {
+                        Some((target, contents)) => {
+                            let source = socket_dir.path().join("exclude");
+                            std::fs::write(&source, contents)?;
+                            Some((source, target))
+                        }
+                        None => None,
+                    };
+                    let args = bwrap_args(
+                        &policy,
+                        &exe,
+                        socket,
+                        socket_dir.path(),
+                        &proxy.ca,
+                        exclude
+                            .as_ref()
+                            .map(|(source, target)| (source.as_path(), target.as_path())),
+                        command,
+                    );
                     let bridge: std::net::SocketAddr = ([127, 0, 0, 1], BRIDGE_PORT).into();
                     Ok(Launch {
                         program: "bwrap".into(),
@@ -2730,13 +2883,86 @@ mod tests {
     fn bwrap_refuses_writable_git_paths_from_a_subdirectory() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join(".git/hooks")).unwrap();
-        for path in ["../.git", "../.git/hooks"] {
+        let policy = |path: &str| {
             let config = ProxyConfig {
                 sandbox_allow_write: vec![path.into()],
                 ..Default::default()
             };
-            let mut policy = project(root.path(), &[], &config);
-            assert!(protect_bwrap_git(&mut policy).is_err());
+            project(root.path(), &[], &config)
+        };
+        assert!(protect_bwrap_git(&mut policy("../.git/hooks")).is_err());
+        protect_bwrap_git(&mut policy("../.git")).unwrap();
+    }
+
+    #[test]
+    fn bwrap_keeps_a_listed_git_dir_writable_but_not_what_runs_code() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(cwd.join(".git/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(cwd.join("nested/.git")).unwrap();
+        std::fs::write(cwd.join(".git/HEAD"), "").unwrap();
+        std::fs::write(cwd.join(".git/worktrees/wt/commondir"), "../..").unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_write: vec![".git".into()],
+            ..Default::default()
+        };
+        let mut policy = project(root.path(), &[], &config);
+        protect_bwrap_git(&mut policy).unwrap();
+        let args = argv(&policy);
+        let git = policy.cwd.join(".git");
+        assert!(!policy.read_only.contains(&git));
+        for dir in [git.clone(), git.join("worktrees/wt")] {
+            let name = dir.to_str().unwrap();
+            let pin = position(&args, &["--bind", name, name]).unwrap();
+            for code in GIT_CODE_PATHS {
+                let path = dir.join(code);
+                assert!(policy.read_only.contains(&path), "{}", path.display());
+                let mount = args
+                    .windows(3)
+                    .position(|part| part[0] == "--ro-bind" && Path::new(&part[2]) == path)
+                    .unwrap();
+                assert!(pin < mount);
+            }
+        }
+        // Not listed, so none of it is writable.
+        assert!(policy.read_only.contains(&policy.cwd.join("nested/.git")));
+    }
+
+    #[test]
+    fn allowing_a_worktrees_git_file_allows_the_directories_it_names() {
+        let root = tempfile::tempdir().unwrap();
+        let main = root.path().join("main/.git");
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(main.join("worktrees/wt")).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(main.join("HEAD"), "").unwrap();
+        std::fs::write(main.join("worktrees/wt/HEAD"), "").unwrap();
+        std::fs::write(main.join("worktrees/wt/commondir"), "../..").unwrap();
+        std::fs::write(cwd.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_write: vec![".git".into()],
+            ..Default::default()
+        };
+        let main = std::fs::canonicalize(main).unwrap();
+        let policy = project(root.path(), &[], &config);
+        assert!(policy.writable.contains(&main));
+        assert!(policy.writable.contains(&main.join("worktrees/wt")));
+        assert!(policy.read_only.contains(&main.join("hooks")));
+        assert!(policy.read_only.contains(&policy.cwd.join(".git")));
+        // A file that names something else opens nothing, nor does one that
+        // names a Git directory whose submodules wouldn't be found.
+        let other = root.path().join("other");
+        std::fs::create_dir_all(other.join("modules/sub")).unwrap();
+        std::fs::write(cwd.join(".git"), "gitdir: ../other").unwrap();
+        for metadata in [None, Some("HEAD"), Some("config")] {
+            if let Some(name) = metadata {
+                std::fs::write(other.join(name), "").unwrap();
+            }
+            let policy = project(root.path(), &[], &config);
+            assert_eq!(
+                policy.writable,
+                [policy.cwd.clone(), policy.cwd.join(".git")]
+            );
         }
     }
 
@@ -3420,6 +3646,7 @@ mod tests {
             Path::new("/tmp/fnox-sandbox-x/proxy.sock"),
             Path::new("/tmp/fnox-sandbox-x"),
             Path::new("/tmp/fnox-proxy-ca.pem"),
+            None,
             &["node".to_string(), "agent.js".to_string()],
         )
         .into_iter()

@@ -438,7 +438,7 @@ Inside the sandbox the command:
 - **Can reach only the proxy,** unless you open [local ports](#local-ports). Every other connection fails, including ones from clients that ignore `HTTPS_PROXY`. Local sockets are unreachable too: on Linux the sandbox has no `/run`, which takes the fnox daemon, D-Bus, gpg-agent, and the Docker socket with it, and `SSH_AUTH_SOCK` and `XDG_RUNTIME_DIR` are unset.
 - **Cannot read fnox's files or common credential directories.** Hidden: your fnox config directory, state and data directories, every `fnox.toml` (and `fnox.local.toml`, profile files, and imports) that applies to the working directory, the [files that config names](#files-your-config-names), and `~/.ssh`, `~/.aws`, `~/.azure`, `~/.keeper`, `~/.kube`, `~/.gnupg`, `~/.password-store`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/op`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`, and a few similar paths. Config files that apply but don't exist yet, such as `fnox.local.toml`, can't be created by the command either, because fnox or git would read them later outside the sandbox. On Linux, concurrent bwrap sandboxes in the same directory share empty placeholder files for missing paths. fnox removes each placeholder when the last sandbox using it exits.
 - **Can write only the working directory and temporary files.** Everything else is read-only.
-  - **Linux bwrap** scans the working directory and every `sandbox_allow_write` tree before launch. It mounts existing `.git` directories and files read-only, including those in nested repositories, submodules and linked worktrees. The command can edit source files, but Git operations that update this metadata (such as staging and committing) fail. The sandbox refuses to start if it cannot inspect a tree, finds a symlink at or inside `.git`, or a writable root is itself inside or equal to `.git`. Directories containing protected metadata cannot be renamed during the run.
+  - **Linux bwrap** scans the working directory and every `sandbox_allow_write` tree before launch. It mounts existing `.git` directories and files read-only, including those in nested repositories, submodules and linked worktrees. The command can edit source files, but Git operations that update this metadata (such as staging and committing) fail unless you [let it commit](#committing-from-the-sandbox). The sandbox refuses to start if it cannot inspect a tree, finds a symlink at or inside `.git`, or a writable root is only a part of a Git directory. Directories containing protected metadata cannot be renamed during the run.
   - **macOS** scans the same trees before launch. In every `.git` directory, including those of nested repositories, submodules and linked worktrees, it protects `hooks`, `config`, `config.worktree` and `commondir`, even if they don't exist yet, and it protects the `.git` files of worktrees and submodules. The command can still stage and commit. Directories that lead to a protected or hidden path cannot be renamed or removed. If one of these, or a hook, is a link, the file it leads to is protected too. The sandbox refuses to start if it cannot list a `hooks` directory, or if it finds more than 500 Git directories and `.git` files. A linked worktree has one of each.
   - **Landlock** refuses a `sandbox_allow_write` path that is a repository or worktree, that contains the `.git` of the one you work in, or that would let the command change the same protected files inside a `.git` directory. It doesn't look for other repositories deeper inside a listed path, so the command can change the hooks and config of those.
   - These checks don't protect repositories created after launch, Git metadata stored under other names, or, on macOS, repositories in the temporary directories, unless you work in one or list it. On macOS, a directory that can't be listed is made read-only as a whole, but a file elsewhere that a Git hook inside it links to is not protected. Keep external Git directories, custom hook paths and files that a Git config includes outside writable trees.
@@ -456,6 +456,27 @@ sandbox_allow_read = ["fnox.toml"]
 ```
 
 `sandbox_allow_read` takes a path the sandbox hides by default, or a directory containing one.
+
+### Committing from the sandbox
+
+On macOS the command can commit. With `bwrap` it can't by default, because all of `.git` is read-only. List `.git` to allow it:
+
+```toml
+[proxy]
+sandbox = true
+sandbox_allow_write = [".git"]
+sandbox_allow_read = ["fnox.toml"]
+```
+
+The command can then stage, commit and switch branches, but can't change `hooks`, `config`, `config.worktree` or `commondir`, in the repository or its worktrees and submodules. Commands that write the config, such as `git config` and `git push -u`, still fail. Other repositories in the project stay read-only until you list their `.git` too.
+
+- **Worktrees and submodules:** there `.git` is a file that names the real Git directory, and listing it opens that directory. In a linked worktree, this is the `.git` of the main repository, which all its worktrees share. A Git directory outside any `.git` directory, as `git init --separate-git-dir` makes, stays read-only.
+- **If `fnox.toml` is committed,** also list it in `sandbox_allow_read`, as above. Otherwise Git sees the hidden file as changed, and `git add --all` and `git commit --all` fail. It stays read-only. fnox leaves the other files that it hides out of `git add --all`, but only in the repository you start in: in another listed repository, name the files to add if `sandbox_deny_read` hides one there.
+- **Placeholders:** while the command runs, fnox puts small files in place of a missing `config.worktree`, `commondir` or `hooks`. Git works as usual with them, and fnox removes them afterwards.
+- **Git outside the sandbox:** when you change the Git config during a run, such as with `git push -u` in another terminal, the new file is writable to the command until fnox protects it, usually within a few milliseconds. A command that waits for that moment could add settings that run code the next time you use Git. If you don't trust the command that far, leave `.git` out of the list, or don't change the config during a run. See [editing files during a run](#editing-files-during-a-run).
+- **Before you continue a rebase** that the command left unfinished, look at its steps with `git rebase --edit-todo`: they can run commands. This applies on macOS too.
+
+`landlock` can't protect files inside a writable directory, so it refuses `.git` in `sandbox_allow_write`.
 
 ### Devices such as the GPU
 

@@ -18,8 +18,8 @@
 
 use super::processes::{children, is_gone};
 use super::{
-    Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, first_link, hidden_masks, links_to_hidden,
-    mask_target, mount_point, read_only_mounts, writable_mount_target,
+    Mask, MountPoint, SANDBOX_DIR, SandboxPolicy, first_link, git_dir_of, hidden_masks,
+    links_to_hidden, mask_target, mount_point, read_only_mounts, writable_mount_target,
 };
 use std::collections::HashSet;
 use std::ffi::{CString, OsStr, OsString};
@@ -51,6 +51,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 enum Kind {
     Hidden,
     ReadOnly,
+    /// Writable, but mounted so that the command can't rename it.
+    Pinned,
 }
 
 struct Protection {
@@ -59,6 +61,10 @@ struct Protection {
     /// Whether the command could create the path if it went missing, and
     /// must not.
     keep: bool,
+    /// The Git directory that `path` is part of, if the command may write the
+    /// rest of it. When that is removed, such as with a worktree, there is
+    /// nothing left to keep: the command may create repositories anyway.
+    git_dir: Option<PathBuf>,
 }
 
 /// The paths of one sandbox that need watching. The default has none.
@@ -82,9 +88,23 @@ impl Protections {
                         && writable_mount_target(&path, policy).is_some(),
                     path,
                     kind: Kind::Hidden,
+                    git_dir: None,
                 }
             })
             .collect();
+        // Before what is in them: a mount takes the ones below it along.
+        let git_dirs: std::collections::BTreeSet<&Path> = policy
+            .read_only
+            .iter()
+            .filter_map(|path| git_dir_of(path))
+            .filter(|dir| policy.writable.iter().any(|root| root == dir))
+            .collect();
+        protections.extend(git_dirs.into_iter().map(|dir| Protection {
+            path: dir.to_path_buf(),
+            kind: Kind::Pinned,
+            keep: false,
+            git_dir: None,
+        }));
         for (path, exists) in read_only_mounts(policy) {
             // Hidden paths are mounted last, over what is in them.
             if protections
@@ -103,6 +123,7 @@ impl Protections {
                     mask_target(path)
                 },
                 kind: Kind::ReadOnly,
+                git_dir: git_dir_of(path).map(Path::to_path_buf),
             });
         }
         Self {
@@ -247,6 +268,14 @@ impl Watcher {
                     // The command can't create it, and if something else does
                     // it is exposed until the next check.
                     Seen::Missing if !protection.keep => {}
+                    Seen::Missing
+                        if protection
+                            .git_dir
+                            .as_ref()
+                            .is_some_and(|dir| dir.symlink_metadata().is_err()) =>
+                    {
+                        *missing = None;
+                    }
                     Seen::Missing => {
                         let since = *missing.get_or_insert_with(Instant::now);
                         if since.elapsed() >= MISSING_GRACE {
@@ -478,6 +507,7 @@ impl View {
         }
         let mount = match kind {
             Kind::ReadOnly => Mount::ReadOnly,
+            Kind::Pinned => Mount::Same,
             Kind::Hidden if metadata.is_dir() => Mount::EmptyDir,
             Kind::Hidden => Mount::EmptyFile,
         };
@@ -583,6 +613,8 @@ enum Mount {
     EmptyDir,
     /// The target itself, read-only.
     ReadOnly,
+    /// The target itself, as it is.
+    Same,
 }
 
 // From the kernel's `linux/mount.h`; `libc` has them for few targets.
@@ -636,14 +668,18 @@ unsafe fn join_and_mount(user: RawFd, mounts: RawFd, target: RawFd, mount: Mount
                 ))?,
                 MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV,
             ),
-            Mount::ReadOnly => (
+            Mount::ReadOnly | Mount::Same => (
                 checked(libc::syscall(
                     libc::SYS_open_tree,
                     target,
                     empty,
                     clone_flags | libc::AT_EMPTY_PATH | libc::AT_RECURSIVE,
                 ))?,
-                MOUNT_ATTR_RDONLY,
+                if matches!(mount, Mount::ReadOnly) {
+                    MOUNT_ATTR_RDONLY
+                } else {
+                    0
+                },
             ),
             Mount::EmptyDir => {
                 let context = checked(libc::syscall(
@@ -726,6 +762,7 @@ fn only_events_for_protected_names_matter() {
         path: PathBuf::from("/home/me/.config/gh"),
         kind: Kind::Hidden,
         keep: false,
+        git_dir: None,
     }]);
     let event = |name: &[u8]| {
         let mut event = vec![0u8; size_of::<libc::inotify_event>() - 4];
