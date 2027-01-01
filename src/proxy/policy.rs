@@ -385,9 +385,8 @@ impl ProxyPolicy {
         }
     }
 
-    /// The sources of rules whose domain and route match a request and whose
-    /// placeholder it carries in the rule's own header, query parameter or field,
-    /// read the way [`Self::authorize`] reads them (query values decoded)
+    /// The sources whose values [`Self::authorize`] would put into a request.
+    /// None if it would refuse the request whatever their values are.
     pub(super) fn sources_needed(
         &self,
         domain: &str,
@@ -396,51 +395,22 @@ impl ProxyPolicy {
         headers: &[(String, String)],
         body: &JsonBody,
     ) -> Vec<&Source> {
-        let path = url.path();
-        let query = QuerySegments::parse(url.query());
-        // `authorize` refuses such a request
-        if self
-            .repeated_placeholder(domain, headers, path, &query, body)
-            .is_some()
-        {
-            return Vec::new();
+        let mut sources = Vec::new();
+        let placed = self.substitute(
+            domain,
+            method,
+            &mut url.clone(),
+            &mut headers.to_vec(),
+            &mut body.clone(),
+            |source| {
+                sources.push(source);
+                Ok(String::new())
+            },
+        );
+        if placed.is_err() {
+            sources.clear();
         }
-        self.rules
-            .iter()
-            .filter(|rule| {
-                domain_matches(&rule.domain, domain)
-                    && rule.route_matches(method, path)
-                    && match &rule.target {
-                        Target::Header(name) => headers.iter().any(|(header, value)| {
-                            header.eq_ignore_ascii_case(name)
-                                && header_place(value, &rule.placeholder).is_some()
-                        }),
-                        Target::Query(name) => query
-                            .param_containing(&rule.placeholder)
-                            .is_some_and(|param| param == *name),
-                        Target::Json(_) => body.occurrences(&rule.placeholder) == 1,
-                    }
-            })
-            .map(|rule| &rule.source)
-            .collect()
-    }
-
-    /// A rule for `domain` whose placeholder a request has more than once
-    fn repeated_placeholder(
-        &self,
-        domain: &str,
-        headers: &[(String, String)],
-        path: &str,
-        query: &QuerySegments,
-        body: &JsonBody,
-    ) -> Option<&PreparedRule> {
-        self.rules
-            .iter()
-            .filter(|rule| domain_matches(&rule.domain, domain))
-            .find(|rule| {
-                let in_head = Occurrences::count(&rule.placeholder, headers, path, query).total;
-                in_head + body.occurrences(&rule.placeholder) > 1
-            })
+        sources
     }
 
     pub(super) fn has_domain(&self, domain: &str) -> bool {
@@ -668,6 +638,26 @@ impl ProxyPolicy {
         headers: &mut [(String, String)],
         body: &mut JsonBody,
     ) -> Result<Vec<String>> {
+        self.substitute(domain, method, url, headers, body, |source| {
+            self.values.value(source).ok_or_else(|| match source {
+                Source::Secret(secret) => proxy_error(format!(
+                    "secret '{secret}' is not set yet; set it, for example with `fnox set {secret}`, and retry"
+                )),
+                Source::Lease { lease, .. } => self.leases.unavailable(lease),
+            })
+        })
+    }
+
+    /// [`Self::authorize`] with the values that `value` gives
+    fn substitute<'a>(
+        &'a self,
+        domain: &str,
+        method: &str,
+        url: &mut reqwest::Url,
+        headers: &mut [(String, String)],
+        body: &mut JsonBody,
+        mut value: impl FnMut(&'a Source) -> Result<String>,
+    ) -> Result<Vec<String>> {
         let path = url.path().to_string();
         let domain_rules: Vec<_> = self
             .rules
@@ -713,12 +703,15 @@ impl ProxyPolicy {
         let query = QuerySegments::parse(url.query());
         let mut query_edits: Vec<Vec<Edit>> = query.raw.iter().map(|_| Vec::new()).collect();
         let mut body_values = Vec::new();
-        if let Some(rule) = self.repeated_placeholder(domain, headers, &path, &query, body) {
-            return Err(proxy_error(format!(
-                "placeholder for '{}' appeared more than once",
-                rule.source.name()
-            )));
-        }
+        // Reported last, so a misplaced placeholder is reported as misplaced
+        // rather than as a secret to set
+        let mut unavailable = None;
+        let mut value = |source| {
+            value(source).unwrap_or_else(|error| {
+                unavailable.get_or_insert(error);
+                String::new()
+            })
+        };
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
@@ -730,8 +723,15 @@ impl ProxyPolicy {
                 total: in_head,
             } = Occurrences::count(&rule.placeholder, headers, &path, &query);
             let in_body = body.occurrences(&rule.placeholder);
-            if in_head + in_body == 0 {
+            let occurrences = in_head + in_body;
+            if occurrences == 0 {
                 continue;
+            }
+            if occurrences > 1 {
+                return Err(proxy_error(format!(
+                    "placeholder for '{}' appeared more than once",
+                    rule.source.name()
+                )));
             }
             let outside = || {
                 let refused_for_encoding = encoded
@@ -754,19 +754,6 @@ impl ProxyPolicy {
                         && candidate.route_matches(method, &path)
                         && target(&candidate.target)
                 })
-            };
-
-            // Checked after the placeholder's place, so a misplaced one is
-            // reported as misplaced rather than as a secret to set
-            let value = || {
-                self.values
-                    .value(&rule.source)
-                    .ok_or_else(|| match &rule.source {
-                        Source::Secret(secret) => proxy_error(format!(
-                            "secret '{secret}' is not set yet; set it, for example with `fnox set {secret}`, and retry"
-                        )),
-                        Source::Lease { lease, .. } => self.leases.unavailable(lease),
-                    })
             };
 
             let overlap = || {
@@ -796,7 +783,7 @@ impl ProxyPolicy {
                         rule.source.name()
                     ))
                 })?;
-                let value = value()?;
+                let value = value(&rule.source);
                 if matches!(place, Place::Login(Position::Username(_))) && value.contains(':') {
                     return Err(proxy_error(format!(
                         "the value of '{}' has a colon, so it can't be the username of a Basic login",
@@ -823,7 +810,7 @@ impl ProxyPolicy {
                 }
                 edits[index].push(new);
             } else if in_body > 0 {
-                body_values.push((rule.placeholder.as_str(), value()?));
+                body_values.push((rule.placeholder.as_str(), value(&rule.source)));
             } else {
                 let (index, name, at) = query.place(&rule.placeholder).ok_or_else(outside)?;
                 if !allows(&|target| matches!(target, Target::Query(allowed) if *allowed == name)) {
@@ -832,7 +819,7 @@ impl ProxyPolicy {
                 let new = Edit {
                     at,
                     len: rule.placeholder.len(),
-                    value: value()?,
+                    value: value(&rule.source),
                 };
                 if query_edits[index].iter().any(|other| other.overlaps(&new)) {
                     return Err(overlap());
@@ -840,6 +827,9 @@ impl ProxyPolicy {
                 query_edits[index].push(new);
             }
             injected.push(rule.source.label());
+        }
+        if let Some(error) = unavailable {
+            return Err(error);
         }
         for ((_, value), edits) in headers.iter_mut().zip(edits) {
             let Some(first) = edits.first() else {
@@ -978,12 +968,6 @@ impl QuerySegments {
                 name.matches(placeholder).count() + value.matches(placeholder).count()
             })
             .sum()
-    }
-
-    /// The decoded name of the parameter whose value holds the placeholder, or
-    /// `None` when the placeholder is in a parameter name instead.
-    pub(super) fn param_containing(&self, placeholder: &str) -> Option<String> {
-        self.place(placeholder).map(|(_, name, _)| name)
     }
 
     /// The segment whose value holds the placeholder, its decoded name, and

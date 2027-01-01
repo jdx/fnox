@@ -772,11 +772,21 @@ async fn a_leased_credential_is_filled_in_and_redacted() {
 }
 
 #[tokio::test]
-async fn nothing_is_minted_for_a_request_that_repeats_another_placeholder() {
-    let backend = FakeBackend::new(|_| None);
-    let headers = format!("{JSON}authorization: other-one\r\nx-a: other-one\r\n");
-    let request = request_with("PATCH", ENV, &headers, &body());
-    let outcome = exchange_with(lease_plan(&backend), &request, echo).await;
-    outcome.refused(403, "appeared more than once");
-    assert_eq!(backend.mints(), 0);
+async fn nothing_is_minted_for_a_request_that_is_refused_for_another_placeholder() {
+    for (headers, reason) in [
+        (
+            "authorization: other-one\r\nx-a: other-one\r\n",
+            "appeared more than once",
+        ),
+        (
+            "x-a: other-one\r\n",
+            "'OTHER' appeared outside its allowed route or target",
+        ),
+    ] {
+        let backend = FakeBackend::new(|_| None);
+        let request = request_with("PATCH", ENV, &format!("{JSON}{headers}"), &body());
+        let outcome = exchange_with(lease_plan(&backend), &request, echo).await;
+        outcome.refused(403, reason);
+        assert_eq!(backend.mints(), 0);
+    }
 }

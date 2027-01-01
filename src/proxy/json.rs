@@ -482,7 +482,7 @@ fn refusal(name: &str, why: &str) -> String {
     format!("the JSON field for '{name}' can't be filled in: {why}")
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct JsonPlace {
     placeholder: String,
     /// The string with its quotes
@@ -491,7 +491,7 @@ struct JsonPlace {
 
 /// A request body that was checked, and where placeholders in it are. The
 /// default is for a request whose body no rule looks at.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct JsonBody {
     pub(super) bytes: Vec<u8>,
     places: Vec<JsonPlace>,
