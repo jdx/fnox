@@ -1505,27 +1505,38 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
         .filter(|dir| MACOS_TEMP_DIRS.iter().any(|temp| dir.starts_with(temp)))
         .filter(|dir| dir.join(".git").symlink_metadata().is_ok())
         .map(Path::to_path_buf);
-    let mut closed = std::collections::BTreeSet::new();
+    // Every Git directory is read-only, also one outside the writable trees'
+    // `.git` directories that a link or a `.git` file leads to.
+    let mut closed = git_dirs;
     let mut fallbacks = std::collections::BTreeSet::new();
+    let must_stay_writable =
+        |path: &Path| policy.writable.iter().any(|root| root.starts_with(path));
     for top in tops.into_iter().chain(around) {
         let git = top.join(".git");
-        if can_commit(&canonicalize_lossy(&follow_links(&git))) {
+        let target = canonicalize_lossy(&follow_links(&git));
+        if can_commit(&target) {
             fallbacks.extend(fallback_git_dirs(&top, &writable).map(Path::to_path_buf));
         } else {
             check_granted_inside(&git, &granted)?;
+            if target.is_dir() && must_stay_writable(&target) {
+                return Err(FnoxError::Config(format!(
+                    "the sandbox cannot protect {} because it is a symlink to {}, which the \
+                     command may write",
+                    git.display(),
+                    target.display()
+                )));
+            }
+        }
+        for dir in git_dirs_of(&git) {
+            if holds_git_metadata(&dir) {
+                read_only.extend(git_code(&dir));
+                closed.extend(with_links(&dir));
+            }
         }
         closed.extend(with_links(&git));
     }
-    // A link in `.git` can lead to one elsewhere, such as a submodule's.
-    closed.extend(
-        git_dirs
-            .into_iter()
-            .filter(|dir| granted.is_empty() || in_git(dir)),
-    );
-    // A link can also lead to a directory that has to stay writable.
-    closed.retain(|path| {
-        !can_commit(path) && !policy.writable.iter().any(|root| root.starts_with(path))
-    });
+    // What a `.git` file names can be a parent of a listed one.
+    closed.retain(|path| !can_commit(path) && !must_stay_writable(path));
     // A gitfile can be listed too, but never changed.
     closed.extend(granted.iter().filter(|root| !root.is_dir()).cloned());
     for dir in fallbacks {
@@ -1533,7 +1544,8 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
         // One that is there already may be valid, and then the directory needs
         // the same protection as a repository.
         if head.symlink_metadata().is_ok() {
-            read_only.extend(git_code(&dir));
+            // Its config and hooks are where a `commondir` says.
+            read_only.extend(git_dirs_of(&dir).iter().flat_map(|dir| git_code(dir)));
         }
         read_only.extend(with_links(&head));
     }
@@ -3192,6 +3204,15 @@ mod tests {
                     .contains(&policy.cwd.join("deep").join(name))
             );
         }
+        // Git reads the config from where `commondir` says.
+        std::fs::write(cwd.join("commondir"), "shared").unwrap();
+        let mut policy = project(
+            root.path(),
+            &[],
+            &allow_write(&[".git", "deep/nested/.git"]),
+        );
+        protect_seatbelt_git(&mut policy).unwrap();
+        assert!(policy.read_only.contains(&policy.cwd.join("shared/config")));
     }
 
     #[test]
@@ -3429,20 +3450,51 @@ mod tests {
     }
 
     #[test]
-    fn seatbelt_leaves_submodules_in_a_linked_directory_usable() {
+    fn seatbelt_keeps_git_dirs_elsewhere_read_only() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
-        std::fs::create_dir_all(cwd.join(".git")).unwrap();
-        std::fs::create_dir_all(cwd.join("store/hooks/refs")).unwrap();
+        for dir in [".git", "store/hooks/refs", "real-git", "wt"] {
+            std::fs::create_dir_all(cwd.join(dir)).unwrap();
+        }
+        // The Git directory of a submodule named `hooks`, and one that a file names.
         std::fs::write(cwd.join("store/hooks/config"), "").unwrap();
+        std::fs::write(cwd.join("real-git/HEAD"), "").unwrap();
+        std::fs::write(cwd.join("wt/.git"), "gitdir: ../real-git").unwrap();
         std::os::unix::fs::symlink("../store", cwd.join(".git/modules")).unwrap();
-        let mut policy = project(root.path(), &[], &allow_write(&[".git"]));
-        protect_seatbelt_git(&mut policy).unwrap();
-        let protected = |path: &str| policy.read_only.contains(&policy.cwd.join(path));
-        assert!(protected(".git/modules"));
-        assert!(protected("store/hooks/config"));
-        // The Git directory of a submodule named `hooks`.
-        assert!(!protected("store/hooks"));
+        for listed in [&[][..], &[".git"]] {
+            let mut policy = project(root.path(), &[], &allow_write(listed));
+            protect_seatbelt_git(&mut policy).unwrap();
+            let closed = |path: &str| {
+                let path = policy.cwd.join(path);
+                path.ancestors()
+                    .any(|dir| policy.read_only.iter().any(|root| root == dir))
+            };
+            for path in [
+                ".git/modules",
+                "store/hooks/index",
+                "real-git/index",
+                "wt/.git",
+            ] {
+                assert!(closed(path), "{listed:?} {path}");
+            }
+            assert!(!closed("store/new"));
+            assert_eq!(closed(".git/index"), listed.is_empty());
+        }
+    }
+
+    #[test]
+    fn seatbelt_refuses_a_git_link_to_a_writable_path() {
+        for listed in [".git", ".git/refs"] {
+            let root = tempfile::tempdir().unwrap();
+            let cwd = root.path().join("project");
+            std::fs::create_dir_all(cwd.join("store/refs")).unwrap();
+            std::fs::write(cwd.join("store/HEAD"), "").unwrap();
+            std::os::unix::fs::symlink("store", cwd.join(".git")).unwrap();
+            protect_seatbelt_git(&mut project(root.path(), &[], &allow_write(&[]))).unwrap();
+            let mut policy = project(root.path(), &[], &allow_write(&[listed]));
+            let error = protect_seatbelt_git(&mut policy).unwrap_err().to_string();
+            assert!(error.contains("symlink"), "{error}");
+        }
     }
 
     #[test]

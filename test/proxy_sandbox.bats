@@ -398,6 +398,28 @@ _allow_commits() {
 	assert_file_not_exists "$MARKER"
 }
 
+@test "macOS sandbox keeps the repository of a worktree in a temporary directory read-only" {
+	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
+	_require_sandbox
+	_allow_commits
+	grep -v sandbox_allow_write fnox.toml >new.toml
+	local away
+	away="$(mktemp -d /tmp/fnox-test-worktree.XXXXXX)"
+	git clone -q . "$away/main"
+	git -C "$away/main" worktree add -q "$away/wt"
+	cp new.toml "$away/wt/fnox.toml"
+	run bash -c 'cd "$1" && "$2" proxy run --sandbox -- sh -c "$3"' _ "$away/wt" "$FNOX_BIN" '
+		for path in config HEAD new hooks/pre-commit worktrees/wt/HEAD; do
+			(echo planted >>"../main/.git/$path") 2>/dev/null && echo "ESCAPED write $path"
+		done
+		git status >/dev/null && echo readable
+	'
+	rm -rf "$away"
+	assert_success
+	assert_line "readable"
+	refute_output --partial "ESCAPED"
+}
+
 @test "proxy run --sandbox keeps the project from becoming a repository when .git is broken" {
 	_require_sandbox
 	_allow_commits
