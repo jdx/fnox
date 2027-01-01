@@ -2423,7 +2423,7 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     // xcrun shares its cache with tools outside the sandbox. Match the
     // name even when the file is absent or TMPDIR was overridden.
     profile.push_str(
-        "(deny file-write* (regex #\"^/private/(var/folders|tmp)/(.*/)?[xX][cC][rR][uU][nN]_[dD][bB]($|/)\"))\n",
+        "(deny file-write* (regex #\"^/private/(var/folders|tmp)/(.*/)?[xX][cC][rR][uU][nN]_[dD][bB]($|/|-)\"))\n",
     );
     if let Some(roots) = &policy.readable {
         // Looking up a path's attributes reveals that it exists, not what it
@@ -2657,6 +2657,25 @@ impl Sandbox {
                 std::env::temp_dir(),
             ] {
                 let cache = canonicalize_lossy(&temp).join("xcrun_db");
+                // Seatbelt prevents making new links but cannot find an
+                // existing hard link by the name of the cache.
+                use std::os::unix::fs::MetadataExt;
+                match cache.metadata() {
+                    Ok(meta) if meta.is_file() && meta.nlink() > 1 => {
+                        return Err(FnoxError::Config(format!(
+                            "the sandbox cannot protect {} because it has multiple hard links",
+                            cache.display()
+                        )));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(FnoxError::Config(format!(
+                            "the sandbox cannot check {}: {error}",
+                            cache.display()
+                        )));
+                    }
+                }
                 policy.read_only.extend(with_links(&cache));
             }
             let mut args = vec![

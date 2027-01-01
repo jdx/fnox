@@ -613,7 +613,7 @@ _allow_commits() {
 	scratch=$(mktemp -d /tmp/fnox-cache.XXXXXX)
 	echo original >"$scratch/xcrun_db"
 	TMPDIR="$scratch" run "$FNOX_BIN" proxy run --sandbox -- /usr/bin/python3 -c '
-import fcntl, pathlib, sys, termios
+import fcntl, os, pathlib, sys, termios
 # A non-terminal cannot receive input. Seatbelt must reject the request
 # before it gets to the device.
 with open("/dev/null") as device:
@@ -632,15 +632,25 @@ else:
     sys.exit(1)
 (root / "ordinary").write_text("ok")
 (root / "new").mkdir()
-for path in [root / "xcrun_db", root / "new" / "xcrun_db"]:
+try:
+    os.link(root / "xcrun_db", root / "alias")
+except PermissionError:
+    pass
+else:
+    sys.exit(1)
+for path in [root / "xcrun_db", root / "new" / "xcrun_db", root / "xcrun_db-test"]:
     try:
         path.write_text("changed")
     except PermissionError:
         continue
     sys.exit(1)
 ' "$scratch"
-	rm -rf "$scratch"
 	assert_success
+	ln "$scratch/xcrun_db" "$scratch/alias"
+	TMPDIR="$scratch" run "$FNOX_BIN" proxy run --sandbox -- true
+	rm -rf "$scratch"
+	assert_failure
+	assert_output --partial "multiple hard links"
 }
 
 @test "proxy run --sandbox lets the command commit in a linked worktree and a submodule" {
