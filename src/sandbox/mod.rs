@@ -105,6 +105,13 @@ const MACOS_KEYCHAIN_PATH: &str = "Library/Keychains";
 /// TLS certificate verification goes through `trustd` and keeps working.
 const KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com.apple.securityd.xpc"];
 
+/// The Mach services that read and write the user's settings. They run
+/// outside the sandbox, so a write through them ignores its file rules and can
+/// change, for example, the shell that a terminal starts. Without them, macOS
+/// uses the files in `~/Library/Preferences` directly, where the rules apply.
+/// A `user-preference-write` rule doesn't stop these writes.
+const PREFERENCES_SERVICES: &[&str] = &["com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon"];
+
 /// Directories that programs need to run, which stay readable when
 /// `sandbox_readable` limits what the command may read. Temporary files,
 /// `/dev` and `/proc` are provided by each backend on Linux. On macOS the
@@ -2143,15 +2150,21 @@ fn forward_ports(ports: &[u16], dir: &Path) -> Result<()> {
 /// outside `policy.writable` and temporary directories, reads of hidden
 /// paths (and, with `policy.readable`, of anything outside it), launching
 /// apps through Launch Services (`open`), which would start them outside the
-/// sandbox, and, unless `policy.keychain`, the services that hand out
-/// keychain items.
+/// sandbox, Apple Events, which could tell a running app such as Terminal to
+/// do so, the service that changes the user's settings on the command's
+/// behalf, and, unless `policy.keychain`, the services that hand out keychain
+/// items.
 pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     let quote = |path: &Path| {
         let text = path.to_string_lossy();
         format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
     };
-    let mut profile =
-        String::from("(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n");
+    let mut profile = String::from(
+        "(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n(deny appleevent-send)\n",
+    );
+    for service in PREFERENCES_SERVICES {
+        profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
+    }
     if !policy.keychain {
         for service in KEYCHAIN_SERVICES {
             profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
@@ -4055,6 +4068,9 @@ mod tests {
         let profile = seatbelt_profile(&policy, 4242);
         assert!(profile.contains("(deny network*)"));
         assert!(profile.contains("(deny lsopen)"));
+        assert!(profile.contains("(deny appleevent-send)"));
+        assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.cfprefsd.agent\"))"));
+        assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\"))"));
         assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))"));
         assert!(profile.contains("(deny mach-lookup (global-name \"com.apple.securityd.xpc\"))"));
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4242\"))"));
@@ -4086,7 +4102,8 @@ mod tests {
             loopback: false,
             loopback_ports: Vec::new(),
         };
-        assert!(!seatbelt_profile(&policy, 4242).contains("mach-lookup"));
+        let profile = seatbelt_profile(&policy, 4242);
+        assert!(KEYCHAIN_SERVICES.iter().all(|name| !profile.contains(name)));
     }
 
     #[cfg(target_os = "macos")]

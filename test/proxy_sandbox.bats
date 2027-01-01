@@ -564,6 +564,70 @@ PLIST
 	assert_file_not_exists "$marker"
 }
 
+@test "proxy run --sandbox blocks Apple Events on macOS" {
+	[ "$(uname)" = "Darwin" ] || skip "Apple Events are macOS-only"
+	command -v python3 >/dev/null 2>&1 || skip "python3 is needed to ask about Apple Events"
+	_require_sandbox
+	# Asks whether this process may control Finder, without sending it anything
+	# and without letting macOS show its permission prompt.
+	cat >ask.py <<'PY'
+import ctypes
+
+lib = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+
+
+class Desc(ctypes.Structure):
+    _pack_ = 2
+    _fields_ = [("type", ctypes.c_uint32), ("handle", ctypes.c_void_p)]
+
+
+def code(text):
+    return int.from_bytes(text, "big")
+
+
+target = Desc()
+name = b"com.apple.finder"
+lib.AECreateDesc.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_long, ctypes.POINTER(Desc)]
+assert lib.AECreateDesc(code(b"bund"), name, len(name), ctypes.byref(target)) == 0
+ask = lib.AEDeterminePermissionToAutomateTarget
+ask.argtypes = [ctypes.POINTER(Desc), ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ubyte]
+ask.restype = ctypes.c_int32
+print("status", ask(ctypes.byref(target), code(b"****"), code(b"****"), 0))
+PY
+	# Control: without the sandbox Finder is found, whatever the user allowed.
+	# -600 means there is no such process, as on a machine without a desktop.
+	run "$FNOX_BIN" proxy run --no-sandbox -- python3 ask.py
+	assert_success
+	assert_output --partial "status "
+	[[ "$output" != *"status -600"* ]] || skip "Finder is not running here"
+
+	run "$FNOX_BIN" proxy run --sandbox -- python3 ask.py
+	assert_success
+	assert_output --partial "status -600"
+}
+
+@test "proxy run --sandbox blocks changing app settings on macOS" {
+	[ "$(uname)" = "Darwin" ] || skip "app settings are macOS-only"
+	_require_sandbox
+	local domain="local.fnox.sandboxprobe.$$"
+	# Control: the same change works without the sandbox.
+	run "$FNOX_BIN" proxy run --no-sandbox -- defaults write "$domain" outside yes
+	local control="$status"
+	run "$FNOX_BIN" proxy run --sandbox -- defaults write "$domain" inside yes
+	local outside inside
+	outside="$(defaults read "$domain" outside 2>&1)" || true
+	inside="$(defaults read "$domain" inside 2>&1)" || true
+	defaults delete "$domain" || true
+	# macOS keeps the emptied file, in the account's home rather than $HOME.
+	local home
+	home="$(unset HOME && cd ~ && pwd)"
+	rm -f "$home/Library/Preferences/$domain.plist"
+
+	[ "$control" -eq 0 ] || fail "defaults write failed without the sandbox"
+	[ "$outside" = yes ] || fail "the control wrote nothing: $outside"
+	[ "$inside" != yes ] || fail "the sandbox let the command change settings"
+}
+
 @test "proxy run --sandbox blocks the keychain on macOS unless allowed" {
 	[ "$(uname)" = "Darwin" ] || skip "the Keychain is macOS-only"
 	_require_sandbox
