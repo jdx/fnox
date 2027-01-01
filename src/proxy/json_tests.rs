@@ -66,7 +66,8 @@ fn received(outcome: &Outcome, body: &str) {
     assert!(!head.contains("transfer-encoding"), "{head}");
 }
 
-/// Checks a body against `rules` without a connection, and fills it in
+/// Checks a body against `rules` without a connection, and fills it in. Tests
+/// don't print its errors: CodeQL takes the name of a secret in one for a secret.
 fn fill(rules: &str, value: &str, body: &str) -> std::result::Result<String, String> {
     let plan = plan_with(rules, value).map_err(|error| error.to_string())?;
     let fields = plan
@@ -262,7 +263,7 @@ async fn bodies_the_rule_does_not_describe_never_reach_the_server() {
     ] {
         let rules = format!("{RULE}{HEADER}");
         let error = fill(&rules, "real-token", &body).unwrap_err();
-        assert!(error.contains(reason), "{body}: {error}");
+        assert!(error.contains(reason), "{body}");
     }
     // Whole requests, with and without a rule that would allow them
     for rules in [RULE.to_string(), format!("{HEADER}{RULE}")] {
@@ -285,7 +286,7 @@ async fn bodies_the_rule_does_not_describe_never_reach_the_server() {
         }
     }
     let error = fill(RULE, "real-token", r#"{"private-key":"private-text"}"#).unwrap_err();
-    assert!(!error.contains("private"), "{error}");
+    assert!(!error.contains("private"));
 }
 
 fn body() -> Vec<u8> {
@@ -428,10 +429,7 @@ async fn other_rules_apply_to_the_same_request() {
         .replace("placeholder", "real-token");
     assert_eq!(fill(&rules, "real-token", both).unwrap(), filled);
     let error = fill(&rules, "real-token", std::str::from_utf8(&body()).unwrap()).unwrap_err();
-    assert!(
-        error.contains("'OTHER'") && error.contains("/SECOND/is_secret"),
-        "{error}"
-    );
+    assert!(error.contains("'OTHER'") && error.contains("/SECOND/is_secret"));
     // A value that looks like another placeholder isn't replaced again
     let swapped = both
         .replace("other-one", "x")
@@ -535,7 +533,7 @@ fn pointers_are_read_as_the_rfc_says() {
         ("/a/b", json!({ "a": "placeholder" })),
     ] {
         let error = fill(&rule(pointer), "real-token", &body.to_string()).unwrap_err();
-        assert!(error.contains("is missing"), "{pointer}: {error}");
+        assert!(error.contains("is missing"), "{pointer}");
     }
 }
 
@@ -728,7 +726,7 @@ fn rules_for_the_same_field_all_apply() {
         for field in ["is_secret", "kind"] {
             let body = body.replace(&format!("\"{field}\":true"), &format!("\"{field}\":false"));
             let error = fill(&rules, "real-token", &body).unwrap_err();
-            assert!(error.contains(field), "{error}");
+            assert!(error.contains(field), "{field}");
         }
     }
 }
