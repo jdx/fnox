@@ -589,6 +589,70 @@ _allow_commits() {
 	assert_file_not_exists .git/config.worktree
 }
 
+@test "a parent commit grant keeps existing and future submodule metadata read-only" {
+	_require_sandbox
+	_allow_commits
+	for state in missing existing; do
+		if [[ "$state" == existing ]]; then
+			mkdir -p .git/modules/sample
+			echo original >.git/modules/sample/HEAD
+		fi
+		run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+			if mkdir -p .git/modules/new 2>/dev/null; then exit 1; fi
+			if (echo changed >.git/modules/sample/HEAD) 2>/dev/null; then exit 1; fi
+			git commit -q --allow-empty -m parent
+		'
+		assert_success
+	done
+}
+
+@test "macOS sandbox keeps terminal input and the developer tools cache protected" {
+	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
+	_require_sandbox
+	local scratch
+	scratch=$(mktemp -d "$PWD/fnox-cache.XXXXXX")
+	echo original >"$scratch/xcrun_db"
+	TMPDIR="$scratch" run "$FNOX_BIN" proxy run --sandbox -- /usr/bin/python3 -c '
+import fcntl, os, pathlib, sys, termios
+# A non-terminal cannot receive input. Seatbelt must reject the request
+# before it gets to the device.
+with open("/dev/null") as device:
+    try:
+        fcntl.ioctl(device, termios.TIOCSTI, bytes(1))
+    except PermissionError:
+        pass
+    else:
+        sys.exit(1)
+root = pathlib.Path(sys.argv[1])
+try:
+    root.rename("moved-cache")
+except PermissionError:
+    pass
+else:
+    sys.exit(1)
+(root / "ordinary").write_text("ok")
+(root / "new").mkdir()
+try:
+    os.link(root / "xcrun_db", root / "alias")
+except PermissionError:
+    pass
+else:
+    sys.exit(1)
+for path in [root / "xcrun_db", root / "new" / "xcrun_db", root / "xcrun_db-test"]:
+    try:
+        path.write_text("changed")
+    except PermissionError:
+        continue
+    sys.exit(1)
+' "$scratch"
+	assert_success
+	ln "$scratch/xcrun_db" "$scratch/alias"
+	TMPDIR="$scratch" run "$FNOX_BIN" proxy run --sandbox -- true
+	rm -rf "$scratch"
+	assert_failure
+	assert_output --partial "multiple hard links"
+}
+
 @test "proxy run --sandbox lets the command commit in a linked worktree and a submodule" {
 	_require_sandbox
 	_allow_commits

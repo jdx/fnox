@@ -1370,11 +1370,12 @@ fn holds_git_metadata(dir: &Path) -> bool {
         .any(|name| is_file_or_link(&dir.join(name)))
 }
 
-/// The Git directory that `path` is in, if it is one of [`GIT_CODE_PATHS`].
+/// The Git directory that `path` is in, if it protects code or the submodule store.
 #[cfg(target_os = "linux")]
 fn git_dir_of(path: &Path) -> Option<&Path> {
     let name = path.file_name()?;
-    (in_git(path) && GIT_CODE_PATHS.iter().any(|code| name == *code)).then(|| path.parent())?
+    (in_git(path) && (name == "modules" || GIT_CODE_PATHS.iter().any(|code| name == *code)))
+        .then(|| path.parent())?
 }
 
 fn is_file_or_link(path: &Path) -> bool {
@@ -1506,6 +1507,9 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
             .iter()
             .any(|root| root.is_dir() && dir.starts_with(root))
     };
+    for dir in git_dirs.iter().filter(|dir| can_commit(dir)) {
+        read_only.extend(with_links(&dir.join("modules")));
+    }
     let mut writable = policy.writable.clone();
     writable.extend(MACOS_TEMP_DIRS.map(PathBuf::from));
     // The command can write a repository in a temporary directory that it
@@ -1835,6 +1839,19 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
         git_dirs,
         ..
     } = scan_git(granted.clone());
+    // A commit grant does not extend to repositories stored under modules.
+    // Protect the directory even before any submodule has been initialized.
+    // Ancestors of a separately granted submodule are outside that grant.
+    for dir in &git_dirs {
+        if granted.iter().any(|root| dir.starts_with(root))
+            && !dir.ancestors().any(|ancestor| git.contains(ancestor))
+        {
+            git.insert(dir.join("modules"));
+        }
+    }
+    // A read-only parent covers its children. Mounting them separately
+    // would also require creating placeholders inside the protected tree.
+    protect.retain(|path| !path.ancestors().any(|ancestor| git.contains(ancestor)));
     protect.extend(blocks);
     if git_dirs.len() > MAX_BWRAP_GIT_DIRS {
         return Err(FnoxError::Config(format!(
@@ -2357,6 +2374,10 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     let mut profile = String::from(
         "(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n(deny appleevent-send)\n",
     );
+    // Keep normal terminal I/O but never let the child queue input.
+    // Darwin TIOCSTI = _IOW('t', 114, char). Avoid relying on the
+    // sandbox compiler exposing a symbolic name for it.
+    profile.push_str("(deny file-ioctl (ioctl-command #x80017472))\n");
     for service in PREFERENCES_SERVICES {
         profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
@@ -2399,6 +2420,13 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
         profile.push_str(&format!("  (subpath {})\n", quote(path)));
     }
     profile.push_str(")\n");
+    // xcrun shares its cache with tools outside the sandbox. Match the
+    // name even when the file is absent or TMPDIR was overridden.
+    let temp = canonicalize_lossy(&std::env::temp_dir());
+    profile.push_str(&format!(
+        "(deny file-write* (require-all (require-any (subpath \"/private/var/folders\") (subpath \"/private/tmp\") (subpath {})) (regex #\"/[xX][cC][rR][uU][nN]_[dD][bB]($|/|-)\")))\n",
+        quote(&temp)
+    ));
     if let Some(roots) = &policy.readable {
         // Looking up a path's attributes reveals that it exists, not what it
         // holds, and resolving any path needs it.
@@ -2624,6 +2652,34 @@ impl Sandbox {
             let address = proxy.address.expect("a loopback proxy has an address");
             let mut policy = self.policy.clone();
             protect_seatbelt_git(&mut policy)?;
+            // Pin the cache's ancestors too. The system temp directory
+            // from confstr can differ from the one selected by TMPDIR.
+            for temp in [
+                fnox_client::RuntimeEnv::from_process().tmpdir,
+                std::env::temp_dir(),
+            ] {
+                let cache = canonicalize_lossy(&temp).join("xcrun_db");
+                // Seatbelt prevents making new links but cannot find an
+                // existing hard link by the name of the cache.
+                use std::os::unix::fs::MetadataExt;
+                match cache.metadata() {
+                    Ok(meta) if meta.is_file() && meta.nlink() > 1 => {
+                        return Err(FnoxError::Config(format!(
+                            "the sandbox cannot protect {} because it has multiple hard links",
+                            cache.display()
+                        )));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(FnoxError::Config(format!(
+                            "the sandbox cannot check {}: {error}",
+                            cache.display()
+                        )));
+                    }
+                }
+                policy.read_only.extend(with_links(&cache));
+            }
             let mut args = vec![
                 OsString::from("-p"),
                 OsString::from(seatbelt_profile(&policy, address.port())),
@@ -3116,6 +3172,7 @@ mod tests {
         let args = argv(&policy);
         let git = policy.cwd.join(".git");
         assert!(!policy.read_only.contains(&git));
+        assert!(policy.read_only.contains(&git.join("modules")));
         for dir in [git.clone(), git.join("worktrees/wt")] {
             let name = dir.to_str().unwrap();
             let pin = position(&args, &["--bind", name, name]).unwrap();
@@ -3319,6 +3376,7 @@ mod tests {
             "hook.sh",
             ".git/worktrees/wt/commondir",
             ".git/worktrees/wt/config.worktree",
+            ".git/modules",
             ".git/modules/a/lost/hooks",
             ".git/modules/config/config",
             ".git/modules/objects/hooks",
@@ -3488,7 +3546,7 @@ mod tests {
             ] {
                 assert!(closed(path), "{listed:?} {path}");
             }
-            assert!(!closed("store/new"));
+            assert_eq!(closed("store/new"), !listed.is_empty());
             assert_eq!(closed(".git/index"), listed.is_empty());
         }
     }
