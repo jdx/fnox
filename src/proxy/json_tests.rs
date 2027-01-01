@@ -70,12 +70,12 @@ fn received(outcome: &Outcome, body: &str) {
 /// don't print its errors: CodeQL takes the name of a secret in one for a secret.
 fn fill(rules: &str, value: &str, body: &str) -> std::result::Result<String, String> {
     let plan = plan_with(rules, value).map_err(|error| error.to_string())?;
+    let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let fields = plan
         .policy
-        .json_fields("localhost", "PATCH", ENV, &[])
+        .json_fields("localhost", "PATCH", &url, &[])
         .unwrap();
     let mut body = fields.check_body(body.as_bytes().to_vec())?;
-    let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     plan.policy
         .authorize("localhost", "PATCH", &mut url, &mut [], &mut body)
         .map_err(|error| error.to_string())?;
@@ -291,6 +291,53 @@ async fn bodies_the_rule_does_not_describe_never_reach_the_server() {
 
 fn body() -> Vec<u8> {
     br#"{"DEPLOY":{"value":"placeholder","is_secret":true}}"#.to_vec()
+}
+
+#[tokio::test]
+async fn query_parameters_cannot_replace_json_fields() {
+    for query in [
+        "is_secret=false",
+        "page=1&is%53ecret=false",
+        "DEPLOY%5Bis_secret%5D=false",
+        "deploy.value=other",
+        "page=1;DEPLOY",
+        "%2569s_secret=false",
+    ] {
+        let request = request_with("PATCH", &format!("{ENV}?{query}"), JSON, &body());
+        let outcome = exchange(RULE, "real-token", &request).await;
+        outcome.refused(403, "query parameter conflicts");
+        assert!(!outcome.response.contains("TOKEN"));
+    }
+    let request = request_with(
+        "PATCH",
+        &format!("{ENV}?page=1&label=DEPLOY"),
+        JSON,
+        &body(),
+    );
+    let outcome = exchange(RULE, "real-token", &request).await;
+    received(
+        &outcome,
+        r#"{"DEPLOY":{"value":"real-token","is_secret":true}}"#,
+    );
+}
+
+#[tokio::test]
+async fn method_overrides_cannot_change_the_json_route() {
+    let rules = format!("{RULE}{HEADER}");
+    for (method, query, header) in [
+        ("PATCH", "", "X-HTTP-Method-Override: POST\r\n"),
+        ("POST", "", "X_HTTP_Method: PATCH\r\n"),
+        ("POST", "", "X-Method-Override: PATCH\r\n"),
+        ("POST", "?%5fmethod=PATCH", ""),
+    ] {
+        let headers = format!("{JSON}authorization: other-one\r\n{header}");
+        let request = request_with(method, &format!("{ENV}{query}"), &headers, &body());
+        let outcome = exchange(&rules, "real-token", &request).await;
+        outcome.refused(403, "method override");
+        assert!(!outcome.response.contains("TOKEN"));
+    }
+    let body = br#"{"_method":"POST","DEPLOY":{"value":"placeholder","is_secret":true}}"#;
+    send(RULE, body).await.refused(403, "method override");
 }
 
 #[tokio::test]
@@ -691,12 +738,12 @@ fn backslashes_are_redacted_in_either_reading() {
 #[test]
 fn a_field_without_a_value_yet_is_found_and_refused() {
     let plan = ProxyPlan::new(&config(RULE), &IndexMap::new()).unwrap();
+    let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let fields = plan
         .policy
-        .json_fields("localhost", "PATCH", ENV, &[])
+        .json_fields("localhost", "PATCH", &url, &[])
         .unwrap();
     let mut body = fields.check_body(body()).unwrap();
-    let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let needed = |url: &reqwest::Url, headers: &[(String, String)]| {
         let needed = plan
             .policy

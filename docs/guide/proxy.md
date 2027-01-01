@@ -225,6 +225,8 @@ fnox refuses these requests before it uses a credential, and the server receives
 
 - The field is missing, isn't a string, or is anything but exactly the placeholder. `"Bearer <placeholder>"` is refused too.
 - A field in `json_require` is missing or has another value.
+- A query parameter names the credential field, a required field, or one of their parents. Unrelated parameters are allowed.
+- A header such as `X-HTTP-Method-Override` or a query parameter named `_method` overrides the method, even on another method for the same path. A matching JSON body also cannot contain a top-level `_method` field.
 - A placeholder for the same domain is anywhere else in the body, or the same placeholder is also in a header or the query string.
 - The body has a key twice, or, on the way to a field that the rule names, another key that a server could take for the same one, such as `Is_Secret` or `isSecret` for `is_secret`.
 - The body isn't one JSON object sent as `application/json`: forms, compressed bodies, other JSON types such as `application/merge-patch+json`, and batches in an array.

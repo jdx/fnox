@@ -124,13 +124,16 @@ impl PreparedRule {
     /// `allow_encoded_slashes` it can match one with `%2F`, if the globs allow
     /// it in both readings, so that the server's reading makes no difference.
     pub(super) fn route_matches(&self, method: &str, path: &str) -> bool {
-        self.method_matches(method)
-            && self.paths.as_ref().is_none_or(|patterns| {
-                patterns.is_match(path)
-                    && (!has_encoded_separator(path)
-                        || self.allow_encoded_slashes
-                            && decode_slashes(path).is_some_and(|path| patterns.is_match(path)))
-            })
+        self.method_matches(method) && self.path_matches(path)
+    }
+
+    pub(super) fn path_matches(&self, path: &str) -> bool {
+        self.paths.as_ref().is_none_or(|patterns| {
+            patterns.is_match(path)
+                && (!has_encoded_separator(path)
+                    || self.allow_encoded_slashes
+                        && decode_slashes(path).is_some_and(|path| patterns.is_match(path)))
+        })
     }
 }
 
