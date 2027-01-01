@@ -287,6 +287,16 @@ pub(super) fn prepare_rules(
             }
         };
 
+        // It takes the value's place in a JSON response as it is
+        if rule.json_pointer.is_some()
+            && placeholder.contains(|c: char| matches!(c, '"' | '\\') || c.is_control())
+        {
+            return Err(proxy_error(format!(
+                "placeholder for '{}' cannot have a quote, backslash, or control character, because a rule with json_pointer uses it",
+                source.name()
+            )));
+        }
+
         let env_name = rule.env.as_deref().unwrap_or(&default_env);
         check_env_name(rule, env_name)?;
         if !config.without_command
@@ -319,6 +329,7 @@ pub(super) fn prepare_rules(
             paths: compile_paths(&rule.paths)?,
             allow_encoded_slashes: rule.allow_encoded_slashes,
             graphql: GraphqlLimit::for_rule(rule)?,
+            json: JsonField::for_rule(rule)?,
             placeholder,
         });
     }
@@ -348,6 +359,7 @@ pub(super) fn prepare_rules(
             source: rule.source.clone(),
             placeholder: rule.placeholder.clone(),
             lenient: matches!(rule.target, Target::Query(_)),
+            json: rule.json.is_some(),
             header: matches!(rule.target, Target::Header(_)),
         })
         .collect();
@@ -478,6 +490,12 @@ pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
             rule.name()
         )));
     }
+    if rule.json_pointer.is_some() && (rule.header.is_some() || rule.query.is_some()) {
+        return Err(proxy_error(format!(
+            "rule for '{}' sets json_pointer and a header or query; choose one",
+            rule.name()
+        )));
+    }
     if let Some(header) = &rule.header
         && (header.trim().is_empty()
             || !header
@@ -507,6 +525,7 @@ pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
     }
     compile_paths(&rule.paths)?;
     GraphqlLimit::for_rule(rule)?;
+    JsonField::for_rule(rule)?;
     Ok(())
 }
 

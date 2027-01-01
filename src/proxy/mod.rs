@@ -45,6 +45,9 @@ mod graphql;
 #[cfg(test)]
 mod graphql_tests;
 mod handle;
+mod json;
+#[cfg(test)]
+mod json_tests;
 mod leases;
 #[cfg(unix)]
 mod link;
@@ -76,6 +79,7 @@ use ca::*;
 use destination::*;
 use graphql::*;
 use handle::*;
+use json::*;
 use leases::*;
 use policy::*;
 use reload::*;

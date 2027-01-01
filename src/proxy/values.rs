@@ -23,6 +23,8 @@ pub(super) struct RuleRedaction {
     pub(super) source: Source,
     pub(super) placeholder: String,
     pub(super) lenient: bool,
+    /// The rule injects into a JSON body
+    pub(super) json: bool,
     /// The rule injects into a header, which can be a Basic login
     pub(super) header: bool,
 }
@@ -452,11 +454,15 @@ fn build_redactions(
                 .iter_mut()
                 .find(|redaction| redaction.value == value.as_bytes())
             {
-                Some(existing) => existing.lenient |= rule.lenient,
+                Some(existing) => {
+                    existing.lenient |= rule.lenient;
+                    existing.json |= rule.json;
+                }
                 None => redactions.push(Redaction {
                     value: value.as_bytes().to_vec(),
                     placeholder: rule.placeholder.as_bytes().to_vec(),
                     lenient: rule.lenient,
+                    json: rule.json,
                 }),
             }
             if !rule.header {
@@ -468,6 +474,7 @@ fn build_redactions(
                         value: form,
                         placeholder: rule.placeholder.as_bytes().to_vec(),
                         lenient: false,
+                        json: false,
                     });
                 }
             }

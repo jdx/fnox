@@ -141,9 +141,9 @@ enum ProxySubcommand {
     /// Print the effective proxy rules
     ///
     /// Validates the `[proxy]` table and prints its egress mode, audit setting,
-    /// and each rule's secret or lease, domain, methods, paths, header or query
-    /// parameter, and placeholder variable. Secrets are not resolved and no
-    /// lease is minted.
+    /// and each rule's secret or lease, domain, methods, paths, header, query
+    /// parameter or JSON field, and placeholder variable. Secrets are not
+    /// resolved and no lease is minted.
     #[usage(
         example("fnox proxy rules", header = "Print the rules"),
         example(
@@ -319,7 +319,7 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
             .or_else(|| credential.clone())
             .unwrap_or_else(|| name.clone());
         println!(
-            "{name} -> https://{} methods={methods} paths={paths}{}{} {} env={env}{}{}",
+            "{name} -> https://{} methods={methods} paths={paths}{}{} {}{} env={env}{}{}",
             rule.domain,
             if rule.allow_encoded_slashes {
                 " allow_encoded_slashes"
@@ -344,6 +344,14 @@ fn show_rules(proxy: &ProxyConfig, leases: &IndexMap<String, LeaseBackendConfig>
                 })
                 .unwrap_or_default(),
             crate::proxy::target_label(rule),
+            rule.json_require
+                .iter()
+                .map(|(pointer, value)| format!(
+                    " json_require={}:{}",
+                    pointer.escape_debug(),
+                    serde_json::json!(value)
+                ))
+                .collect::<String>(),
             credential
                 .map(|credential| format!(" credential={credential}"))
                 .unwrap_or_default(),

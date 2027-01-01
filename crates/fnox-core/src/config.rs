@@ -1199,7 +1199,8 @@ pub struct ProxyRule {
     pub env: Option<String>,
 
     /// Case-insensitive HTTP header in which placeholder substitution is
-    /// allowed. Defaults to `authorization` unless `query` is set.
+    /// allowed. Defaults to `authorization` unless `query` or `json_pointer`
+    /// is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
 
@@ -1207,6 +1208,18 @@ pub struct ProxyRule {
     /// of a header. Mutually exclusive with `header`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+
+    /// JSON Pointer (RFC 6901) to the string in a JSON request body that is
+    /// replaced, instead of a header, such as `/DEPLOY_TOKEN/value`. Needs
+    /// `methods` and `paths`. Every request that they match is refused unless
+    /// this string is exactly the placeholder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_pointer: Option<String>,
+
+    /// Values that other fields of the JSON body must have, by JSON Pointer,
+    /// such as `{ "/DEPLOY_TOKEN/is_secret" = true }`. Needs `json_pointer`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub json_require: IndexMap<String, ProxyJsonValue>,
 
     /// Allowed HTTP methods. An empty list allows every method.
     #[serde(default)]
@@ -1251,6 +1264,15 @@ pub struct ProxyGraphql {
     /// `"*"` allows every one, and an empty list none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mutations: Vec<String>,
+}
+
+/// A value that a proxy rule requires in a JSON body
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "expected a string, an integer, true, or false")]
+pub enum ProxyJsonValue {
+    Bool(bool),
+    Integer(i64),
+    Text(String),
 }
 
 impl ProxyRule {
@@ -6002,6 +6024,8 @@ inherits = []
             env: None,
             header: None,
             query: None,
+            json_pointer: None,
+            json_require: Default::default(),
             methods: Vec::new(),
             paths: Vec::new(),
             allow_encoded_slashes: false,

@@ -192,7 +192,7 @@ rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
 shlex = { workspace = true }
 signal-hook = { workspace = true }

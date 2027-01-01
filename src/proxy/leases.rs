@@ -47,7 +47,7 @@ pub fn lease_credential(
 ) -> Result<String> {
     if matches!(config, LeaseBackendConfig::AwsSts { .. }) {
         return Err(proxy_error(format!(
-            "lease '{name}' is an aws-sts lease, whose credentials sign requests; a rule can only substitute a header or query value"
+            "lease '{name}' is an aws-sts lease, whose credentials sign requests; a rule can only substitute a header, a query parameter, or a JSON field"
         )));
     }
     let produced = config.produced_env_vars();

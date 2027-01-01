@@ -1207,7 +1207,7 @@ Defaults to `proxy/relay.sock` in fnox's state directory. The certificate is wri
         long_help #"""
 Print the effective proxy rules
 
-Validates the `[proxy]` table and prints its egress mode, audit setting, and each rule's secret or lease, domain, methods, paths, header or query parameter, and placeholder variable. Secrets are not resolved and no lease is minted.
+Validates the `[proxy]` table and prints its egress mode, audit setting, and each rule's secret or lease, domain, methods, paths, header, query parameter or JSON field, and placeholder variable. Secrets are not resolved and no lease is minted.
 """#
         after_long_help #"""
 See also:

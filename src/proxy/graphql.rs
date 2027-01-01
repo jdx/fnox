@@ -9,10 +9,7 @@ use super::*;
 use crate::config::ProxyGraphql;
 use apollo_parser::cst::{CstNode, Definition, Selection, SelectionSet};
 use indexmap::IndexSet;
-use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 
-/// Largest request body that is held in memory to be checked
-pub(super) const MAX_BODY_BYTES: u64 = 1024 * 1024;
 /// How deep selections and values may be nested. serde_json has its own limit
 /// for the JSON around them, 128.
 const MAX_DEPTH: usize = 100;
@@ -224,7 +221,7 @@ fn fully_decoded(path: &str) -> Option<String> {
 
 /// Whether a header names another path, which some servers use instead of the
 /// one in the request
-fn names_another_path(headers: &[(String, String)]) -> bool {
+pub(super) fn names_another_path(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(name, _)| {
         let name = name.replace('_', "-");
         ["x-original-url", "x-rewrite-url"]
@@ -246,6 +243,7 @@ impl ProxyPolicy {
     pub(super) fn graphql_limits(
         &self,
         domain: &str,
+        method: &str,
         url: &reqwest::Url,
         headers: &[(String, String)],
     ) -> Option<GraphqlLimits<'_>> {
@@ -265,6 +263,8 @@ impl ProxyPolicy {
         let carried: Vec<_> = rules()
             .filter(|rule| {
                 Occurrences::count(&rule.placeholder, headers, url.path(), &query).total > 0
+                    // The request is refused unless its body has the placeholder
+                    || rule.json.is_some() && rule.route_matches(method, url.path())
             })
             .map(|rule| &rule.source)
             .collect();
@@ -308,24 +308,7 @@ impl GraphqlLimits<'_> {
         if names_another_path(headers) {
             return Err(unreadable("a header names another path"));
         }
-        // Some servers don't tell `_` from `-` in a header's name
-        let values = |wanted: &str| {
-            headers
-                .iter()
-                .filter(|(name, _)| name.replace('_', "-").eq_ignore_ascii_case(wanted))
-                .map(|(_, value)| value.as_str())
-                .collect::<Vec<_>>()
-        };
-        if !values("content-encoding")
-            .iter()
-            .all(|encoding| encoding.eq_ignore_ascii_case("identity"))
-        {
-            return Err(unreadable("its body is compressed"));
-        }
-        match values("content-type")[..] {
-            [content_type] if is_json(content_type) => Ok(()),
-            _ => Err(unreadable("its content type is not application/json")),
-        }
+        check_json_headers(headers).map_err(unreadable)
     }
 
     /// Whether a query string is only the placeholder of a rule that puts its
@@ -354,93 +337,9 @@ fn unreadable(why: &str) -> String {
     format!("GraphQL request can't be checked: {why}")
 }
 
-fn is_json(content_type: &str) -> bool {
-    let mut parts = content_type.split(';').map(str::trim);
-    parts
-        .next()
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("application/json"))
-        && parts.all(|parameter| {
-            ["charset=utf-8", "charset=\"utf-8\""]
-                .iter()
-                .any(|utf8| parameter.eq_ignore_ascii_case(utf8))
-        })
-}
-
-/// What matters of a JSON value. Reading it fails if any object in it has the
-/// same key twice, since servers differ in which one they use.
-enum Json {
-    Null,
-    Text(String),
-    Object(HashMap<String, Json>),
-    Other,
-}
-
-impl<'de> Deserialize<'de> for Json {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct JsonVisitor;
-
-        impl<'de> Visitor<'de> for JsonVisitor {
-            type Value = Json;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON")
-            }
-
-            fn visit_unit<E>(self) -> std::result::Result<Json, E> {
-                Ok(Json::Null)
-            }
-
-            fn visit_bool<E>(self, _: bool) -> std::result::Result<Json, E> {
-                Ok(Json::Other)
-            }
-
-            fn visit_i64<E>(self, _: i64) -> std::result::Result<Json, E> {
-                Ok(Json::Other)
-            }
-
-            fn visit_u64<E>(self, _: u64) -> std::result::Result<Json, E> {
-                Ok(Json::Other)
-            }
-
-            fn visit_f64<E>(self, _: f64) -> std::result::Result<Json, E> {
-                Ok(Json::Other)
-            }
-
-            fn visit_str<E>(self, text: &str) -> std::result::Result<Json, E> {
-                Ok(Json::Text(text.to_string()))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut items: A,
-            ) -> std::result::Result<Json, A::Error> {
-                while items.next_element::<Json>()?.is_some() {}
-                Ok(Json::Other)
-            }
-
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut members: A,
-            ) -> std::result::Result<Json, A::Error> {
-                let mut object = HashMap::new();
-                while let Some((key, value)) = members.next_entry::<String, Json>()? {
-                    if object.insert(key, value).is_some() {
-                        return Err(A::Error::custom("duplicate key"));
-                    }
-                }
-                Ok(Json::Object(object))
-            }
-        }
-
-        deserializer.deserialize_any(JsonVisitor)
-    }
-}
-
 /// The document in a request body. Messages here never quote the body.
 fn read_document(body: &[u8]) -> std::result::Result<String, &'static str> {
-    let json = serde_json::from_slice(body)
-        .map_err(|_| "its body is not valid JSON, is nested too deeply, or has a key twice")?;
-    let Json::Object(members) = json else {
+    let Json::Object(members) = Json::read(body)? else {
         return Err("its body is not one JSON object");
     };
     let mut document = None;
