@@ -282,6 +282,29 @@ TOML
 	assert_output --partial "can't set [proxy.projects]"
 }
 
+@test "a project's rules can put a credential into a JSON body" {
+	need_curl
+	sed -i.bak 's|^paths = .*|methods = ["POST"]\npaths = ["/x"]\njson_pointer = "/var/value"\njson_require = { "/var/is_secret" = true }|' "$GLOBAL"
+	# Without the option the project's files count, and there are none
+	for setting in "ignore_project_config = true" ""; do
+		sed -i.bak "s/^ignore_project_config = true/$setting/" "$GLOBAL"
+		run "$FNOX_BIN" proxy rules
+		assert_success
+		assert_line "API_TOKEN -> https://127.0.0.1 methods=POST paths=/x json_pointer=/var/value json_require=/var/is_secret:true env=API_TOKEN project=$APP"
+		run "$FNOX_BIN" proxy run -- sh -c '
+			send() {
+				curl --noproxy "" -sS -o /dev/null -w "$1 %{http_code}\n" \
+					-H "content-type: application/json" -d "$2" https://127.0.0.1/x
+			}
+			send secret "{\"var\":{\"value\":\"$API_TOKEN\",\"is_secret\":true}}"
+			send public "{\"var\":{\"value\":\"$API_TOKEN\",\"is_secret\":false}}"
+		'
+		assert_success
+		assert_line "secret 502"
+		assert_line "public 403"
+	done
+}
+
 @test "fnox proxy serve and ssh use the same rules" {
 	printf '[[proxy.rules]]\nsecret = "API_TOKEN"\ndomain = "other.example.com"\nmachines = ["m"]\nplaceholder = "p"\n' >fnox.toml
 	run "$FNOX_BIN" proxy serve
