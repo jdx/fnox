@@ -158,10 +158,12 @@ The timers limit how long a value stays readable by other programs running as yo
 
 Upgrading fnox doesn't stop a running daemon. What happens next depends on the daemon's protocol version, which most releases don't change:
 
-- **Same protocol:** the new fnox keeps using the running daemon and its cache. Fixes to the daemon itself take effect once it restarts. To restart it right away, run `fnox daemon stop`; the next read starts the new version with an empty cache.
+- **Same protocol:** the new fnox keeps using the running daemon and its cache. Fixes to the daemon itself take effect once it restarts. To restart it sooner, run `fnox daemon stop`. Once the old daemon has exited, the next read starts a new one with an empty cache.
 - **Different protocol:** the first read starts a new daemon with an empty cache. The old one exits after its idle timeout.
 
-The same applies when projects use different fnox versions: they can share a daemon if their protocol versions match.
+With the default `socket_scope = "context"`, pass `daemon stop` the same profile and flags as your reads, such as `fnox --profile prod daemon stop`, and repeat it for each combination you use.
+
+Projects that use different fnox versions can also share a daemon if their protocol versions match. The daemon runs the version of whichever fnox started it, so after a stop, run the new fnox first.
 
 ## Where the socket lives
 
