@@ -651,7 +651,7 @@ Like `bwrap`, it fails before any secret is resolved if the kernel can't run it.
 - On macOS the profile blocks three ways to get something run outside the sandbox:
   - `open`, because an app it launched would run there.
   - Apple Events, such as `osascript -e 'tell application "Terminal" to do script "..."'`. Otherwise, if you ever allowed your terminal to control that app, the command could do so too, without a prompt. AppleScript that doesn't control another app still works.
-  - Changes to app settings with `defaults write` or by a program that saves its own, because they could change what an app runs later, such as the shell of a terminal. Programs can still read settings from files that the sandbox doesn't hide.
+  - Changes to app settings with `defaults write` or by a program that saves its own, because they could change what an app runs later, such as the shell of a terminal. Programs can still read settings from files that the sandbox doesn't hide. This doesn't protect settings files in a directory that the command may write, so don't run it in your home directory or list `~/Library` in `sandbox_allow_write`.
 - With `bwrap`, a protected file that is created or replaced while the command runs is exposed for a moment. See [editing files during a run](#editing-files-during-a-run).
 - The command can still do whatever your rules allow: the sandbox limits where credentials can go, not what an allowed request says.
 - A kernel or sandbox vulnerability is out of scope, as is a command that tricks you into running something outside the sandbox later, such as editing a project file you then execute.
