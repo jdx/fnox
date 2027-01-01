@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "fnox"
-version = "1.59.0"
+version = "1.60.0"
 dependencies = [
  "aho-corasick",
  "apollo-parser",
@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "fnox-client"
-version = "1.59.0"
+version = "1.60.0"
 dependencies = [
  "blake3",
  "indexmap 2.15.0",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "fnox-core"
-version = "1.59.0"
+version = "1.60.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "age",
