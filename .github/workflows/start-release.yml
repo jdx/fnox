@@ -1,0 +1,57 @@
+# Cuts release/<version> from the newest commit on main that passed CI, and starts
+# release-plz.yml, which publishes it. Later merges don't change the branch. See
+# "Releases" in AGENTS.md.
+name: start-release
+
+on:
+  schedule:
+    # Every day, but only if a release is due. communique.toml says when.
+    - cron: "0 10 * * *"
+  # By hand, a release starts whenever the crates have changed.
+  workflow_dispatch:
+    inputs:
+      replace:
+        description: Replace an unpublished release even if none of its checks failed
+        type: boolean
+        default: false
+      dry-run:
+        description: Only show the version and the changed files
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: start-release
+  cancel-in-progress: false
+
+jobs:
+  start:
+    if: github.repository == 'jdx/fnox' && github.ref == 'refs/heads/main'
+    # Shared with publishing, so that a release isn't replaced while it goes out.
+    concurrency:
+      group: release-branch
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write # starts release-plz.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Setting the version compiles nothing, so no build script of a dependency
+      # runs next to this token.
+      #
+      # GitHub starts no workflows for what the built-in token pushes, so CI
+      # wouldn't run on the release pull request.
+      - uses: jdx/communique/release-start@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        with:
+          token: ${{ secrets.FNOX_GH_TOKEN }}
+          replace: ${{ inputs.replace || false }}
+          dry-run: ${{ inputs.dry-run || false }}
+          if-due: ${{ github.event_name == 'schedule' }}
+          publish-workflow: release-plz.yml

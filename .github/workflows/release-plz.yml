@@ -1,52 +1,228 @@
-name: release-plz
+# Tests the commit of a release branch, publishes it once the maintainer has
+# confirmed it on the release site, and merges it back into main.
+# start-release.yml makes the branch and starts this. release.yml makes the files.
+#
+# This runs on main, not on the release branch.
+#
+# This doesn't use release-plz. The file keeps its name because crates.io only lets
+# this workflow file publish the crates.
+#
+# Every job of this run has to be on a GitHub-hosted runner, also the tests:
+# SignPath, which signs the Windows files, refuses the run otherwise.
+#
+# If a run stops halfway, repeat its failed jobs: what is out already isn't
+# published twice. To change a release that isn't out, merge the fix into main and
+# run start-release.yml with `replace`. Once the tag exists, a run only tests the
+# branch and merges it back, so a conflict with main can be resolved on the release
+# branch, followed by a new run.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Release branch, such as release/1.60.0
+        required: true
+        type: string
 
 permissions: {}
 
-on:
-  workflow_dispatch: {}
-  push:
-    branches:
-      - main
-      - release-plz
-
-# A release in flight must finish. Default queueing keeps one pending run and replaces it with
-# the newest; release-plz acts on the SHA it checked out, so queued stale runs would be wasteful.
+# A run that waits for its confirmation holds this. Reject it there to let a
+# newer one through.
 concurrency:
-  group: release-plz
+  group: publish-release
   cancel-in-progress: false
+  queue: max
 
 env:
-  MBX_DISABLE: "1"
-  DRY_RUN: 0
+  CARGO_TERM_COLOR: always
+  RELEASE_SITE: https://releases.jdx.dev
 
 jobs:
-  release-plz:
+  # Tells the release site which commit this run publishes. All later jobs use it.
+  plan:
+    if: github.repository == 'jdx/fnox' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      pull-requests: write
-      contents: write
-      id-token: write # crates.io trusted publishing
-    # Publishes three crates and may poll the crates.io index for ~10 minutes after each, so
-    # a short limit could stop a release after the tag is pushed but before every crate is out.
-    timeout-minutes: 120
+      contents: read
+      id-token: write # signs in to the release site
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+      publish: ${{ steps.release.outputs.publish }}
     steps:
-      # release-plz pushes tags and the release branch via `git push`, which needs the scoped
-      # FNOX_GH_TOKEN persisted in the git config.
+      - uses: jdx/communique/release-commit@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        id: release
+        with:
+          branch: ${{ inputs.branch }}
+          site: ${{ env.RELEASE_SITE }}
+
+  test:
+    name: Test
+    needs: plan
+    permissions:
+      contents: read
+    uses: $/.github/workflows/ci-impl.yml
+    with:
+      # Not about trust: this keeps the jobs on GitHub-hosted runners. See above.
+      trusted: false
+      ref: ${{ needs.plan.outputs.commit }}
+    secrets:
+      AGE_SECRET: ${{ secrets.AGE_SECRET }}
+
+  # Builds the files, and then waits in the environment `release` before it signs
+  # anything.
+  assets:
+    name: Assets
+    needs: [plan, test]
+    if: needs.plan.outputs.publish == 'true'
+    # What the jobs of the called file ask for together. Each gets less.
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
+    uses: $/.github/workflows/release.yml
+    with:
+      branch: ${{ inputs.branch }}
+      tag: ${{ needs.plan.outputs.tag }}
+      commit: ${{ needs.plan.outputs.commit }}
+    # The environment `release` can supply these instead. They have to be passed by
+    # name all the same, or the jobs get an empty value.
+    secrets:
+      CERTIFICATES_P12: ${{ secrets.CERTIFICATES_P12 }}
+      CERTIFICATES_P12_PASS: ${{ secrets.CERTIFICATES_P12_PASS }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+      FNOX_KEYCHAIN_PROFILE_BASE64: ${{ secrets.FNOX_KEYCHAIN_PROFILE_BASE64 }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+
+  # Compiles the crates as crates.io will get them. Build scripts of dependencies
+  # run here, so this job has no token to publish or sign with.
+  crates:
+    name: Crates
+    needs: [plan, test]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.crates.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Install system dependencies
+        run: .github/scripts/apt-install.sh libdbus-1-dev libudev-dev pkg-config
+      - uses: jdx/communique/release-crates@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        id: crates
+        with:
+          commit: ${{ needs.plan.outputs.commit }}
+          packages: fnox-client fnox-core fnox
+
+  # Its own job, so that repeating a failed publish doesn't pay for new notes.
+  notes:
+    name: Release notes
+    needs: [plan, test]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # signs in to Claude and to the release site
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: jdx/communique/release-notes@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        with:
+          tag: ${{ needs.plan.outputs.tag }}
+          commit: ${{ needs.plan.outputs.commit }}
+          footer: .github/release-footer.md
+          site: ${{ env.RELEASE_SITE }}
+        env:
+          # The rule only accepts this workflow file on main.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+
+  # Looks for obvious malware and shows its report on the release site, never in
+  # this log. It only informs, so nothing waits for it.
+  review:
+    name: Review
+    needs: [plan, test]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write # signs in to Claude and to the release site
+    steps:
+      - uses: jdx/communique/release-review@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        with:
+          commit: ${{ needs.plan.outputs.commit }}
+          site: ${{ env.RELEASE_SITE }}
+          max-cost: "5"
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+
+  # First the crates, then the draft with the files, which also makes the tag.
+  publish:
+    name: Publish
+    needs: [plan, test, assets, crates, notes]
+    # The confirmation that let the files be signed also counts here, for a day.
+    environment: release
+    # Shared with start-release, so that this release isn't replaced meanwhile.
+    concurrency:
+      group: release-branch
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing
+    steps:
+      # Checks first that the branch is still at this commit. The built-in token
+      # may not make the tag, and comment-release-fixes.yml wouldn't start.
+      - uses: jdx/communique/release-publish@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        with:
+          token: ${{ secrets.FNOX_GH_TOKEN }}
+          branch: ${{ inputs.branch }}
+          commit: ${{ needs.plan.outputs.commit }}
+          crates: ${{ needs.crates.outputs.sums }}
+          files: ${{ needs.assets.outputs.files }}
+          # Installers accept only this workflow.
+          signer: .github/workflows/release.yml@refs/heads/main
+          notes: notes
+
+  finish:
+    name: Merge back
+    needs: [plan, test, publish]
+    if: >-
+      !cancelled() && needs.test.result == 'success' &&
+      (needs.publish.result == 'success' ||
+      (needs.publish.result == 'skipped' && needs.plan.outputs.publish == 'false'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.FNOX_GH_TOKEN }}
-      - name: Install system dependencies
-        run: .github/scripts/apt-install.sh libdbus-1-dev libudev-dev pkg-config
-      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      # Only the tested commit is merged, with a merge commit. With the built-in
+      # token, the merge would start no checks on main, and the next release
+      # couldn't start from it.
+      - uses: jdx/communique/release-finish@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
         with:
-          min_version: 2026.12.0
-          experimental: true
-          cache: false
-      - run: mise trust --all
-      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        id: crates-io-auth
-      - run: mise run release-plz
-        env:
-          GITHUB_TOKEN: ${{ secrets.FNOX_GH_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+          token: ${{ secrets.FNOX_GH_TOKEN }}
+          release: ${{ needs.plan.outputs.tag }}
+          tested-commit: ${{ needs.plan.outputs.commit }}
+          wait: true
+          wait-minutes: "50"

@@ -8,3 +8,17 @@ Credit only people other than @jdx. @jdx maintains fnox and writes most changes,
 
 [defaults]
 emoji = false
+
+[release]
+# All three crates get the next version, from the commits since the last release that
+# change what they contain.
+version = "cargo"
+after_version = ".github/scripts/set-rendered-version.sh"
+title = "chore: release v{version}"
+labels = ["release"]
+# Passes only if every job of ci.yml did.
+checks = ["final"]
+# The daily run of start-release.yml starts a release only then. Half a day is
+# subtracted, so a release from just after that run's time isn't late.
+every = "7d"
+types = ["feat", "fix"]

@@ -78,7 +78,7 @@ jobs:
       # 4-20%. Without it tak still records timing, but the series stops being
       # precise enough to detect anything.
       # libudev and dbus are fnox's own build dependencies — hidapi will not
-      # compile without them, the same set ci.yml and release-plz.yml install.
+      # compile without them, the same set ci.yml installs.
       # valgrind is tak's: cachegrind is what counts instructions, and it
       # reproduces to ~0.02% where wall clock on this hardware moves 4-20%.
       - name: Install build and measurement dependencies
