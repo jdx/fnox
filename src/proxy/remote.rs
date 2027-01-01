@@ -86,6 +86,8 @@ impl RemoteSandbox {
             allow_domains: Vec::new(),
             max_body_bytes: None,
             allow_private: Vec::new(),
+            // Their paths are this machine's.
+            projects: Default::default(),
             ..config.clone()
         };
         Self { backend, settings }

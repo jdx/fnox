@@ -497,6 +497,27 @@ An entry is a device in `/dev`, a symlink to one such as `/dev/serial/by-id/...`
 - This doesn't open a Wayland or X11 socket, so the command can use the GPU but can't show a window on your desktop.
 - On macOS the command can already read devices, and this lets it write them, such as a serial port at `/dev/cu.*`. The GPU isn't a file in `/dev` there, so it needs no entry.
 
+### Exceptions for one project
+
+A project's own `[proxy]` section replaces the one from your global config as a whole. When only the sandbox of one project needs something more, keep a shared `[proxy]` section in `~/.config/fnox/config.toml` and add a `[proxy.projects]` entry with the project's directory:
+
+```toml
+# ~/.config/fnox/config.toml
+[proxy]
+sandbox = true
+sandbox_allow_write = ["~/.cache"]
+
+[proxy.projects."~/src/vm-tool"]
+sandbox_allow_write = ["/run/libvirt"]
+```
+
+`fnox proxy run` adds these to the shared settings when it starts in `~/src/vm-tool` or below it. An entry takes `sandbox_allow_write`, `sandbox_deny_read`, `sandbox_allow_read`, `sandbox_allow_devices`, `sandbox_readable` (which needs `sandbox_readable` in `[proxy]` too) and `sandbox_allow_loopback_ports`. If several entries contain the directory, all of them apply.
+
+- **Only config files in `~/.config/fnox` can have `[proxy.projects]`.** Anywhere else it is an error, so a repository can't add exceptions for itself. A file there can also import them from another one in that directory; if both have an entry for the same project, the importing file's is used.
+- **A project with its own `[proxy]` section doesn't use them,** because that section replaces the shared one. Review a repository's `fnox.toml` before you use it: its `[proxy]` section can turn off the sandbox or open more paths.
+- **`fnox proxy ssh` and `fnox proxy serve` ignore them.**
+- **Sockets:** with `bwrap`, a directory with a Unix socket in `sandbox_allow_write` lets the command use the service behind it. Some services can control the whole machine, such as Docker and the system libvirt daemon, and give the command a way out of the sandbox. `landlock` doesn't allow connections to Unix sockets.
+
 ### Reading only listed paths
 
 Hiding credentials one path at a time can't cover the ones it doesn't know about. Set `sandbox_readable` to turn the default around, so the command can read only what is listed:

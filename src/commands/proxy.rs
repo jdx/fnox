@@ -665,10 +665,11 @@ impl ProxyRunCommand {
         if self.command.is_empty() {
             return Err(FnoxError::CommandNotSpecified);
         }
-        let proxy_config = config
+        let proxy_config = &config
             .proxy
             .as_ref()
-            .ok_or_else(|| FnoxError::Config("No [proxy] configuration found".to_string()))?;
+            .ok_or_else(|| FnoxError::Config("No [proxy] configuration found".to_string()))?
+            .for_directory(&crate::env::current_dir()?)?;
         crate::proxy::validate_config(proxy_config)?;
         let mut config_check = None;
         // Checked before any secret is resolved, so a machine that cannot

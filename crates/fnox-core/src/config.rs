@@ -1011,6 +1011,94 @@ pub struct ProxyConfig {
     /// tools keep there. Linux ignores this setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_allow_keychain: bool,
+
+    /// More sandbox paths, devices and ports for single projects, by the
+    /// project's directory, such as `~/src/app`. They are added to this
+    /// `[proxy]` section when `fnox proxy run` starts in that directory or
+    /// below it. Only files in fnox's own config directory (`~/.config/fnox`)
+    /// may set this, so a repository can't add exceptions for itself.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub projects: IndexMap<String, ProxyProjectConfig>,
+}
+
+/// What one project adds to the sandbox settings of `[proxy]`. Each list has
+/// the same meaning as there.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyProjectConfig {
+    /// Extra paths the sandboxed command may write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_allow_write: Vec<String>,
+
+    /// Extra paths the sandboxed command may not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_deny_read: Vec<String>,
+
+    /// Paths the sandbox would hide by default but the command may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_allow_read: Vec<String>,
+
+    /// Devices under `/dev` that the sandboxed command may use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_allow_devices: Vec<String>,
+
+    /// More paths for `sandbox_readable`. Without that setting in `[proxy]`
+    /// the command can read everything that isn't hidden, and this has no
+    /// effect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_readable: Vec<String>,
+
+    /// Ports of services on this machine that the sandboxed command may
+    /// connect to directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(inner(range(min = 1)))]
+    pub sandbox_allow_loopback_ports: Vec<u16>,
+}
+
+/// The directory that a key of `[proxy.projects]` names, resolved if it
+/// exists.
+fn project_dir(name: &str) -> PathBuf {
+    let path = crate::config_path::expand_tilde(name);
+    fs::canonicalize(&path).unwrap_or(path)
+}
+
+impl ProxyConfig {
+    /// These settings with what `projects` adds for a command that runs in
+    /// `dir`. All entries that hold `dir` apply.
+    pub fn for_directory(&self, dir: &Path) -> Result<Self> {
+        let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let mut settings = self.clone();
+        for (name, project) in std::mem::take(&mut settings.projects) {
+            if !crate::config_path::expand_tilde(&name).is_absolute() {
+                return Err(FnoxError::Config(format!(
+                    "proxy.projects: '{name}' must be an absolute path or start with ~"
+                )));
+            }
+            if !dir.starts_with(project_dir(&name)) {
+                continue;
+            }
+            tracing::debug!("using the sandbox settings of proxy.projects.\"{name}\"");
+            let ProxyProjectConfig {
+                sandbox_allow_write,
+                sandbox_deny_read,
+                sandbox_allow_read,
+                sandbox_allow_devices,
+                sandbox_readable,
+                sandbox_allow_loopback_ports,
+            } = project;
+            settings.sandbox_allow_write.extend(sandbox_allow_write);
+            settings.sandbox_deny_read.extend(sandbox_deny_read);
+            settings.sandbox_allow_read.extend(sandbox_allow_read);
+            settings.sandbox_allow_devices.extend(sandbox_allow_devices);
+            if let Some(readable) = &mut settings.sandbox_readable {
+                readable.extend(sandbox_readable);
+            }
+            settings
+                .sandbox_allow_loopback_ports
+                .extend(sandbox_allow_loopback_ports);
+        }
+        Ok(settings)
+    }
 }
 
 impl Default for ProxyConfig {
@@ -1033,6 +1121,7 @@ impl Default for ProxyConfig {
             sandbox_allow_loopback: false,
             sandbox_allow_loopback_ports: Vec::new(),
             sandbox_allow_keychain: false,
+            projects: IndexMap::new(),
         }
     }
 }
@@ -1453,6 +1542,7 @@ impl Config {
                     .provider_layers_mut()
                     .for_each(ProviderLayer::mark_global);
             }
+            self.adopt_proxy_projects(&import_config, dir);
             self = Self::merge_configs(import_config, self)?;
         }
         Ok(self)
@@ -1513,6 +1603,64 @@ impl Config {
         self.loaded_files.get(&path).copied()
     }
 
+    /// Keep the imported exceptions for single projects when the `[proxy]` of
+    /// this file, which is in `dir`, replaces the imported one: both belong to
+    /// the user. An entry of this file wins over one for the same directory.
+    fn adopt_proxy_projects(&mut self, imported: &Config, dir: &Path) {
+        let (Some(proxy), Some(imported)) = (&mut self.proxy, &imported.proxy) else {
+            return;
+        };
+        if imported.projects.is_empty() || !Self::is_in_config_dir(dir) {
+            return;
+        }
+        let own: Vec<PathBuf> = proxy
+            .projects
+            .keys()
+            .map(|name| project_dir(name))
+            .collect();
+        for (name, project) in &imported.projects {
+            if !own.contains(&project_dir(name)) {
+                proxy.projects.insert(name.clone(), project.clone());
+            }
+        }
+    }
+
+    /// Whether `dir` is fnox's own config directory or in it. It is resolved,
+    /// so `..` can't lead out of there.
+    fn is_in_config_dir(dir: &Path) -> bool {
+        let dir = if dir == Path::new("") {
+            Path::new(".")
+        } else {
+            dir
+        };
+        matches!(
+            (fs::canonicalize(dir), fs::canonicalize(env::FNOX_CONFIG_DIR.as_path())),
+            (Ok(dir), Ok(own)) if dir.starts_with(&own)
+        )
+    }
+
+    /// Fails if the file at `path` has `[proxy.projects]` without being in
+    /// fnox's own config directory: a repository could add exceptions to the
+    /// sandbox for itself.
+    fn check_proxy_projects_location(&self, path: &Path) -> Result<()> {
+        if self
+            .proxy
+            .as_ref()
+            .is_none_or(|proxy| proxy.projects.is_empty())
+        {
+            return Ok(());
+        }
+        // The file itself may be a link, such as to a dotfiles repository.
+        if Self::is_in_config_dir(path.parent().unwrap_or_else(|| Path::new(""))) {
+            return Ok(());
+        }
+        Err(FnoxError::Config(format!(
+            "{} can't set [proxy.projects]; only config files in {} can",
+            path.display(),
+            env::FNOX_CONFIG_DIR.display()
+        )))
+    }
+
     /// Load configuration from a file
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         use jdx_err::{Source, Span};
@@ -1545,6 +1693,7 @@ impl Config {
             blake3::hash(content.as_bytes()),
         );
         config.check_files_location(path)?;
+        config.check_proxy_projects_location(path)?;
         config.validate_files()?;
         config.record_provider_layers(path, &content)?;
 
@@ -5859,6 +6008,47 @@ inherits = []
             graphql: None,
             placeholder: None,
         }
+    }
+
+    #[test]
+    fn proxy_projects_add_to_the_settings_in_their_directory_only() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["app/sub", "application", "other"] {
+            fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        let text = format!(
+            r#"
+sandbox = true
+sandbox_allow_write = ["shared"]
+sandbox_readable = []
+
+[projects.'{root}/app']
+sandbox_allow_write = ["/run/service"]
+sandbox_readable = ["/data"]
+sandbox_allow_loopback_ports = [5432]
+
+[projects.'{root}/app/sub']
+sandbox_deny_read = ["private"]
+"#,
+            root = root.path().display()
+        );
+        let proxy: ProxyConfig = toml_edit::de::from_str(&text).unwrap();
+        let of = |dir: &str| proxy.for_directory(&root.path().join(dir)).unwrap();
+        let app = of("app");
+        assert!(app.sandbox && app.projects.is_empty());
+        assert_eq!(app.sandbox_allow_write, ["shared", "/run/service"]);
+        assert_eq!(app.sandbox_readable.unwrap(), ["/data"]);
+        assert_eq!(app.sandbox_allow_loopback_ports, [5432]);
+        assert!(app.sandbox_deny_read.is_empty());
+        let sub = of("app/sub");
+        assert_eq!(sub.sandbox_allow_write, ["shared", "/run/service"]);
+        assert_eq!(sub.sandbox_deny_read, ["private"]);
+        for dir in ["application", "other"] {
+            assert_eq!(of(dir).sandbox_allow_write, ["shared"], "{dir}");
+        }
+        let relative: ProxyConfig =
+            toml_edit::de::from_str("[projects.app]\nsandbox_allow_write = ['x']").unwrap();
+        assert!(relative.for_directory(root.path()).is_err());
     }
 
     #[test]

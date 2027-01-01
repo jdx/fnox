@@ -937,3 +937,69 @@ _replace_links() {
 	assert_output --partial ".npmrc was created, replaced or removed while the command ran"
 	refute_line "finished"
 }
+
+@test "proxy.projects adds sandbox exceptions for one project" {
+	_require_sandbox
+	export FNOX_CONFIG_DIR="$PWD/user"
+	mkdir -p user app/sub other shared extra
+	mv fnox.toml user/config.toml
+	# The shared [proxy] section replaces an imported one, but not its projects.
+	sed -i.bak '1i\
+import = ["projects.toml"]
+' user/config.toml
+	cat >user/projects.toml <<TOML
+[proxy.projects."$PWD/app"]
+sandbox_allow_write = ["$PWD/extra"]
+TOML
+	local try='(echo x >"$1/extra/file") 2>/dev/null && echo written || echo blocked'
+	for dir in app app/sub; do
+		run bash -c 'cd "$1" && "$2" proxy run --sandbox -- sh -c "$3" _ "$4"' _ "$dir" "$FNOX_BIN" "$try" "$PWD"
+		assert_success
+		assert_line "written"
+	done
+	run bash -c 'cd other && "$1" proxy run --sandbox -- sh -c "$2" _ "$3"' _ "$FNOX_BIN" "$try" "$PWD"
+	assert_success
+	assert_line "blocked"
+}
+
+@test "proxy.projects is refused outside the user's config directory" {
+	export FNOX_CONFIG_DIR="$PWD/user"
+	mkdir -p user repo/evil
+	mv fnox.toml user/config.toml
+	printf '[proxy.projects."%s"]\nsandbox_allow_read = ["~/.ssh"]\n' "$PWD/repo" >repo/evil/projects.toml
+	cp repo/evil/projects.toml repo/fnox.toml
+	cd repo
+	run "$FNOX_BIN" proxy run --sandbox -- true
+	assert_failure
+	assert_output --partial "can't set [proxy.projects]"
+	# A path through the user's directory is still one of the repository's files.
+	echo "import = [\"$FNOX_CONFIG_DIR/../repo/evil/projects.toml\"]" >fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox -- true
+	assert_failure
+	assert_output --partial "can't set [proxy.projects]"
+}
+
+@test "an imported proxy.projects entry gives way to one for the same directory" {
+	_require_sandbox
+	export FNOX_CONFIG_DIR="$PWD/user"
+	mkdir -p user app/sub one two
+	echo 'import = ["projects.toml"]' | cat - fnox.toml >user/agent.toml
+	rm fnox.toml
+	_projects() {
+		printf '[proxy.projects."%s"]\nsandbox_allow_write = ["%s"]\n' "$1" "$2"
+	}
+	_projects "$PWD/app" "$PWD/one" >user/projects.toml
+	local try='for dir in one two; do (echo x >"$1/$dir/file") 2>/dev/null && echo "$dir written"; done; echo ran'
+	local root="$PWD"
+	cd app
+	run "$FNOX_BIN" -c "$root/user/agent.toml" proxy run --sandbox -- sh -c "$try" _ "$root"
+	assert_success
+	assert_line "one written"
+	refute_line "two written"
+	# The same directory by another name
+	_projects "$root/app/sub/.." "$root/two" >>"$root/user/agent.toml"
+	run "$FNOX_BIN" -c "$root/user/agent.toml" proxy run --sandbox -- sh -c "$try" _ "$root"
+	assert_success
+	assert_line "two written"
+	refute_line "one written"
+}
