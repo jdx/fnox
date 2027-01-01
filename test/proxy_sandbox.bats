@@ -361,6 +361,102 @@ _allow_commits() {
 	assert_line "file"
 }
 
+@test "proxy run --sandbox keeps the project from becoming a repository when .git is broken" {
+	_require_sandbox
+	_allow_commits
+	git init -q nested
+	git -C nested commit -q --allow-empty -m nested
+	sed 's|"\.git"|".git", "nested/.git"|' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	git commit -q -m config fnox.toml
+	export MARKER="$PWD/marker"
+	local dir break
+	for dir in . nested; do
+		for break in 'mv .git/HEAD .git/HEAD.bak' 'echo junk >.git/HEAD' 'mv .git/objects .git/moved' \
+			'mv .git/refs .git/moved' 'chmod 000 .git/refs' 'chmod 000 .git'; do
+			cp -Rp "$dir/.git" "$BATS_TEST_TMPDIR/saved"
+			run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+				cd "$1" && eval "$2" && echo broken
+				mkdir -p objects refs real/objects real/refs
+				echo "ref: refs/heads/main" >HEAD
+				# Where commondir leads is used for everything but HEAD.
+				[ -d objects ] && [ -d refs ] || echo real >commondir
+				printf "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = \"touch $MARKER; false\"\n" | tee config >real/config
+				true
+			' _ "$dir" "$break"
+			assert_success
+			assert_line "broken"
+			(cd "$dir" && git status) >/dev/null 2>&1 || true
+			assert_file_not_exists "$MARKER"
+			chmod 700 "$dir/.git"
+			chmod -R u+rwX "$dir/.git"
+			rm -rf "$dir/.git" "$dir"/{HEAD,config,objects,refs,commondir,real}
+			mv "$BATS_TEST_TMPDIR/saved" "$dir/.git"
+		done
+	done
+	# The same attack works where nothing was broken and protected, so the
+	# checks above would have noticed.
+	mkdir -p control/objects control/refs
+	echo "ref: refs/heads/main" >control/HEAD
+	printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = "touch %s; false"\n' "$MARKER" >control/config
+	(cd control && git status) >/dev/null 2>&1 || true
+	assert_file_exists "$MARKER"
+}
+
+@test "proxy run --sandbox leaves Git commands working that name HEAD" {
+	_require_sandbox
+	_allow_commits
+	git init -q nested
+	git -C nested commit -q --allow-empty -m nested
+	sed 's|"\.git"|".git", "nested/.git"|' fnox.toml >new.toml
+	mv new.toml fnox.toml
+	git commit -q -m config fnox.toml
+	run "$FNOX_BIN" proxy run --sandbox -- sh -ec '
+		git diff HEAD
+		git switch -q -c topic
+		echo change >file
+		git add --all . ":!nested"
+		git commit -q -m change
+		git reset -q --soft HEAD~1
+		git commit -q -m again
+		git stash list
+		git checkout -q --detach HEAD
+		git commit -q --allow-empty -m detached
+		git switch -q topic
+		git rebase -q HEAD~1
+		cd nested
+		echo change >file
+		git add --all
+		git commit -q -m change
+		echo finished
+	'
+	assert_success
+	assert_line "finished"
+	run git ls-tree -r --name-only topic
+	assert_line "file"
+	refute_line "refs"
+	refute_line "commondir"
+	run git -C nested ls-tree -r --name-only HEAD
+	assert_output "file"
+	assert_file_not_exists refs
+	assert_file_not_exists commondir
+	assert_file_not_exists nested/refs
+}
+
+@test "bwrap refuses to let the command commit where it could make a repository" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	mkdir refs
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c 'echo ours >refs/file && echo written'
+	assert_success
+	assert_line "written"
+	mkdir objects
+	run "$FNOX_BIN" proxy run --sandbox -- true
+	assert_failure
+	assert_output --partial "both refs"
+}
+
 @test "bwrap leaves Git working outside the sandbox while the command can commit" {
 	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
 	_require_sandbox

@@ -1300,6 +1300,55 @@ fn binds_registry_parent(policy: &SandboxPolicy) -> bool {
 /// repository's Git directory or that of a worktree or submodule.
 const GIT_CODE_PATHS: [&str; 4] = ["hooks", "config", "config.worktree", "commondir"];
 
+// When a `.git` directory stops being a valid repository, Git goes on to check
+// whether the directory it is in is one itself, and then the parents. The command
+// can always break a `.git` it may commit to: by its `HEAD`, which Git has to be
+// able to replace, or with `chmod`. So it must not be able to turn these
+// directories into repositories, whose config and hooks would be its own.
+
+/// The directories in `writable` that Git looks at after the `.git` directory in
+/// `top`, nearest first.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn fallback_git_dirs<'a>(top: &'a Path, writable: &[PathBuf]) -> impl Iterator<Item = &'a Path> {
+    top.ancestors()
+        .take_while(move |dir| writable.iter().any(|root| dir.starts_with(root)))
+}
+
+/// What to keep as it is, so that `dir` can't become a repository under `bwrap`.
+/// That needs a file `HEAD`, but a placeholder of that name would make Git
+/// refuse commands such as `git diff HEAD` as ambiguous. It also needs the
+/// directories `objects` and `refs`, there or where `commondir` says.
+#[cfg(any(target_os = "linux", test))]
+fn bwrap_fallback_blocks(dir: &Path) -> Result<[PathBuf; 2]> {
+    let missing = |path: &Path| path.symlink_metadata().is_err();
+    // Git only checks whether it could enter them.
+    let no_dir = |path: &Path| {
+        path.symlink_metadata().is_ok_and(|metadata| {
+            #[cfg(unix)]
+            let executable =
+                std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
+            #[cfg(not(unix))]
+            let executable = 0;
+            metadata.is_file() && executable == 0
+        })
+    };
+    let commondir = dir.join("commondir");
+    let own = no_dir(&commondir) && std::fs::read(&commondir).is_ok_and(|text| text == b".\n");
+    let needed = ["refs", "objects"]
+        .map(|name| dir.join(name))
+        .into_iter()
+        .find(|path| missing(path) || no_dir(path));
+    match needed {
+        Some(needed) if own || missing(&commondir) => Ok([needed, commondir]),
+        _ => Err(FnoxError::Config(format!(
+            "bwrap cannot let the command commit in {}: with what is at commondir, or at both refs \
+             and objects, the command could turn that directory into a repository with its own \
+             hooks; leave its .git out of sandbox_allow_write",
+            dir.display()
+        ))),
+    }
+}
+
 /// Whether `dir` is the Git directory of a repository, worktree or submodule.
 /// One of these files is enough: the command can delete `HEAD` in one run and
 /// put it back in the next. Directories don't count, as `.git/modules` holds
@@ -1326,6 +1375,9 @@ fn is_file_or_link(path: &Path) -> bool {
 /// with their square. It refuses a profile with a few times more than this.
 #[cfg(any(target_os = "macos", test))]
 const MAX_SEATBELT_GIT_DIRS: usize = 500;
+
+/// The temporary directories, which the command can write on macOS.
+const MACOS_TEMP_DIRS: [&str; 2] = ["/private/tmp", "/private/var/folders"];
 
 /// Each Git directory that the command may commit to adds several mounts, and
 /// `bwrap` takes at most 9000 arguments.
@@ -1376,6 +1428,7 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
         protect: mut read_only,
         git_dirs,
         pointers,
+        tops,
     } = scan_git(policy.writable.clone());
     let found = git_dirs.len() + pointers;
     if found > MAX_SEATBELT_GIT_DIRS {
@@ -1396,6 +1449,16 @@ fn protect_seatbelt_git(policy: &mut SandboxPolicy) -> Result<()> {
                 hooks.display()
             )));
         }
+    }
+    // Unlike under `bwrap`, this needs no placeholder that Git could stumble on.
+    let mut writable = policy.writable.clone();
+    writable.extend(MACOS_TEMP_DIRS.map(PathBuf::from));
+    let fallbacks: std::collections::BTreeSet<_> = tops
+        .iter()
+        .flat_map(|top| fallback_git_dirs(top, &writable))
+        .collect();
+    for dir in fallbacks {
+        read_only.extend(with_links(&dir.join("HEAD")));
     }
     read_only.extend(policy.read_only.drain(..));
     policy.read_only = read_only.into_iter().collect();
@@ -1477,6 +1540,9 @@ struct GitScan {
     /// How many `.git` files and links there are.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pointers: usize,
+    /// The directories that hold a `.git`.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    tops: std::collections::BTreeSet<PathBuf>,
 }
 
 fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
@@ -1497,8 +1563,12 @@ fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
             .any(|other| other != root && root.starts_with(other))
     });
     let mut pointers = 0;
+    let mut tops = std::collections::BTreeSet::new();
     let mut dirs = Vec::new();
     for root in &roots {
+        if root.ends_with(".git") {
+            tops.extend(root.parent().map(Path::to_path_buf));
+        }
         if root.ends_with(".git") && !root.is_dir() {
             pointers += 1;
             protect.extend(with_links(root));
@@ -1539,6 +1609,9 @@ fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
                 continue;
             };
             let git_entry = !inside && entry.file_name() == ".git";
+            if git_entry {
+                tops.insert(dir.clone());
+            }
             if kind.is_symlink() && (git_entry || (inside && path.is_dir())) {
                 protect.extend(links_on_the_way(&path).into_iter().map(|link| link.path));
                 let target = canonicalize_lossy(&follow_links(&path));
@@ -1585,6 +1658,7 @@ fn scan_git(mut roots: Vec<PathBuf>) -> GitScan {
         protect,
         git_dirs,
         pointers,
+        tops,
     }
 }
 
@@ -1666,9 +1740,24 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
             }
         }
     }
+    let mut fallbacks = std::collections::BTreeSet::new();
+    for top in commit_tops(&granted) {
+        fallbacks.extend(
+            fallback_git_dirs(top, &policy.writable)
+                // Git stops at a repository that the command can't break.
+                .take_while(|dir| !git.contains(&dir.join(".git"))),
+        );
+    }
+    let mut blocks = Vec::new();
+    for dir in fallbacks {
+        blocks.extend(bwrap_fallback_blocks(dir)?);
+    }
     let GitScan {
-        protect, git_dirs, ..
-    } = scan_git(granted);
+        mut protect,
+        git_dirs,
+        ..
+    } = scan_git(granted.clone());
+    protect.extend(blocks);
     if git_dirs.len() > MAX_BWRAP_GIT_DIRS {
         return Err(FnoxError::Config(format!(
             "bwrap cannot protect the {} Git directories of the repositories, worktrees and \
@@ -1703,17 +1792,44 @@ fn protect_bwrap_git(policy: &mut SandboxPolicy) -> Result<()> {
     Ok(())
 }
 
-/// The `info/exclude` of the repository that the command works in, and what it
-/// has to hold in the sandbox so that `git add --all` leaves out what fnox
-/// mounts in the worktree: `git` fails on a file that isn't a regular one, and
-/// would add an empty placeholder. `None` if the command can't commit there.
+/// The directories of the repositories whose `.git` directory is in `writable`.
+#[cfg(any(target_os = "linux", test))]
+fn commit_tops(writable: &[PathBuf]) -> impl Iterator<Item = &Path> {
+    writable
+        .iter()
+        .filter(|root| root.ends_with(".git") && root.is_dir())
+        .filter_map(|root| root.parent())
+}
+
+/// The `info/exclude` of each repository that the command can commit to, and
+/// what it has to hold in the sandbox so that `git add --all` leaves out what
+/// fnox mounts in the worktree: `git` fails on a file that isn't a regular one,
+/// and would add an empty placeholder.
 #[cfg(target_os = "linux")]
-fn git_exclude(policy: &SandboxPolicy) -> Option<(PathBuf, Vec<u8>)> {
-    use std::os::unix::ffi::OsStrExt;
-    let top = policy
+fn git_excludes(policy: &SandboxPolicy) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    // The one that the command works in can be a worktree or submodule, whose
+    // `.git` is a file.
+    let own = policy
         .cwd
         .ancestors()
-        .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok());
+    let tops: std::collections::BTreeSet<&Path> = own
+        .into_iter()
+        .chain(commit_tops(&policy.writable))
+        .collect();
+    let mut excludes = std::collections::BTreeMap::<PathBuf, Vec<u8>>::new();
+    for top in tops {
+        if let Some((path, contents)) = git_exclude(policy, top) {
+            // Worktrees share one.
+            excludes.entry(path).or_default().extend(contents);
+        }
+    }
+    excludes
+}
+
+#[cfg(target_os = "linux")]
+fn git_exclude(policy: &SandboxPolicy, top: &Path) -> Option<(PathBuf, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
     let dir = git_dirs_of(&top.join(".git")).pop()?;
     let exclude = std::fs::canonicalize(dir).ok()?.join("info/exclude");
     // `bwrap` makes a missing one, and leaves it as an empty file, which means
@@ -1948,14 +2064,14 @@ const SYSTEM_MOUNTS: &[&str] = &[
 
 /// The `bwrap` arguments up to and including the command to run inside.
 /// `socket` is the proxy's, and the ones for `loopback_ports` are in `dir`.
-/// `exclude` is a file to show in place of another, from [`git_exclude`].
+/// `excludes` are files to show in place of others, from [`git_excludes`].
 pub fn bwrap_args(
     policy: &SandboxPolicy,
     exe: &Path,
     socket: &Path,
     dir: &Path,
     ca: &Path,
-    exclude: Option<(&Path, &Path)>,
+    excludes: &[(PathBuf, PathBuf)],
     command: &[String],
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = BASE_FLAGS.iter().map(OsString::from).collect();
@@ -2015,7 +2131,7 @@ pub fn bwrap_args(
         };
         push(&[s("--ro-bind"), source.as_os_str(), target.as_os_str()]);
     }
-    if let Some((source, target)) = exclude {
+    for (source, target) in excludes {
         push(&[s("--ro-bind"), source.as_os_str(), target.as_os_str()]);
     }
     let [bridge_exe, bridge_socket, bridge_ca] =
@@ -2193,7 +2309,7 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
     profile.push_str(
         "  (regex #\"^/dev/(null|zero|tty|ttys[0-9]+|dtracehelper|random|urandom|fd/[0-9]+)$\")\n",
     );
-    for temp in ["/private/tmp", "/private/var/folders"] {
+    for temp in MACOS_TEMP_DIRS {
         profile.push_str(&format!("  (subpath \"{temp}\")\n"));
     }
     for path in &policy.writable {
@@ -2384,23 +2500,20 @@ impl Sandbox {
                     let mut policy = self.policy.clone();
                     protect_bwrap_git(&mut policy)?;
                     let mount_points = prepare_mount_points(&policy)?;
-                    let exclude = match git_exclude(&policy) {
-                        Some((target, contents)) => {
-                            let source = socket_dir.path().join("exclude");
-                            std::fs::write(&source, contents)?;
-                            Some((source, target))
-                        }
-                        None => None,
-                    };
+                    let mut excludes = Vec::new();
+                    for (index, (target, contents)) in git_excludes(&policy).into_iter().enumerate()
+                    {
+                        let source = socket_dir.path().join(format!("exclude-{index}"));
+                        std::fs::write(&source, contents)?;
+                        excludes.push((source, target));
+                    }
                     let args = bwrap_args(
                         &policy,
                         &exe,
                         socket,
                         socket_dir.path(),
                         &proxy.ca,
-                        exclude
-                            .as_ref()
-                            .map(|(source, target)| (source.as_path(), target.as_path())),
+                        &excludes,
                         command,
                     );
                     let bridge: std::net::SocketAddr = ([127, 0, 0, 1], BRIDGE_PORT).into();
@@ -2939,6 +3052,69 @@ mod tests {
         }
         // Not listed, so none of it is writable.
         assert!(policy.read_only.contains(&policy.cwd.join("nested/.git")));
+    }
+
+    #[test]
+    fn bwrap_keeps_a_directory_with_a_listed_git_from_becoming_a_repository() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(cwd.join("deep/nested/.git")).unwrap();
+        let config = ProxyConfig {
+            sandbox_allow_write: vec!["deep/nested/.git".into()],
+            ..Default::default()
+        };
+        let protected = || {
+            let mut policy = project(root.path(), &[], &config);
+            protect_bwrap_git(&mut policy).map(|()| {
+                let cwd = policy.cwd.clone();
+                move |path: &str| policy.read_only.contains(&cwd.join(path))
+            })
+        };
+        // Git goes on to the parents, up to a repository that stays intact.
+        let all = protected().unwrap();
+        for dir in ["deep/nested", "deep", "."] {
+            let dir = Path::new(dir);
+            for name in ["refs", "commondir"] {
+                assert!(all(dir.join(name).to_str().unwrap()), "{dir:?} {name}");
+            }
+        }
+        std::fs::create_dir_all(cwd.join("deep/.git")).unwrap();
+        let some = protected().unwrap();
+        assert!(some("deep/nested/refs"));
+        assert!(!some("deep/refs") && !some("refs"));
+        // A directory of the project stays writable, and one is enough.
+        std::fs::create_dir(cwd.join("deep/nested/refs")).unwrap();
+        let other = protected().unwrap();
+        assert!(other("deep/nested/objects") && !other("deep/nested/refs"));
+        std::fs::create_dir(cwd.join("deep/nested/objects")).unwrap();
+        assert!(protected().is_err());
+        std::fs::remove_dir(cwd.join("deep/nested/objects")).unwrap();
+        std::fs::write(cwd.join("deep/nested/commondir"), ".\n").unwrap();
+        assert!(protected().is_ok());
+        std::fs::write(cwd.join("deep/nested/commondir"), "elsewhere").unwrap();
+        assert!(protected().is_err());
+    }
+
+    #[test]
+    fn seatbelt_keeps_directories_with_a_git_from_becoming_repositories() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        std::fs::create_dir_all(cwd.join("deep/nested/.git")).unwrap();
+        std::fs::create_dir_all(cwd.join("source")).unwrap();
+        let mut policy = project(root.path(), &[], &ProxyConfig::default());
+        protect_seatbelt_git(&mut policy).unwrap();
+        for (path, expected) in [
+            ("HEAD", true),
+            ("deep/HEAD", true),
+            ("deep/nested/HEAD", true),
+            ("source/HEAD", false),
+            // Git has to replace it to switch branches.
+            (".git/HEAD", false),
+        ] {
+            let path = policy.cwd.join(path);
+            assert_eq!(policy.read_only.contains(&path), expected, "{path:?}");
+        }
     }
 
     #[test]
@@ -3659,7 +3835,7 @@ mod tests {
             Path::new("/tmp/fnox-sandbox-x/proxy.sock"),
             Path::new("/tmp/fnox-sandbox-x"),
             Path::new("/tmp/fnox-proxy-ca.pem"),
-            None,
+            &[],
             &["node".to_string(), "agent.js".to_string()],
         )
         .into_iter()
