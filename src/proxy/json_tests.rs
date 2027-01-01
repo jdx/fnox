@@ -73,7 +73,7 @@ fn fill(rules: &str, value: &str, body: &str) -> std::result::Result<String, Str
     let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let fields = plan
         .policy
-        .json_fields("localhost", "PATCH", &url, &[])
+        .json_fields("localhost", "PATCH", &url, true, &[])
         .unwrap();
     let mut body = fields.check_body(body.as_bytes().to_vec())?;
     plan.policy
@@ -322,6 +322,25 @@ async fn query_parameters_cannot_replace_json_fields() {
 }
 
 #[tokio::test]
+async fn encoded_query_names_keep_literal_punctuation() {
+    for (field, query) in [("is+secret", "is%2Bsecret"), ("is%41", "is%2541")] {
+        let rules = RULE.replace("is_secret", field);
+        let body = String::from_utf8(body())
+            .unwrap()
+            .replace("is_secret", field);
+        let request = request_with(
+            "PATCH",
+            &format!("{ENV}?{query}=false"),
+            JSON,
+            body.as_bytes(),
+        );
+        exchange(&rules, "real-token", &request)
+            .await
+            .refused(403, "query parameter conflicts");
+    }
+}
+
+#[tokio::test]
 async fn method_overrides_cannot_change_the_json_route() {
     let rules = format!("{RULE}{HEADER}");
     for (method, query, header) in [
@@ -338,6 +357,21 @@ async fn method_overrides_cannot_change_the_json_route() {
     }
     let body = br#"{"_method":"POST","DEPLOY":{"value":"placeholder","is_secret":true}}"#;
     send(RULE, body).await.refused(403, "method override");
+    for (headers, payload) in [
+        (JSON, body.as_slice()),
+        (
+            "content-type: application/x-www-form-urlencoded\r\n",
+            b"_method=PATCH",
+        ),
+        ("content-type: multipart/form-data\r\n", b"form"),
+        ("", b"_method=PATCH"),
+    ] {
+        let headers = format!("{headers}authorization: other-one\r\n");
+        let request = request_with("POST", ENV, &headers, payload);
+        exchange(&rules, "real-token", &request)
+            .await
+            .refused(403, "method override");
+    }
 }
 
 #[tokio::test]
@@ -424,9 +458,15 @@ async fn the_credential_stays_on_its_route() {
         let outcome = exchange(RULE, "real-token", &request).await;
         assert!(outcome.response.starts_with("HTTP/1.1 403"), "{target}");
         assert!(outcome.received.is_none());
-        // With one, the server gets the placeholder, and no body is checked
+        // With one, the server gets the placeholder unchanged
         let outcome = exchange(&rules, "real-token", &request).await;
         assert_eq!(outcome.received.unwrap().1, body(), "{method} {target}");
+        if method == "POST" {
+            let request = request_with(method, target, "", b"");
+            let outcome = exchange(&rules, "real-token", &request).await;
+            assert!(outcome.received.is_some());
+            continue;
+        }
         let request = request_with(method, target, "", b"anything");
         let outcome = exchange(&rules, "real-token", &request).await;
         assert_eq!(outcome.received.unwrap().1, b"anything");
@@ -741,7 +781,7 @@ fn a_field_without_a_value_yet_is_found_and_refused() {
     let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let fields = plan
         .policy
-        .json_fields("localhost", "PATCH", &url, &[])
+        .json_fields("localhost", "PATCH", &url, true, &[])
         .unwrap();
     let mut body = fields.check_body(body()).unwrap();
     let needed = |url: &reqwest::Url, headers: &[(String, String)]| {

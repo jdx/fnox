@@ -5,7 +5,7 @@
 //! all bytes but those of the replaced string are forwarded as they came.
 
 use super::basic::{Edit, splice};
-use super::policy::PreparedRule;
+use super::policy::{PreparedRule, percent_decode};
 use super::*;
 use crate::config::ProxyJsonValue;
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
@@ -428,26 +428,52 @@ fn checked_query_names(
     };
     // Consider servers that decode before splitting parameters as well as
     // those that decode each name separately.
-    let decoded = fully_decoded(query).ok_or("its URL may hide a query parameter")?;
-    for pair in [query, &decoded]
-        .into_iter()
-        .flat_map(|q| q.split(['&', ';']))
-    {
-        let key = pair.split('=').next().unwrap_or_default();
-        let name = fully_decoded(key)
-            .ok_or("its URL may hide a query parameter")?
-            .replace('+', " ");
-        if method_override(&name) {
-            return Err("it has a method override");
+    // Keep each reading. A literal plus or percent escape can itself
+    // be part of a protected name.
+    for query in decodings(query)? {
+        for pair in query.split(['&', ';']) {
+            let key = pair.split('=').next().unwrap_or_default();
+            for key in decodings(key)? {
+                record_query_name(&mut names, &key)?;
+                if key.contains('+') {
+                    // Form decoding replaces plus before percent decoding.
+                    record_query_name(&mut names, &percent_decode(&key.replace('+', " ")))?;
+                }
+            }
         }
-        names.insert(folded(&name));
-        names.extend(
-            name.split(['.', '[', ']'])
-                .filter(|part| !part.is_empty())
-                .map(folded),
-        );
     }
     Ok(names)
+}
+
+fn decodings(value: &str) -> std::result::Result<Vec<String>, &'static str> {
+    let mut readings = Vec::new();
+    let mut current = value.to_owned();
+    for _ in 0..5 {
+        let decoded = percent_decode(&current);
+        let done = decoded == current;
+        readings.push(current);
+        if done {
+            return Ok(readings);
+        }
+        current = decoded;
+    }
+    Err("its URL may hide a query parameter")
+}
+
+fn record_query_name(
+    names: &mut HashSet<String>,
+    name: &str,
+) -> std::result::Result<(), &'static str> {
+    if method_override(name) {
+        return Err("it has a method override");
+    }
+    names.insert(folded(name));
+    names.extend(
+        name.split(['.', '[', ']'])
+            .filter(|part| !part.is_empty())
+            .map(folded),
+    );
+    Ok(())
 }
 
 impl ProxyPolicy {
@@ -458,6 +484,7 @@ impl ProxyPolicy {
         domain: &str,
         method: &str,
         url: &reqwest::Url,
+        has_body: bool,
         headers: &[(String, String)],
     ) -> Option<JsonFields<'_>> {
         let rules = || {
@@ -473,10 +500,12 @@ impl ProxyPolicy {
         // Even a different method may reach this route through another rule.
         let query = checked_query_names(url, headers);
         let fields: Vec<_> = candidates
-            .filter(|rule| query.is_err() || rule.method_matches(method))
+            .filter(|rule| rule.method_matches(method))
             .filter_map(|rule| Some((rule, rule.json.as_ref()?)))
             .collect();
-        if fields.is_empty() {
+        // Servers also accept a method override in a POST body. A broader
+        // rule may allow this request without using any JSON credential.
+        if fields.is_empty() && query.is_ok() && !(method == "POST" && has_body) {
             return None;
         }
         Some(JsonFields {
@@ -523,11 +552,16 @@ impl JsonFields<'_> {
     /// Checks the body, and returns it with the places for the credentials
     pub(super) fn check_body(&self, body: Vec<u8>) -> std::result::Result<JsonBody, String> {
         let json = Json::read(&body).map_err(|why| self.refusal(why))?;
-        let Json::Object(members) = &json else {
-            return Err(self.refusal("its body is not one JSON object"));
-        };
-        if members.keys().any(|key| method_override(key)) {
+        if let Json::Object(members) = &json
+            && members.keys().any(|key| method_override(key))
+        {
             return Err("it has a method override".into());
+        }
+        if self.fields.is_empty() {
+            return Ok(JsonBody::unchanged(body));
+        }
+        if !matches!(json, Json::Object(_)) {
+            return Err(self.refusal("its body is not one JSON object"));
         }
         let text = std::str::from_utf8(&body).map_err(|_| self.refusal("it is not UTF-8"))?;
         let mut places = Vec::new();
@@ -562,7 +596,10 @@ impl JsonFields<'_> {
     }
 
     pub(super) fn refusal(&self, why: &str) -> String {
-        refusal(self.fields[0].0.source.name(), why)
+        match self.fields.first() {
+            Some((rule, _)) => refusal(rule.source.name(), why),
+            None => format!("cannot check POST body for a method override: {why}"),
+        }
     }
 }
 

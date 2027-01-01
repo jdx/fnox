@@ -225,15 +225,15 @@ fnox refuses these requests before it uses a credential, and the server receives
 
 - The field is missing, isn't a string, or is anything but exactly the placeholder. `"Bearer <placeholder>"` is refused too.
 - A field in `json_require` is missing or has another value.
-- A query parameter names the credential field, a required field, or one of their parents. Unrelated parameters are allowed.
-- A header such as `X-HTTP-Method-Override` or a query parameter named `_method` overrides the method, even on another method for the same path. A matching JSON body also cannot contain a top-level `_method` field.
+- A query parameter names the credential field, a required field, or one of their parents. fnox compares each part of dotted and bracketed names, so even `page[value]` conflicts with `/DEPLOY_TOKEN/value`.
+- A method override header such as `X-HTTP-Method-Override` or a query parameter named `_method` is present, regardless of its value or the method used on the same path. A matching JSON body also cannot contain a top-level `_method` field.
 - A placeholder for the same domain is anywhere else in the body, or the same placeholder is also in a header or the query string.
 - The body has a key twice, or, on the way to a field that the rule names, another key that a server could take for the same one, such as `Is_Secret` or `isSecret` for `is_secret`.
 - The body isn't one JSON object sent as `application/json`: forms, compressed bodies, other JSON types such as `application/merge-patch+json`, and batches in an array.
 - The body is over 1 MiB, or `max_body_bytes` if that is smaller.
 - An `X-Original-URL` or `X-Rewrite-URL` header names another path. Requests to other paths of the same domain can't have these headers either.
 
-Requests that no such rule matches are still passed on as they arrive. A checksum or signature of the body that the client sends along no longer fits after the replacement.
+Servers may also take a method override from a POST body. On the same path, even if the rule names only another method, a POST with a body must send plain JSON within the same size limits and without a top-level `_method`. fnox passes that JSON on unchanged if no JSON rule matches the method. A checksum or signature of the body that the client sends along no longer fits after the replacement.
 
 With [`graphql`](#graphql-operations), the field must be a variable, such as `/variables/input/token`. The command chooses what the document does with the variable, so it could put the secret into a comment if the rule allows that mutation. To allow just one document, require its exact text: `json_require = { "/query" = "mutation…" }`.
 
