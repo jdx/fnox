@@ -2375,7 +2375,9 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, proxy_port: u16) -> String {
         "(version 1)\n(allow default)\n(deny network*)\n(deny lsopen)\n(deny appleevent-send)\n",
     );
     // Keep normal terminal I/O but never let the child queue input.
-    profile.push_str("(deny file-ioctl (ioctl-command TIOCSTI))\n");
+    // Darwin TIOCSTI = _IOW('t', 114, char). Avoid relying on the
+    // sandbox compiler exposing a symbolic name for it.
+    profile.push_str("(deny file-ioctl (ioctl-command #x80017472))\n");
     for service in PREFERENCES_SERVICES {
         profile.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
