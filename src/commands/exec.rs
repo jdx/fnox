@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "exec_progress.rs"]
+mod progress;
 use crate::child_env::{self, EnvScope, Roots};
 use crate::error::{FnoxError, Result};
 use crate::redact::Redactor;
@@ -189,6 +192,8 @@ impl ExecCommand {
                 tracing::warn!("--refresh {key}: no such secret in the current profile");
             }
         }
+        #[cfg(unix)]
+        let progress = progress::Resolution::start();
         crate::daemon::refresh(cli, &config, &self.refresh).await?;
 
         let roots = if filter.is_empty() {
@@ -198,6 +203,11 @@ impl ExecCommand {
         };
         let (plan, lease_files) =
             child_env::plan(cli, &config, &profile, EnvScope::Exec, roots, "exec").await?;
+
+        #[cfg(unix)]
+        if let Some(progress) = progress {
+            progress.finish();
+        }
 
         // Apply in order: remove, then set, then files. Explicit secrets and
         // lease credentials win over the ambient scrub because `remove` never
