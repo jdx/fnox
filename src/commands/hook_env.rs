@@ -100,14 +100,7 @@ impl HookEnvCommand {
             LoadedSecrets::default()
         };
 
-        if let Some(project) = &loaded_data.ignored_project
-            && output_mode.should_show_debug()
-        {
-            eprintln!(
-                "fnox: ignoring the project's config, because of proxy.projects.\"{project}\""
-            );
-        }
-        let config_path = if loaded_data.ignored_project.is_some() {
+        let config_path = if loaded_data.ignored_project {
             Some(Config::global_config_path())
         } else {
             config_path
@@ -140,7 +133,7 @@ impl HookEnvCommand {
 
         session.needs_retry = loaded_data.needs_retry;
         session.depends_on_dir = loaded_data.depends_on_dir;
-        session.ignored_project = loaded_data.ignored_project.is_some();
+        session.ignored_project = loaded_data.ignored_project;
         session.from_user = loaded_data.from_user;
 
         // Export session state for next invocation
@@ -247,8 +240,8 @@ struct LoadedSecrets {
     temp_files: HashMap<String, String>,
     /// At least one shell secret could not be loaded.
     needs_retry: bool,
-    /// The `[proxy.projects]` entry that has fnox ignore the project's config.
-    ignored_project: Option<String>,
+    /// See [`HookEnvSession::ignored_project`].
+    ignored_project: bool,
     /// See [`HookEnvSession::depends_on_dir`].
     depends_on_dir: bool,
     /// See [`HookEnvSession::from_user`].
@@ -329,7 +322,12 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     let source = HookSource::find()?;
     let mut context = ResolveContext::from_cli(cli);
     let mut needs_retry = false;
-    if source.ignored_project.is_some() {
+    if let Some(project) = &source.ignored_project {
+        if OutputMode::from_string(&settings.shell_integration_output).should_show_debug() {
+            eprintln!(
+                "fnox: ignoring the project's config, because of proxy.projects.\"{project}\""
+            );
+        }
         // The daemon loads the config again, so it has to get this path too
         context.config = Config::global_config_path();
         needs_retry = forget_previous_project();
@@ -465,7 +463,7 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         secrets: loaded_secrets,
         temp_files,
         needs_retry,
-        ignored_project: source.ignored_project,
+        ignored_project: source.ignored_project.is_some(),
         depends_on_dir: source.depends_on_dir,
         from_user,
     })

@@ -55,6 +55,13 @@ hook() {
 	done
 }
 
+@test "debug output says which entry has the project's config ignored" {
+	cd work/app
+	FNOX_SHELL_OUTPUT=debug run "$FNOX_BIN" hook-env -s bash
+	assert_success
+	assert_output --partial "ignoring the project's config, because of proxy.projects.\"$PWD\""
+}
+
 @test "hook-env still loads a project that is not ignored" {
 	write_global false
 	cd work/app
