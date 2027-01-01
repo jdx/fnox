@@ -24,6 +24,14 @@ impl FnoxMcpServer {
                 None,
             ));
         }
+        if proxy.is_dormant(name) {
+            return Err(McpError::invalid_request(
+                format!(
+                    "The optional proxy rule for '{name}' is dormant. Ask the user to declare '{name}' in the active profile and reload or restart the proxy."
+                ),
+                None,
+            ));
+        }
         if proxy.rules_for(name).is_empty() {
             return Err(McpError::invalid_request(
                 format!(

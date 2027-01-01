@@ -1222,6 +1222,15 @@ pub enum ProxyEgress {
 #[serde(deny_unknown_fields)]
 #[schemars(extend("oneOf" = [{ "required": ["secret"] }, { "required": ["lease"] }]))]
 pub struct ProxyRule {
+    /// Leave this rule inactive if its exact secret name is undeclared in
+    /// the active profiles. Does not apply to leases or resolution errors.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+
+    /// Set after profile and project selection, never read from a file.
+    #[serde(skip)]
+    pub dormant: bool,
+
     /// Secret name from the active fnox profile. Exactly one of `secret` and
     /// `lease` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6071,6 +6080,8 @@ inherits = []
     fn proxy_rule(secret: &str, domain: &str) -> ProxyRule {
         ProxyRule {
             machines: Vec::new(),
+            optional: false,
+            dormant: false,
             secret: Some(secret.into()),
             lease: None,
             credential: None,

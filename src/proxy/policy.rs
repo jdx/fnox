@@ -167,6 +167,12 @@ impl AuditSink {
 }
 
 #[derive(Debug)]
+pub(super) struct DormantRule {
+    pub(super) secret: String,
+    pub(super) domain: String,
+}
+
+#[derive(Debug)]
 pub(super) struct ProxyPolicy {
     pub(super) egress: ProxyEgress,
     pub(super) audit: bool,
@@ -178,6 +184,7 @@ pub(super) struct ProxyPolicy {
     pub(super) rules: Vec<PreparedRule>,
     /// The same rules as the MCP tools describe them
     pub(super) infos: Vec<RuleInfo>,
+    pub(super) dormant_rules: Vec<DormantRule>,
     pub(super) allow_domains: Vec<String>,
     pub(super) destinations: Arc<DestinationPolicy>,
     /// Password clients must send in `Proxy-Authorization`. Without it, other
@@ -424,6 +431,20 @@ impl ProxyPolicy {
 
     /// Whether a destination without a rule may be tunneled uninspected.
     pub(super) fn allows_tunnel(&self, domain: &str) -> bool {
+        // DNS accepts a trailing root dot. Never tunnel an alternate spelling
+        // of a protected host, or grant it a credential by normalizing it.
+        let host = domain.trim_end_matches('.');
+        if host != domain && self.has_domain(host) {
+            return false;
+        }
+        // Removing the last active rule must not open an uninspected tunnel.
+        if self
+            .dormant_rules
+            .iter()
+            .any(|rule| domain_matches(&rule.domain, host))
+        {
+            return false;
+        }
         self.egress == ProxyEgress::Permissive
             || self
                 .allow_domains

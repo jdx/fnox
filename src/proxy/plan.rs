@@ -181,6 +181,7 @@ impl ProxyPlan {
                 max_body_bytes: config.max_body_bytes,
                 rules,
                 infos,
+                dormant_rules: dormant_rules(config),
                 allow_domains: lowercase(&config.allow_domains),
                 destinations,
                 token: data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>()),
@@ -214,6 +215,9 @@ pub(super) fn prepare_rules(
     let mut lease_credentials = IndexMap::<String, Vec<String>>::new();
 
     for rule in &config.rules {
+        if rule.dormant {
+            continue;
+        }
         let (source, default_env) = match (&rule.secret, &rule.lease) {
             (Some(secret), _) => (Source::secret(secret), secret.clone()),
             (None, Some(lease)) => {
@@ -267,12 +271,6 @@ pub(super) fn prepare_rules(
                             }
                         })
                     });
-                if placeholder.is_empty() {
-                    return Err(proxy_error(format!(
-                        "placeholder for '{}' cannot be empty",
-                        source.name()
-                    )));
-                }
                 if value.is_some_and(|value| *value == placeholder) {
                     return Err(proxy_error(format!(
                         "placeholder for '{}' must differ from the real value",
@@ -287,15 +285,8 @@ pub(super) fn prepare_rules(
             }
         };
 
-        // It takes the value's place in a JSON response as it is
-        if rule.json_pointer.is_some()
-            && placeholder.contains(|c: char| matches!(c, '"' | '\\') || c.is_control())
-        {
-            return Err(proxy_error(format!(
-                "placeholder for '{}' cannot have a quote, backslash, or control character, because a rule with json_pointer uses it",
-                source.name()
-            )));
-        }
+        // The placeholder can also come from another rule or an earlier config.
+        validate_placeholder(rule, &placeholder)?;
 
         let env_name = rule.env.as_deref().unwrap_or(&default_env);
         check_env_name(rule, env_name)?;
@@ -394,6 +385,18 @@ pub(super) fn upstream_client(
     Ok((destinations, client))
 }
 
+pub(super) fn dormant_rules(config: &ProxyConfig) -> Vec<DormantRule> {
+    config
+        .rules
+        .iter()
+        .filter(|rule| rule.dormant)
+        .map(|rule| DormantRule {
+            secret: rule.name().to_string(),
+            domain: rule.domain.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
 pub(super) fn lowercase(domains: &[String]) -> Vec<String> {
     domains
         .iter()
@@ -431,7 +434,38 @@ fn check_env_name(rule: &ProxyRule, env_name: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_placeholder(rule: &ProxyRule, placeholder: &str) -> Result<()> {
+    if placeholder.is_empty() {
+        return Err(proxy_error(format!(
+            "placeholder for '{}' cannot be empty",
+            rule.name()
+        )));
+    }
+    // It takes the value's place in a JSON response as it is
+    if rule.json_pointer.is_some()
+        && placeholder.contains(|c: char| matches!(c, '"' | '\\') || c.is_control())
+    {
+        return Err(proxy_error(format!(
+            "placeholder for '{}' cannot have a quote, backslash, or control character, because a rule with json_pointer uses it",
+            rule.name()
+        )));
+    }
+
+    Ok(())
+}
+
 pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
+    if let Some(placeholder) = &rule.placeholder {
+        validate_placeholder(rule, placeholder)?;
+    }
+    if rule.optional
+        && let Some(secret) = &rule.secret
+    {
+        fnox_core::config::validate_secret_name(secret)?;
+    }
+    if rule.optional && rule.lease.is_some() {
+        return Err(proxy_error("optional is only supported for secret rules"));
+    }
     match (&rule.secret, &rule.lease) {
         (Some(_), Some(_)) => {
             return Err(proxy_error(format!(

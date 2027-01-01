@@ -10,6 +10,8 @@ fn config() -> ProxyConfig {
         audit: false,
         rules: vec![ProxyRule {
             machines: Vec::new(),
+            optional: false,
+            dormant: false,
             secret: Some("GITHUB_TOKEN".to_string()),
             lease: None,
             credential: None,
@@ -184,6 +186,8 @@ fn redacts_overlapping_values_without_scanning_placeholders() {
     config.rules[0].placeholder = Some("placeholder-with-token".to_string());
     config.rules.push(ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: Some("SHORT_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -546,6 +550,8 @@ fn another_rule_without_paths_does_not_lift_a_paths_restriction() {
     let mut config = config();
     config.rules.push(ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: Some("OTHER_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -589,6 +595,8 @@ fn sibling_rules_allow_any_matching_route() {
     config.rules[0].paths = vec!["/repos/example/issues/**".to_string()];
     config.rules.push(ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: Some("GITHUB_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -667,6 +675,8 @@ fn rejects_overlapping_placeholders() {
     let mut config = config();
     config.rules.push(ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: Some("OTHER_TOKEN".to_string()),
         lease: None,
         credential: None,
@@ -709,6 +719,8 @@ fn plan_with(rules: Vec<ProxyRule>, value: &str) -> Result<ProxyPlan> {
 fn query_rule(domain: &str, query: &str) -> ProxyRule {
     ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: Some("API_KEY".to_string()),
         lease: None,
         credential: None,
@@ -1838,6 +1850,8 @@ fn a_forgotten_value_is_pending_and_stays_redacted() {
 fn lease_rule(lease: &str, credential: Option<&str>) -> ProxyRule {
     ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: None,
         lease: Some(lease.to_string()),
         credential: credential.map(str::to_string),
@@ -2468,6 +2482,8 @@ fn an_encoded_login_that_spells_a_placeholder_does_not_hold_it() {
         let mut config = config();
         config.rules.push(ProxyRule {
             machines: Vec::new(),
+            optional: false,
+            dormant: false,
             secret: Some("OTHER".to_string()),
             allow_encoded_slashes: false,
             graphql: None,
@@ -2530,6 +2546,8 @@ fn a_placeholder_in_a_basic_login_gets_every_check() {
     // An allowed route that takes no credential
     config.rules.push(ProxyRule {
         machines: Vec::new(),
+        optional: false,
+        dormant: false,
         secret: Some("OTHER".to_string()),
         paths: vec!["/open/**".to_string()],
         allow_encoded_slashes: false,
@@ -2655,6 +2673,8 @@ fn encoding_a_login_again_does_not_spell_another_placeholder() {
         config.rules[0].placeholder = Some("first_placeholder".to_string());
         config.rules.push(ProxyRule {
             machines: Vec::new(),
+            optional: false,
+            dormant: false,
             secret: Some("OTHER".to_string()),
             header: Some("x-key".to_string()),
             // How `AAA` starts a login
@@ -2711,6 +2731,8 @@ fn a_value_next_to_other_text_does_not_spell_another_placeholder() {
         config.rules[0].placeholder = Some("one".to_string());
         config.rules.push(ProxyRule {
             machines: Vec::new(),
+            optional: false,
+            dormant: false,
             secret: Some("OTHER".to_string()),
             allow_encoded_slashes: false,
             graphql: None,
@@ -2743,6 +2765,8 @@ fn a_query_value_next_to_other_text_does_not_spell_another_placeholder() {
         config.rules[0].placeholder = Some("P1".to_string());
         config.rules.push(ProxyRule {
             machines: Vec::new(),
+            optional: false,
+            dormant: false,
             secret: Some("OTHER".to_string()),
             allow_encoded_slashes: false,
             graphql: None,
@@ -2780,4 +2804,36 @@ fn redacts_long_runs_of_a_repeated_value_quickly() {
     assert!(!redacted.contains(&b'a'));
     // Seconds more than this if every position is searched byte by byte
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn dormant_rules_still_validate_names_and_placeholders() {
+    let mut config = config();
+    let rule = &mut config.rules[0];
+    rule.optional = true;
+    rule.dormant = true;
+    rule.secret = Some("API_*".into());
+    assert!(validate_rule(rule).is_err());
+    rule.secret = Some("API_TOKEN".into());
+    rule.placeholder = Some(String::new());
+    assert!(validate_rule(rule).is_err());
+    rule.placeholder = Some("valid".into());
+    validate_rule(rule).unwrap();
+}
+
+#[test]
+fn permissive_egress_never_tunnels_dotted_rule_hosts() {
+    let mut config = config();
+    config.egress = ProxyEgress::Permissive;
+    for pattern in ["api.example.com", "*.example.com"] {
+        config.rules[0].domain = pattern.into();
+        for dormant in [true, false] {
+            config.rules[0].optional = true;
+            config.rules[0].dormant = dormant;
+            let plan = ProxyPlan::new(&config, &IndexMap::new()).unwrap();
+            let (host, _) = parse_connect_target("API.example.com.:443").unwrap();
+            assert!(!plan.policy.allows_tunnel(&host));
+            assert!(plan.policy.allows_tunnel("other.example.org"));
+        }
+    }
 }

@@ -2806,6 +2806,10 @@
       "description": "Substitute one configured secret, or a credential the proxy leases, into\nrequests for an approved destination.",
       "type": "object",
       "properties": {
+        "optional": {
+          "description": "Leave this rule inactive if its exact secret name is undeclared in\nthe active profiles. Does not apply to leases or resolution errors.",
+          "type": "boolean"
+        },
         "secret": {
           "description": "Secret name from the active fnox profile. Exactly one of `secret` and\n`lease` is set.",
           "type": ["string", "null"]

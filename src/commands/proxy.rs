@@ -324,6 +324,7 @@ impl<'a> Inputs<'a> {
             )
         })?;
         let origins = proxy.add_project_rules(&dir)?;
+        mark_dormant_rules(&mut inputs.config, &Config::get_profiles(&cli.profile))?;
         if inputs.ignored.is_some() {
             inputs.check_rule_names()?;
         }
@@ -390,7 +391,7 @@ impl<'a> Inputs<'a> {
                 (None, Some(lease)) => ("lease", leases.contains_key(lease)),
                 (None, None) => continue,
             };
-            if !known {
+            if !known && !rule.dormant {
                 return Err(FnoxError::Config(format!(
                     "Proxy rule references unknown {kind} '{}'; define it in {}, because the \
                      project's own config is ignored",
@@ -428,6 +429,28 @@ pub(super) fn check_ignores_project_files(config: &Config, profile: &[String]) -
     Ok(())
 }
 
+/// Only declarations count. A declared but unresolved secret still gets
+/// its usual pending placeholder. Keep dormant rules for validation and
+/// to prevent their destinations from becoming unrestricted tunnels.
+fn mark_dormant_rules(config: &mut Config, profile: &[String]) -> Result<()> {
+    if config
+        .proxy
+        .iter()
+        .flat_map(|p| &p.rules)
+        .any(|r| r.optional)
+    {
+        let secrets = config.get_secrets(profile)?;
+        for rule in config.proxy.iter_mut().flat_map(|p| &mut p.rules) {
+            rule.dormant = rule.optional
+                && rule
+                    .secret
+                    .as_ref()
+                    .is_some_and(|name| !secrets.contains_key(name));
+        }
+    }
+    Ok(())
+}
+
 /// `origins` names the `[proxy.projects]` entries of the last rules
 fn show_rules(
     proxy: &ProxyConfig,
@@ -449,6 +472,13 @@ fn show_rules(
     let shared = proxy.rules.len() - origins.len();
     for (index, rule) in proxy.rules.iter().enumerate() {
         let origin = index.checked_sub(shared).map(|index| &origins[index]);
+        let status = if rule.dormant {
+            " (optional, dormant)"
+        } else if rule.optional {
+            " (optional)"
+        } else {
+            ""
+        };
         let methods = if rule.methods.is_empty() {
             "*".to_string()
         } else {
@@ -474,7 +504,7 @@ fn show_rules(
             .or_else(|| credential.clone())
             .unwrap_or_else(|| name.clone());
         println!(
-            "{name} -> https://{} methods={methods} paths={paths}{}{} {}{} env={env}{}{}{}",
+            "{name}{status} -> https://{} methods={methods} paths={paths}{}{} {}{} env={env}{}{}{}",
             rule.domain,
             if rule.allow_encoded_slashes {
                 " allow_encoded_slashes"
@@ -579,7 +609,12 @@ fn collect_requested_secrets(
     IndexMap<String, SecretConfig>,
 )> {
     let mut requested = IndexMap::new();
-    for name in proxy.rules.iter().filter_map(|rule| rule.secret.as_ref()) {
+    for name in proxy
+        .rules
+        .iter()
+        .filter(|rule| !rule.dormant)
+        .filter_map(|rule| rule.secret.as_ref())
+    {
         let secret = all_secrets.get(name).ok_or_else(|| {
             FnoxError::Config(format!("Proxy rule references unknown secret '{name}'"))
         })?;
@@ -763,6 +798,10 @@ async fn prepare(
     // Do not inherit secrets already loaded by shell integration. Proxy
     // rules add back placeholders for the explicitly brokered values.
     let mut scrub: Vec<String> = all_secrets.keys().cloned().collect();
+    // No placeholder overwrites an inherited credential for a dormant rule.
+    for rule in proxy_config.rules.iter().filter(|rule| rule.dormant) {
+        scrub.extend(rule.secret.iter().chain(&rule.env).cloned());
+    }
     scrub.extend(
         AMBIENT_CREDENTIAL_ENV_VARS
             .iter()
