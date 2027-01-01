@@ -1,0 +1,28 @@
+{
+  "repository": "jdx/fnox",
+  "workflows": {
+    "ci.yml": "e15789375c5065ccf2660b51dc35c2171178b213",
+    "ci-impl.yml": "1612a38cba79c2cf9358956e4b3574b85decfd06",
+    "actions.lock": "028bd4a8c82ffc12cfa4bbd47742accae9a10d31"
+  },
+  "required": [
+    "final",
+    "changes",
+    "trusted / build (macos-latest)",
+    "trusted / build (ubuntu-latest)",
+    "trusted / ci-bats (macos-latest, tranche 0)",
+    "trusted / ci-bats (macos-latest, tranche 1)",
+    "trusted / ci-bats (ubuntu-latest, tranche 0)",
+    "trusted / ci-bats (ubuntu-latest, tranche 1)",
+    "trusted / ci-other (macos-latest)",
+    "trusted / ci-other (ubuntu-latest)",
+    "trusted / final",
+    "trusted / msrv",
+    "trusted / no-default-features",
+    "trusted / windows-check"
+  ],
+  "skipped": ["untrusted", "docs"],
+  "observe": {
+    "trusted / msrv": "Run cargo msrv verify"
+  }
+}
