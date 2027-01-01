@@ -154,23 +154,88 @@ TOML
 	[ -z "${LOGIN:-}" ]
 }
 
+@test "a global import that a project loads as a profile file is cleaned up too" {
+	export FNOX_PROFILE=agent
+	cat >user/shared.toml <<'TOML'
+[secrets]
+LOGIN = { default = "from-import" }
+TOML
+	cat >user/config.toml <<TOML
+import = ["shared.toml"]
+[secrets]
+GLOBAL_VALUE = { default = "from-global" }
+[profiles.base.secrets.LOGIN]
+if_missing = "ignore"
+[profiles.agent]
+inherits = ["base"]
+[proxy.projects."$PWD/work/app"]
+ignore_project_config = true
+TOML
+	# Its values then belong to the profile, and replace the global ones
+	ln -s ../../user/shared.toml work/other/fnox.base.toml
+	cd work/other
+	eval "$(hook)"
+	[ "$LOGIN" = from-import ]
+	cd ../app
+	eval "$(hook)"
+	[ -z "${LOGIN:-}" ]
+}
+
 @test "the user's own variables stay set when entering an ignored project" {
 	export LOGIN=from-user
 	cat >>user/config.toml <<'TOML'
 [secrets.LOGIN]
 if_missing = "ignore"
 TOML
-	# No project config applies here, so the value can only be the user's. The
-	# other directories are in this repository, which has a fnox.toml.
-	cd "$BATS_TEST_TMPDIR"
+	cat >work/other/fnox.toml <<'TOML'
+[secrets]
+UNRELATED = { default = "from-other" }
+TOML
+	cd work/other
 	eval "$(hook)"
 	[ "$LOGIN" = from-user ]
-	cd "$TEST_TEMP_DIR/work/app"
+	[ "$UNRELATED" = from-other ]
+	# A second load must still know whose value it is
+	touch -d 2001-01-01 fnox.toml 2>/dev/null || touch -t 200101010000 fnox.toml
 	eval "$(hook)"
-	[ "$LOGIN" = from-user ]
-	cd sub
+	for dir in app app/sub; do
+		cd "$TEST_TEMP_DIR/work/$dir"
+		eval "$(hook)"
+		[ "$LOGIN" = from-user ]
+		[ -z "${UNRELATED:-}" ]
+	done
+}
+
+@test "a project's value for a variable of the user does not reach global secrets" {
+	export LOGIN=from-user
+	cat >>user/config.toml <<'TOML'
+[secrets.LOGIN]
+if_missing = "ignore"
+TOML
+	cat >work/other/fnox.toml <<'TOML'
+[secrets]
+LOGIN = { default = "from-other" }
+TOML
+	cd work/other
 	eval "$(hook)"
-	[ "$LOGIN" = from-user ]
+	eval "$("$FNOX_BIN" hook-env -s bash)"
+	[ "$LOGIN" = from-other ]
+	cd ../app
+	eval "$(hook)"
+	[ -z "${LOGIN:-}" ]
+}
+
+@test "a global FNOX_ secret does not make an ignored project load at every prompt" {
+	cat >>user/config.toml <<'TOML'
+[secrets.FNOX_EXAMPLE]
+default = "from-global"
+TOML
+	cd work/app
+	eval "$(hook)"
+	eval "$(hook)"
+	[ "$FNOX_EXAMPLE" = from-global ]
+	run hook
+	assert_output ""
 }
 
 @test "turning the option on unloads what the project had set" {

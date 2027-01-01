@@ -140,7 +140,8 @@ impl HookEnvCommand {
 
         session.needs_retry = loaded_data.needs_retry;
         session.depends_on_dir = loaded_data.depends_on_dir;
-        session.only_global = loaded_data.only_global;
+        session.ignored_project = loaded_data.ignored_project.is_some();
+        session.from_user = loaded_data.from_user;
 
         // Export session state for next invocation
         let session_encoded = session.encode()?;
@@ -249,8 +250,8 @@ struct LoadedSecrets {
     ignored_project: Option<String>,
     /// See [`HookEnvSession::depends_on_dir`].
     depends_on_dir: bool,
-    /// See [`HookEnvSession::only_global`].
-    only_global: bool,
+    /// See [`HookEnvSession::from_user`].
+    from_user: Vec<String>,
 }
 
 impl LoadedSecrets {
@@ -269,8 +270,6 @@ struct HookSource {
     ignored_project: Option<String>,
     /// Whether another directory can have another answer
     depends_on_dir: bool,
-    /// The global config and its imports alone
-    global: Config,
 }
 
 impl HookSource {
@@ -288,24 +287,38 @@ impl HookSource {
         Ok(Self {
             ignored_project,
             depends_on_dir,
-            global,
         })
     }
 }
 
-/// Take what another config put into the shell out of this process, where it
-/// could redirect or log in a provider of the global config. Returns whether a
+/// Take what a project's config may have put into the shell out of this process,
+/// where it could redirect or log in a provider of the global config. Returns whether a
 /// variable that configures fnox itself was among them: it was already read.
 fn forget_previous_project() -> bool {
-    if PREV_SESSION.only_global {
+    if PREV_SESSION.ignored_project {
         return false;
     }
     let mut configured_fnox = false;
     for name in PREV_SESSION.secret_hashes.keys() {
+        if PREV_SESSION.from_user.contains(name) {
+            continue;
+        }
         crate::env::remove_var(name);
         configured_fnox |= name.starts_with("FNOX_");
     }
     configured_fnox
+}
+
+/// The values that the user's environment has for `names`, leaving out those
+/// that an earlier load put there
+fn user_values<'a>(names: impl Iterator<Item = &'a String>) -> HashMap<String, String> {
+    names
+        .filter(|name| {
+            !PREV_SESSION.secret_hashes.contains_key(*name)
+                || PREV_SESSION.from_user.contains(*name)
+        })
+        .filter_map(|name| Some((name.clone(), crate::env::var(name).ok()?)))
+        .collect()
 }
 
 /// Load all secrets from a fnox.toml config file
@@ -329,7 +342,6 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         context.config = crate::config::DEFAULT_CONFIG_FILENAME.into();
     }
     let config = Config::load_smart(&context.config)?;
-    let only_global = config.loaded_same_files(&source.global);
 
     // Get the active profile (settings was already loaded above)
     let profile_name = &settings.profile;
@@ -344,6 +356,9 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
     let profile_secrets = config
         .get_secrets(profile_name)
         .map_err(|e| jdx_err::err!("Failed to get secrets: {}", e))?;
+
+    // Before provider credentials are loaded into the environment
+    let user_values = user_values(profile_secrets.keys());
 
     // A provider may authenticate with a secret kept out of the shell
     let in_shell = profile_secrets
@@ -441,13 +456,19 @@ async fn load_secrets_from_config(cli: &Cli) -> Result<LoadedSecrets> {
         }
     }
 
+    let from_user = loaded_secrets
+        .iter()
+        .filter(|(name, value)| user_values.get(*name) == Some(*value))
+        .map(|(name, _)| name.clone())
+        .collect();
+
     Ok(LoadedSecrets {
         secrets: loaded_secrets,
         temp_files,
         needs_retry,
         ignored_project: source.ignored_project,
         depends_on_dir: source.depends_on_dir,
-        only_global,
+        from_user,
     })
 }
 
