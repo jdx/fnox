@@ -957,7 +957,8 @@ pub struct ProxyConfig {
 
     /// Extra paths the sandboxed command may write, besides the working
     /// directory (except under the `landlock` sandbox) and temporary files.
-    /// `~` and relative paths are allowed.
+    /// `~` and relative paths are allowed. List `.git` to let the command
+    /// commit under the `bwrap` sandbox; Git hooks and config stay read-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sandbox_allow_write: Vec<String>,
 

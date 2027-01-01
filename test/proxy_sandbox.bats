@@ -310,6 +310,123 @@ TOML
 	assert_file_exists nested/source
 }
 
+# Makes the project a repository that the sandboxed command can commit to.
+_allow_commits() {
+	sed "s|^sandbox_deny_read.*|&\nsandbox_allow_read = [\"fnox.toml\"]\nsandbox_allow_write = [\".git\"]|" fnox.toml >new.toml
+	mv new.toml fnox.toml
+	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	git init -q .
+	git config commit.gpgsign false
+	echo decoy.txt >.gitignore
+	git add --all
+	git commit -q -m init
+}
+
+@test "bwrap lets the command commit when .git is listed, but not plant code" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	git worktree add -q .worktrees/wt
+	echo .worktrees >>.git/info/exclude
+	git init -q nested
+	mkdir -p evil/repo evil/hooks
+	echo "planted" | tee evil/repo/config evil/config >/dev/null
+	run "$FNOX_BIN" proxy run --sandbox -- sh -c '
+		for path in .git/config .git/config.worktree .git/commondir .git/hooks/pre-commit \
+			.git/worktrees/wt/commondir .git/worktrees/wt/config.worktree .worktrees/wt/.git \
+			nested/.git/config nested/.git/HEAD; do
+			(echo planted >"$path") 2>/dev/null && echo "ESCAPED write $path"
+			mv evil/config "$path" 2>/dev/null && echo "ESCAPED move to $path"
+		done
+		for dir in .git .git/hooks nested nested/.git .worktrees .worktrees/wt .git/worktrees .git/worktrees/wt; do
+			mv "$dir" "$dir.moved" 2>/dev/null && echo "ESCAPED moved $dir"
+		done
+		git config core.fsmonitor ./evil.sh 2>/dev/null && echo "ESCAPED git config"
+		echo change >file && git add --all evil file fnox.toml && git commit -q -m change && echo committed
+		echo more >>file && git add --all . ":!nested" && git commit -q -m all && echo committed-all
+		git switch -q -c topic && git stash list && echo switched
+		(cd .worktrees/wt && echo change >file && git add file && git commit -q -m change && echo committed-in-worktree)
+	'
+	assert_success
+	refute_output --partial "ESCAPED"
+	assert_line "committed"
+	assert_line "committed-all"
+	assert_line "switched"
+	assert_line "committed-in-worktree"
+	run git status --short
+	assert_success
+	run git ls-tree -r --name-only topic
+	refute_line "fnox.local.toml"
+	assert_line "file"
+}
+
+@test "bwrap leaves Git working outside the sandbox while the command can commit" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	git worktree add -q ../wt-$$
+	"$FNOX_BIN" proxy run --sandbox -- sh -c '
+		touch started
+		while [ ! -e replaced ]; do sleep 0.1; done
+		for _ in $(seq 100); do
+			[ ! -w .git/config ] && break
+			sleep 0.1
+		done
+		(echo planted >>.git/config) 2>/dev/null && echo ESCAPED || echo config-blocked
+		mv .git moved 2>/dev/null && echo ESCAPED || echo move-blocked
+		sleep 2
+		echo finished
+	' >out 2>&1 3>&- &
+	local pid=$!
+	_wait_for started
+	# A second sandbox shares the placeholders, and must not remove them.
+	run "$FNOX_BIN" proxy run --sandbox -- git log --oneline
+	assert_success
+	assert_output --partial "init"
+	assert_file_exists .git/commondir
+	run git status --short
+	assert_success
+	git config test.replaced yes
+	git worktree remove ../wt-$$
+	touch replaced
+	wait "$pid" || fail "the command failed: $(cat out)"
+	run cat out
+	assert_line "config-blocked"
+	assert_line "move-blocked"
+	assert_line "finished"
+	refute_output --partial "ESCAPED"
+	assert_file_not_exists .git/commondir
+	assert_file_not_exists .git/config.worktree
+}
+
+@test "bwrap lets the command commit in a linked worktree and a submodule" {
+	[[ "$(uname)" = Linux ]] || skip "bwrap is Linux-only"
+	_require_sandbox
+	_allow_commits
+	git init -q lib
+	git -C lib commit -q --allow-empty -m lib
+	git -c protocol.file.allow=always submodule --quiet add "$PWD/lib" sub
+	git commit -q -m submodule
+	git worktree add -q .worktrees/wt
+	for dir in .worktrees/wt sub; do
+		[ -e "$dir/fnox.toml" ] || cp fnox.toml "$dir/"
+		run bash -c 'cd "$1" && "$2" proxy run --sandbox -- sh -c "$3"' _ "$dir" "$FNOX_BIN" '
+			echo change >file && git add file && git commit -q -m change && echo committed
+			dir=$(git rev-parse --git-common-dir)
+			(echo planted >>"$dir/config") 2>/dev/null && echo ESCAPED
+			(echo planted >"$dir/hooks/pre-commit") 2>/dev/null && echo ESCAPED
+			(echo planted >.git) 2>/dev/null && echo ESCAPED
+			echo ran
+		'
+		assert_success
+		assert_line "committed"
+		assert_line "ran"
+		refute_output --partial "ESCAPED"
+		run git -C "$dir" log -1 --format=%s
+		assert_output "change"
+	done
+}
+
 @test "macOS sandbox protects the Git metadata that runs code, wherever it is" {
 	[[ "$(uname)" = Darwin ]] || skip "sandbox-exec is macOS-only"
 	_require_sandbox
