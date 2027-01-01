@@ -526,13 +526,7 @@ where
     }
     // Before a lease is minted or a credential is used for the request
     let limits = policy.graphql_limits(domain, &request.method, &url, &request.headers);
-    let fields = policy.json_fields(
-        domain,
-        &request.method,
-        &url,
-        framing != BodyFraming::Length(0),
-        &request.headers,
-    );
+    let fields = policy.json_fields(domain, &request.method, &url, &request.headers);
     let holds_body = limits.is_some() || fields.is_some();
     let mut checked_body = JsonBody::default();
     let mut graphql = Vec::new();
@@ -572,7 +566,7 @@ where
             })
             .and_then(|operations| {
                 let body = match &fields {
-                    Some(fields) => fields.check_body(bytes)?,
+                    Some(fields) => fields.check_body(bytes, &request.headers)?,
                     None => JsonBody::unchanged(bytes),
                 };
                 Ok((body, operations))

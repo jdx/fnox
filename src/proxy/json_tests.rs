@@ -73,9 +73,9 @@ fn fill(rules: &str, value: &str, body: &str) -> std::result::Result<String, Str
     let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let fields = plan
         .policy
-        .json_fields("localhost", "PATCH", &url, true, &[])
+        .json_fields("localhost", "PATCH", &url, &[])
         .unwrap();
-    let mut body = fields.check_body(body.as_bytes().to_vec())?;
+    let mut body = fields.check_body(body.as_bytes().to_vec(), &[])?;
     plan.policy
         .authorize("localhost", "PATCH", &mut url, &mut [], &mut body)
         .map_err(|error| error.to_string())?;
@@ -323,7 +323,12 @@ async fn query_parameters_cannot_replace_json_fields() {
 
 #[tokio::test]
 async fn encoded_query_names_keep_literal_punctuation() {
-    for (field, query) in [("is+secret", "is%2Bsecret"), ("is%41", "is%2541")] {
+    for (field, query) in [
+        ("is+secret", "is%2Bsecret"),
+        ("is%41", "is%2541"),
+        ("is%41secret", "is%41+secret"),
+        ("isAsecret", "is%2541+secret"),
+    ] {
         let rules = RULE.replace("is_secret", field);
         let body = String::from_utf8(body())
             .unwrap()
@@ -337,6 +342,23 @@ async fn encoded_query_names_keep_literal_punctuation() {
         exchange(&rules, "real-token", &request)
             .await
             .refused(403, "query parameter conflicts");
+    }
+}
+
+#[tokio::test]
+async fn only_nonempty_posts_need_json_on_another_methods_path() {
+    let rules = format!("{RULE}{HEADER}");
+    for headers in ["", JSON] {
+        let head = format!(
+            "POST {ENV} HTTP/1.1\r\nhost: localhost\r\n{headers}transfer-encoding: chunked\r\n\r\n"
+        );
+        let empty = format!("{head}0\r\n\r\n");
+        let outcome = exchange(&rules, "real-token", empty.as_bytes()).await;
+        assert!(outcome.received.unwrap().1.is_empty());
+        let form = format!("{head}d\r\n_method=PATCH\r\n0\r\n\r\n");
+        exchange(&rules, "real-token", form.as_bytes())
+            .await
+            .refused(403, "method override");
     }
 }
 
@@ -781,9 +803,9 @@ fn a_field_without_a_value_yet_is_found_and_refused() {
     let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let fields = plan
         .policy
-        .json_fields("localhost", "PATCH", &url, true, &[])
+        .json_fields("localhost", "PATCH", &url, &[])
         .unwrap();
-    let mut body = fields.check_body(body()).unwrap();
+    let mut body = fields.check_body(body(), &[]).unwrap();
     let needed = |url: &reqwest::Url, headers: &[(String, String)]| {
         let needed = plan
             .policy

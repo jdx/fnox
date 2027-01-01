@@ -437,7 +437,9 @@ fn checked_query_names(
                 record_query_name(&mut names, &key)?;
                 if key.contains('+') {
                     // Form decoding replaces plus before percent decoding.
-                    record_query_name(&mut names, &percent_decode(&key.replace('+', " ")))?;
+                    for form in decodings(&key.replace('+', " "))? {
+                        record_query_name(&mut names, &form)?;
+                    }
                 }
             }
         }
@@ -484,7 +486,6 @@ impl ProxyPolicy {
         domain: &str,
         method: &str,
         url: &reqwest::Url,
-        has_body: bool,
         headers: &[(String, String)],
     ) -> Option<JsonFields<'_>> {
         let rules = || {
@@ -505,7 +506,7 @@ impl ProxyPolicy {
             .collect();
         // Servers also accept a method override in a POST body. A broader
         // rule may allow this request without using any JSON credential.
-        if fields.is_empty() && query.is_ok() && !(method == "POST" && has_body) {
+        if fields.is_empty() && query.is_ok() && method != "POST" {
             return None;
         }
         Some(JsonFields {
@@ -538,6 +539,10 @@ impl JsonFields<'_> {
         if let Some(reason) = self.route_error {
             return Err(reason.into());
         }
+        // An unmatched POST may be empty, including with chunked framing.
+        if self.fields.is_empty() {
+            return Ok(());
+        }
         if graphql
             && !self
                 .fields
@@ -550,7 +555,17 @@ impl JsonFields<'_> {
     }
 
     /// Checks the body, and returns it with the places for the credentials
-    pub(super) fn check_body(&self, body: Vec<u8>) -> std::result::Result<JsonBody, String> {
+    pub(super) fn check_body(
+        &self,
+        body: Vec<u8>,
+        headers: &[(String, String)],
+    ) -> std::result::Result<JsonBody, String> {
+        if self.fields.is_empty() {
+            if body.is_empty() {
+                return Ok(JsonBody::unchanged(body));
+            }
+            check_json_headers(headers).map_err(|why| self.refusal(why))?;
+        }
         let json = Json::read(&body).map_err(|why| self.refusal(why))?;
         if let Json::Object(members) = &json
             && members.keys().any(|key| method_override(key))
