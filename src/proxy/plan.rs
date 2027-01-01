@@ -181,6 +181,7 @@ impl ProxyPlan {
                 max_body_bytes: config.max_body_bytes,
                 rules,
                 infos,
+                dormant_domains: dormant_domains(config),
                 allow_domains: lowercase(&config.allow_domains),
                 destinations,
                 token: data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>()),
@@ -214,6 +215,9 @@ pub(super) fn prepare_rules(
     let mut lease_credentials = IndexMap::<String, Vec<String>>::new();
 
     for rule in &config.rules {
+        if rule.dormant {
+            continue;
+        }
         let (source, default_env) = match (&rule.secret, &rule.lease) {
             (Some(secret), _) => (Source::secret(secret), secret.clone()),
             (None, Some(lease)) => {
@@ -394,6 +398,15 @@ pub(super) fn upstream_client(
     Ok((destinations, client))
 }
 
+pub(super) fn dormant_domains(config: &ProxyConfig) -> Vec<String> {
+    config
+        .rules
+        .iter()
+        .filter(|rule| rule.dormant)
+        .map(|rule| rule.domain.to_ascii_lowercase())
+        .collect()
+}
+
 pub(super) fn lowercase(domains: &[String]) -> Vec<String> {
     domains
         .iter()
@@ -432,6 +445,9 @@ fn check_env_name(rule: &ProxyRule, env_name: &str) -> Result<()> {
 }
 
 pub(super) fn validate_rule(rule: &ProxyRule) -> Result<()> {
+    if rule.optional && rule.lease.is_some() {
+        return Err(proxy_error("optional is only supported for secret rules"));
+    }
     match (&rule.secret, &rule.lease) {
         (Some(_), Some(_)) => {
             return Err(proxy_error(format!(

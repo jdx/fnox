@@ -178,6 +178,7 @@ pub(super) struct ProxyPolicy {
     pub(super) rules: Vec<PreparedRule>,
     /// The same rules as the MCP tools describe them
     pub(super) infos: Vec<RuleInfo>,
+    pub(super) dormant_domains: Vec<String>,
     pub(super) allow_domains: Vec<String>,
     pub(super) destinations: Arc<DestinationPolicy>,
     /// Password clients must send in `Proxy-Authorization`. Without it, other
@@ -424,6 +425,14 @@ impl ProxyPolicy {
 
     /// Whether a destination without a rule may be tunneled uninspected.
     pub(super) fn allows_tunnel(&self, domain: &str) -> bool {
+        // Removing the last active rule must not open an uninspected tunnel.
+        if self
+            .dormant_domains
+            .iter()
+            .any(|pattern| domain_matches(pattern, domain))
+        {
+            return false;
+        }
         self.egress == ProxyEgress::Permissive
             || self
                 .allow_domains

@@ -343,6 +343,25 @@ The command gets a placeholder in `GITLAB_TOKEN`, the variable the lease produce
 - **Revocation.** When the command exits, including after fnox passes it a `SIGTERM`, `SIGHUP`, or an interrupt sent to fnox without a terminal, fnox revokes every lease it minted, for backends that support revocation, except GitHub App tokens that expired long ago. Minted leases are recorded in the [lease ledger](/guide/leases#how-caching-works), so `fnox lease list` shows them and `fnox lease revoke` can retry one that fnox couldn't revoke, for example because fnox was killed. When the default provider can encrypt, such as `age`, the ledger keeps the lease's credentials encrypted for that purpose only; backends such as GitHub App revoke a token by authenticating with it, so without them a later `fnox lease revoke` can only mark the lease revoked locally. `fnox exec` never reuses these credentials, and the proxy never reuses a lease that `fnox exec` cached, because that value has been in a command's environment.
 - **Choosing a credential.** A lease that produces several variables, such as a Vault lease with an `env_map`, needs `credential = "NAME"` on the rule to pick one. So does a `command` lease, whose variables aren't known until it runs. A `command` lease may read any secret, so fnox removes every secret from the command's environment, but it can't tell which other variables the script reads: a parent credential the script takes from your shell's environment instead of a secret is still in the command's environment. `aws-sts` leases can't be used: their credentials sign requests instead of being sent in a request.
 
+### Optional secrets
+
+If some projects don't declare a secret, you can share a rule for its exact name across projects.
+
+```toml
+[[proxy.rules]]
+secret = "SITE_TOKEN"
+optional = true
+domain = "api.example.com"
+methods = ["GET"]
+paths = ["/status"]
+```
+
+When the active profiles don't declare `SITE_TOKEN`, `fnox proxy rules` marks the rule dormant. It grants no route and creates no placeholder. The command won't inherit `SITE_TOKEN` or the rule's `env` variable from the shell. Other active rules for the host still work. Even with permissive egress or `allow_domains`, the proxy won't open an uninspected tunnel to a dormant rule's host.
+
+With `--reload`, adding the declaration activates the rule and removing it withdraws access. A running command's environment stays the same. Use the [MCP `get_secret` tool](/guide/mcp#inside-fnox-proxy-run) to get a new placeholder.
+
+By default, undeclared names are errors. `optional = true` only applies to exact secret names. It doesn't support leases, match patterns, suppress provider errors or change how fnox handles a declared but unset secret.
+
 ### Secrets that aren't set yet
 
 A rule can name a secret that has no value yet, as long as the secret is declared:

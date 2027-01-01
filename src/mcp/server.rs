@@ -275,6 +275,8 @@ mod tests {
         let config = crate::config::ProxyConfig {
             rules: vec![crate::config::ProxyRule {
                 machines: Vec::new(),
+                optional: false,
+                dormant: false,
                 secret: Some("API_TOKEN".into()),
                 lease: None,
                 credential: None,

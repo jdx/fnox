@@ -283,3 +283,85 @@ reload_in_sandbox() {
 @test "proxy run --reload still works after a repository is created during a sandboxed run" {
 	reload_in_sandbox git init -q .
 }
+
+@test "optional proxy secret grants nothing until declared and is withdrawn on reload" {
+	cat >"$CONFIG" <<'TOML'
+[providers.plain]
+type = "plain"
+
+[proxy]
+egress = "permissive"
+allow_private = ["127.0.0.1"]
+
+[[proxy.rules]]
+secret = "API_TOKEN"
+optional = true
+env = "CLIENT_TOKEN"
+placeholder = "fnox_test_placeholder"
+domain = "127.0.0.1"
+TOML
+	run "$FNOX_BIN" -c "$CONFIG" proxy rules
+	assert_success
+	assert_output --partial "API_TOKEN (optional, dormant)"
+
+	run env API_TOKEN=ambient CLIENT_TOKEN=ambient "$FNOX_BIN" -c "$CONFIG" proxy run --reload -- sh -c '
+		test -z "${API_TOKEN+x}${CLIENT_TOKEN+x}" || exit 1
+		request() {
+			curl --noproxy "" -s -o /dev/null -w "%{http_connect} %{http_code}" \
+				-H "authorization: Bearer fnox_test_placeholder" https://127.0.0.1/v1
+		}
+		cp "$CONFIG" "$CONFIG.old"
+		echo "before $(request)"
+		printf "\n[secrets]\nAPI_TOKEN = { provider = \"plain\", value = \"synthetic-value\" }\n" >>"$CONFIG"
+		echo "declared $(request)"
+		mv "$CONFIG.old" "$CONFIG"
+		echo "removed $(request)"
+	'
+	assert_success
+	assert_line "before 403 000"
+	assert_line "declared 200 502"
+	assert_output --partial 'injected=["API_TOKEN"]'
+	assert_line "removed 403 000"
+	refute_output --partial "synthetic-value"
+}
+
+@test "optional proxy rules still validate absent secrets and reject leases" {
+	cat >"$CONFIG" <<'TOML'
+[[proxy.rules]]
+secret = "ABSENT"
+optional = true
+domain = "bad domain"
+TOML
+	run "$FNOX_BIN" -c "$CONFIG" proxy run -- true
+	assert_failure
+	assert_output --partial "bad domain"
+
+	cat >"$CONFIG" <<'TOML'
+[[proxy.rules]]
+lease = "example"
+optional = true
+domain = "example.test"
+TOML
+	run "$FNOX_BIN" -c "$CONFIG" proxy run -- true
+	assert_failure
+	assert_output --partial "optional is only supported for secret rules"
+}
+
+@test "a dormant rule does not widen another rule on the same host" {
+	cat >>"$CONFIG" <<'TOML'
+
+[[proxy.rules]]
+secret = "OTHER_TOKEN"
+optional = true
+domain = "127.0.0.1"
+paths = ["/other/**"]
+TOML
+	run "$FNOX_BIN" -c "$CONFIG" proxy run -- sh -c '
+		test -z "${OTHER_TOKEN+x}" || exit 1
+		echo "active $(sh "$REQUEST" "$API_TOKEN" /v1/x)"
+		echo "inactive $(sh "$REQUEST" "" /other/x)"
+	'
+	assert_success
+	assert_line "active 502"
+	assert_line "inactive 403"
+}

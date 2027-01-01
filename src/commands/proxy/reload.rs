@@ -248,6 +248,7 @@ impl ConfigReload {
         if self.ignores_project {
             check_ignores_project_files(&config, &self.profile)?;
         }
+        mark_dormant_rules(&mut config, &self.profile)?;
         let config = Arc::new(config);
         let seen = self.contents(&config)?;
         if seen != named {
@@ -255,7 +256,8 @@ impl ConfigReload {
             return Ok(false);
         }
         for rule in config.proxy.iter().flat_map(|proxy| &proxy.rules) {
-            if let Some(secret) = &rule.secret
+            if !rule.dormant
+                && let Some(secret) = &rule.secret
                 && !config.get_secrets(&self.profile)?.contains_key(secret)
             {
                 return Err(FnoxError::Config(format!(

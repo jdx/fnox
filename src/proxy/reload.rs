@@ -152,6 +152,7 @@ impl Live {
             max_body_bytes: proxy.max_body_bytes,
             rules,
             infos,
+            dormant_domains: super::plan::dormant_domains(&proxy),
             allow_domains: lowercase(&proxy.allow_domains),
             destinations,
             token: old.token.clone(),
