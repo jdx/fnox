@@ -181,7 +181,7 @@ impl ProxyPlan {
                 max_body_bytes: config.max_body_bytes,
                 rules,
                 infos,
-                dormant_domains: dormant_domains(config),
+                dormant_rules: dormant_rules(config),
                 allow_domains: lowercase(&config.allow_domains),
                 destinations,
                 token: data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>()),
@@ -398,12 +398,15 @@ pub(super) fn upstream_client(
     Ok((destinations, client))
 }
 
-pub(super) fn dormant_domains(config: &ProxyConfig) -> Vec<String> {
+pub(super) fn dormant_rules(config: &ProxyConfig) -> Vec<DormantRule> {
     config
         .rules
         .iter()
         .filter(|rule| rule.dormant)
-        .map(|rule| rule.domain.to_ascii_lowercase())
+        .map(|rule| DormantRule {
+            secret: rule.name().to_string(),
+            domain: rule.domain.to_ascii_lowercase(),
+        })
         .collect()
 }
 

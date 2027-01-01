@@ -93,6 +93,13 @@ impl ProxyHandle {
             .collect()
     }
 
+    pub fn is_dormant(&self, secret: &str) -> bool {
+        self.current()
+            .dormant_rules
+            .iter()
+            .any(|rule| rule.secret == secret)
+    }
+
     /// Whether `secret` has no value yet
     pub fn is_pending(&self, secret: &str) -> bool {
         self.policy.values.value(&Source::secret(secret)).is_none()

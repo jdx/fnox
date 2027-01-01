@@ -218,3 +218,12 @@ PY
 	run "$FNOX_BIN" get API_TOKEN
 	refute_output --partial token
 }
+
+@test "get_secret explains how to activate a dormant rule without issuing a placeholder" {
+	sed -i.bak '/^API_TOKEN = /d' fnox.toml
+	echo 'optional = true' >>fnox.toml
+	mcp_client_under_proxy url none '[["get_secret", {"name": "API_TOKEN"}]]'
+	assert_success
+	assert_output --partial "declare 'API_TOKEN' in the active profile"
+	refute_output --partial "fnox_proxy_"
+}
