@@ -10,6 +10,8 @@ jobs:
   sign:
     # Signing secrets must never run against a fork or an arbitrary PR revision.
     if: github.repository == 'jdx/fnox' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # Waits for the maintainer's confirmation, like everything that signs.
+    environment: release
     runs-on: macos-26
     timeout-minutes: 45
     steps:

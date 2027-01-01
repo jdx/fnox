@@ -141,6 +141,34 @@ Encryption providers store ciphertext in `fnox.toml`; remote and local storage p
 
 **Provider fields:** `type` is required. Fields such as `prefix`, `region`, and `vault` depend on the provider type; use its schema and guide for supported fields and reference formats.
 
+## Releases
+
+A release is made from one commit of `main` on a branch of its own. Later merges go into the next one.
+
+1. `start-release.yml` takes the newest commit on `main` whose `final` check passed, sets the version, pushes `release/<version>` and opens a pull request. It runs daily, but starts a release only if the last one is about a week old and a `feat` or `fix` was merged since (`[release]` in `communique.toml`). By hand it starts one at any time. `-f dry-run=true` only shows the version and the changed files.
+2. `release-plz.yml`, on `main`, tests that branch, builds the files without any key, writes the notes and has Claude review the changes.
+3. The maintainer confirms the exact commit with a passkey on <https://releases.jdx.dev>. Every job that signs or publishes is in the environment `release`, which waits for this. One confirmation covers them all for 24 hours.
+4. The files are signed and attached to a draft, then the crates and the release are published, which makes the tag.
+5. The release pull request is merged back into `main` with a merge commit.
+
+Rules:
+
+- **Never merge, squash, rebase or force-push a release pull request by hand.** The tag has to stay in `main`'s history.
+- **Don't push a branch called `release`.** Git can't store it next to `release/<version>`, so no release could start.
+- **Keep the names `release-plz.yml` and `release.yml`.** crates.io accepts the crates only from the first, and installers such as mise remember that the second signed the packslip. release-plz itself isn't used.
+- **Keep every job of these two workflows on GitHub-hosted runners,** the tests too. SignPath refuses to sign for a run with any other runner.
+- **Don't compile anything in a job that can sign, publish or push.** Build scripts of dependencies would run next to its keys. `.github/scripts/set-rendered-version.sh` changes the version in the generated CLI files without compiling for this reason.
+
+To take in a fix before a release is out, merge it into `main`, wait for `final`, reject the waiting run on the release site, and replace the release:
+
+```bash
+gh workflow run start-release.yml -R jdx/fnox -f replace=true
+```
+
+If a run stops halfway, repeat its failed jobs. What is public already isn't published twice.
+
+If merging back fails because of a conflict, the release is out all the same. Merge `main` into the release branch, resolve the conflict, push, and start `release-plz.yml` again with that branch. It only tests and merges then.
+
 ## PR titles and descriptions are release-note inputs
 
 PR titles and descriptions are source material for release notes, including those

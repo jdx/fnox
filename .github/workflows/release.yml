@@ -1,35 +1,71 @@
+# Builds the files of a release, waits for the maintainer's confirmation, signs
+# them, and attaches everything to a draft. release-plz.yml calls this and
+# publishes the draft.
+#
+# Keep the name of this file, and sign releases nowhere else: installers such as
+# mise remember that this workflow file signed the packslip.
+#
+# Every job has to be on a GitHub-hosted runner, or SignPath refuses the run.
+#
+# Started by hand, it only builds: from the branch that you start it on, without
+# signing or uploading anything to a release.
 name: release
 
 permissions: {}
 
-# A release in flight must finish, so a second run for the same version waits.
-# The tag push (`v1.2.3`) and the manual input (`1.2.3`) share one group.
-concurrency:
-  group: ${{ github.workflow }}-${{ inputs.version != '' && format('v{0}', inputs.version) || github.ref_name }}
-  cancel-in-progress: false
-
 on:
-  push:
-    tags:
-      - v[0-9]+.*
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      version:
-        description: "Version (without leading v)"
+      branch:
+        description: Release branch
         required: true
         type: string
+      tag:
+        required: true
+        type: string
+      commit:
+        description: The release commit
+        required: true
+        type: string
+    secrets:
+      # The environment `release` can supply these. GitHub gives the jobs an empty
+      # value unless the caller also passes them by name.
+      CERTIFICATES_P12:
+        required: false
+      CERTIFICATES_P12_PASS:
+        required: false
+      APPLE_API_KEY_P8:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER_ID:
+        required: false
+      FNOX_KEYCHAIN_PROFILE_BASE64:
+        required: false
+      SIGNPATH_API_TOKEN:
+        required: false
+    outputs:
+      files:
+        description: All files of the draft with their checksums
+        value: ${{ jobs.packslip.outputs.files }}
+  workflow_dispatch:
+
+concurrency:
+  group: fnox-release-${{ inputs.tag || github.run_id }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  GITHUB_TOKEN: ${{ secrets.FNOX_GH_TOKEN }}
 
 jobs:
-  build-binaries:
+  # Build scripts of dependencies run here, so this job has no key and no token
+  # that can write.
+  build:
+    name: Build (${{ matrix.variant && format('{0}, ', matrix.variant) || '' }}${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    # Notarization alone may wait up to 30 minutes (`notarytool --timeout 30m`).
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -80,35 +116,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.FNOX_GH_TOKEN }}
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
-      # `touch_id = true` only works through the provisioned Fnox.app helper,
-      # so a macOS release without it ships a broken feature. Fail before the
-      # build rather than after it.
-      - name: Require the Touch ID provisioning profile
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        env:
-          PROFILE_BASE64: ${{ secrets.FNOX_KEYCHAIN_PROFILE_BASE64 }}
-        run: |
-          if [ -z "$PROFILE_BASE64" ]; then
-            echo "::error title=Touch ID provisioning profile missing::Set FNOX_KEYCHAIN_PROFILE_BASE64 to a base64-encoded Developer ID provisioning profile for dev.jdx.fnox that authorizes a Keychain access group. macOS releases need it to ship Fnox.app."
-            exit 1
-          fi
       - if: matrix.os == 'macos-latest'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           package-manager-cache: false
-      - if: matrix.os == 'macos-latest'
-        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
-        with:
-          p12-file-base64: ${{ secrets.CERTIFICATES_P12 }}
-          p12-password: ${{ secrets.CERTIFICATES_P12_PASS }}
       - name: Select native Perl for vendored OpenSSL
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./.github/scripts/select-openssl-perl.ps1
+      # The dry run makes the archive and leaves it here. The release doesn't exist
+      # yet, and the packslip job attaches everything at once.
       - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
         env:
           # Links the Linux GNU executable non-PIE (see build.rs); ignored for
@@ -120,127 +140,9 @@ jobs:
           build-tool: ${{ matrix.build-tool }}
           no-default-features: ${{ matrix.variant == 'lite' }}
           archive: ${{ matrix.variant == 'lite' && '$bin-lite-$target' || '$bin-$target' }}
-          token: ${{ secrets.FNOX_GH_TOKEN }}
-          codesign: "Developer ID Application: Jeffrey Dickey (4993Y37DX6)"
-          codesign_prefix: dev.jdx.
-          # Apple will not notarize a binary without the hardened runtime.
-          codesign_options: runtime
-          dry-run: true # Always dry-run to just build without uploading
-      - name: Build provisioned Touch ID app bundle
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        env:
-          PROFILE_BASE64: ${{ secrets.FNOX_KEYCHAIN_PROFILE_BASE64 }}
-          BINARY: target/${{ matrix.target }}/release/fnox
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          profile="$(mktemp)"
-          trap 'rm -f "$profile"' EXIT
-          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$profile"
-          .github/scripts/package-touch-id-app.sh \
-            "$BINARY" "$profile" \
-            "Developer ID Application: Jeffrey Dickey (4993Y37DX6)" \
-            target/touch-id-app
-      # Signing settles who built the binary; notarization is what Gatekeeper
-      # demands once an archive carries the quarantine bit, which is to say
-      # whenever someone downloads it in a browser rather than with curl.
-      # Without a ticket it is blocked behind a "cannot be verified" dialog that
-      # only a deliberate override gets past.
-      #
-      # The ticket lives on Apple's side and is keyed to the binary's cdhash, so
-      # nothing here rewrites what was already built or uploaded -- stapling
-      # would, but `stapler` only writes into bundles, disk images, and
-      # installer packages, and this is a bare Mach-O in an archive. Gatekeeper
-      # resolves the ticket online instead.
-      - name: Notarize macOS binary
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        env:
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          BINARIES: target/${{ matrix.target }}/release/fnox
-          APP_BUNDLE: target/touch-id-app/Fnox.app
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-
-          if [ -z "$APPLE_API_KEY_P8" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER_ID" ]; then
-            echo "::error title=Notarization credentials missing::App Store Connect credentials are required for macOS releases."
-            exit 1
-          fi
-
-          # Outside the workspace, so no later step can sweep the key into an
-          # artifact, and removed even when notarization fails.
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$work/key.p8"
-
-          # notarytool takes a container, never a bare executable. Copies are
-          # fine: a Mach-O carries its signature inline, so the cdhash the
-          # ticket is keyed to is the one already shipped.
-          mkdir "$work/stage"
-          for binary in $BINARIES; do
-            cp "$binary" "$work/stage/"
-          done
-          if [ -d "$APP_BUNDLE" ]; then
-            ditto "$APP_BUNDLE" "$work/stage/Fnox.app"
-          fi
-          # Apple rejects a binary without the hardened runtime or a secure
-          # timestamp. Naming a missing one here turns an opaque Invalid verdict
-          # into a diagnosis; Apple stays the authority on whether to accept.
-          for binary in $BINARIES; do
-            details="$(codesign --display --verbose=4 "$binary" 2>&1 || true)"
-            case "$details" in
-              *runtime*) ;;
-              *) echo "::warning title=No hardened runtime::$binary is signed without --options runtime, which Apple requires; expect an Invalid verdict below." ;;
-            esac
-            case "$details" in
-              *Timestamp=*) ;;
-              *) echo "::warning title=No secure timestamp::$binary carries no secure timestamp, which Apple requires; expect an Invalid verdict below." ;;
-            esac
-          done
-
-          ditto -c -k --norsrc --noextattr "$work/stage" "$work/submission.zip"
-
-          # `--wait` is not a gate on its own: it can return zero on an Invalid
-          # submission, so the reported status is what decides. plutil reads
-          # JSON and ships with macOS, which keeps this off jq.
-          result="$(xcrun notarytool submit "$work/submission.zip" \
-            --key "$work/key.p8" \
-            --key-id "$APPLE_API_KEY_ID" \
-            --issuer "$APPLE_API_ISSUER_ID" \
-            --output-format json \
-            --timeout 30m \
-            --wait)"
-          echo "$result"
-
-          status="$(printf '%s' "$result" | plutil -extract status raw -o - -)"
-          id="$(printf '%s' "$result" | plutil -extract id raw -o - -)"
-          if [ "$status" != "Accepted" ]; then
-            echo "::error::notarization returned $status for submission $id"
-            xcrun notarytool log "$id" \
-              --key "$work/key.p8" \
-              --key-id "$APPLE_API_KEY_ID" \
-              --issuer "$APPLE_API_ISSUER_ID" || true
-            exit 1
-          fi
-          echo "notarized: submission $id"
-          if [ -d "$APP_BUNDLE" ]; then
-            for attempt in 1 2 3; do
-              if xcrun stapler staple "$APP_BUNDLE"; then
-                break
-              fi
-              if [ "$attempt" -eq 3 ]; then
-                echo "::error::Unable to staple the notarization ticket after $attempt attempts"
-                exit 1
-              fi
-              sleep $((attempt * 5))
-            done
-            ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" \
-              "fnox-touch-id-${TARGET}.zip"
-          fi
+          ref: refs/tags/${{ inputs.tag || 'dryrun' }}
+          dry-run: true
+          dry-run-intended: true
       - name: Check the Linux GNU binary is linked non-PIE
         if: contains(matrix.target, '-linux-gnu')
         shell: bash
@@ -264,38 +166,172 @@ jobs:
             echo "::error::$BINARY needs libudev; the lite build should not"
             exit 1
           fi
-      # "Re-run failed jobs" does not rebuild the jobs that passed, so it needs
-      # their artifacts. They are kept longer than the 30 days in which GitHub
-      # allows a re-run, so that a late one has time to finish.
-      - name: Upload binary artifact
-        if: runner.os != 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # macOS and Windows files aren't part of the release until they are signed.
+      #
+      # "Re-run failed jobs" does not rebuild the jobs that passed, so it needs their
+      # artifacts, and a release can wait 30 days for its confirmation.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binary-${{ matrix.variant && format('{0}-', matrix.variant) || '' }}${{ matrix.target }}
+          name: ${{ runner.os == 'Linux' && 'files' || 'unsigned' }}-${{ matrix.variant && format('{0}-', matrix.variant) || '' }}${{ matrix.target }}
           path: |
             fnox-*.tar.gz
-            fnox-*.tar.xz
             fnox-*.zip
-            fnox-touch-id-*.zip
-          retention-days: 35
-      # Windows zips are not releasable until sign-windows has signed fnox.exe
-      # inside them, which then publishes them as binary-<target>.
-      - name: Upload unsigned Windows binary artifact
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: unsigned-binary-${{ matrix.target }}
-          path: fnox-*.zip
           if-no-files-found: error
+          overwrite: true
+          retention-days: 35
+
+  completions:
+    name: CLI specification and completions
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-x86_64-unknown-linux-gnu
+          path: dist
+      # The spec supports documentation generation without running the binary.
+      # Native completion scripts call the installed binary on each completion.
+      - name: Install completion syntax checkers
+        timeout-minutes: 5
+        run: |
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
+          fi
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y zsh fish
+          # Hosted runners include PowerShell; Namespace images have its signed apt repository.
+          if ! command -v pwsh >/dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y powershell
+          fi
+      - name: Make the CLI specification and completions
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p bin
+          tar -xzf dist/fnox-x86_64-unknown-linux-gnu.tar.gz -C bin
+          version=$(bin/fnox --version)
+          if [[ -n "$TAG" && "$version" != "fnox ${TAG#v}" ]]; then
+            echo "::error::the program says it is $version, not ${TAG#v}"
+            exit 1
+          fi
+          bin/fnox usage > fnox.usage.kdl
+          for shell in bash zsh fish powershell; do
+            bin/fnox completion "$shell" > fnox.$shell
+            test -s fnox.$shell
+            grep -Fq '__complete_word__' fnox.$shell
+            candidates=$(bin/fnox __complete_word__ --shell "$shell" --line 'fnox ge')
+            grep -Fq -- 'get' <<< "$candidates"
+          done
+          bash -n fnox.bash
+          zsh -n fnox.zsh
+          fish --no-execute fnox.fish
+          cat > completion-syntax-check.ps1 <<'POWERSHELL'
+          $ErrorActionPreference = 'Stop'
+          foreach ($script in Get-ChildItem -LiteralPath "." -Filter '*.powershell') {
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors.Count) { $parseErrors | Write-Error; exit 1 }
+          }
+          POWERSHELL
+          pwsh -NoProfile -NonInteractive -File completion-syntax-check.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-completions
+          path: |
+            fnox.usage.kdl
+            fnox.bash
+            fnox.zsh
+            fnox.fish
+            fnox.powershell
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 35
+
+  # Waits until the maintainer confirms this commit on the release site. Signs and
+  # notarizes the programs for both kinds of Mac, and makes the Touch ID helper.
+  sign-macos:
+    name: Sign for macOS
+    needs: [build, completions]
+    if: inputs.commit != ''
+    environment: release
+    runs-on: macos-latest
+    # Apple may take 30 minutes for each of the two requests.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      IDENTITY: "Developer ID Application: Jeffrey Dickey (4993Y37DX6)"
+    steps:
+      # `touch_id = true` only works through the provisioned Fnox.app helper,
+      # so a macOS release without it ships a broken feature.
+      - name: Require the Touch ID provisioning profile
+        env:
+          PROFILE_BASE64: ${{ secrets.FNOX_KEYCHAIN_PROFILE_BASE64 }}
+        run: |
+          if [ -z "$PROFILE_BASE64" ]; then
+            echo "::error title=Touch ID provisioning profile missing::Set FNOX_KEYCHAIN_PROFILE_BASE64 to a base64-encoded Developer ID provisioning profile for dev.jdx.fnox that authorizes a Keychain access group. macOS releases need it to ship Fnox.app."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*-apple-darwin
+          path: dist
+          merge-multiple: true
+      # The CLI and the helper must have the same identifier, dev.jdx.fnox.
+      - uses: jdx/communique/release-sign@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        with:
+          archives: dist/*.tar.gz
+          bins: fnox
+          identity: ${{ env.IDENTITY }}
+          identifier: "dev.jdx.{{ bin_name }}"
+          certificate: ${{ secrets.CERTIFICATES_P12 }}
+          certificate-password: ${{ secrets.CERTIFICATES_P12_PASS }}
+          notary-key: ${{ secrets.APPLE_API_KEY_P8 }}
+          notary-key-id: ${{ secrets.APPLE_API_KEY_ID }}
+          notary-issuer: ${{ secrets.APPLE_API_ISSUER_ID }}
+      # release-sign deletes its keychain again, and doesn't make app bundles.
+      - uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        with:
+          p12-file-base64: ${{ secrets.CERTIFICATES_P12 }}
+          p12-password: ${{ secrets.CERTIFICATES_P12_PASS }}
+      - name: Make the Touch ID app bundles
+        env:
+          PROFILE_BASE64: ${{ secrets.FNOX_KEYCHAIN_PROFILE_BASE64 }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          .github/scripts/notarize-touch-id-apps.sh "$IDENTITY" dist \
+            aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-macos
+          path: |
+            dist/fnox-*.tar.gz
+            dist/fnox-touch-id-*.zip
+          if-no-files-found: error
+          overwrite: true
           retention-days: 35
 
   # Authenticode-signs fnox.exe with SignPath Foundation so Windows 11 Smart App
-  # Control and SmartScreen accept it. SignPath rejects a run if any of its jobs
-  # ran on a non-GitHub-hosted runner, so every job in this workflow must stay on
-  # GitHub-hosted runners.
+  # Control and SmartScreen accept it.
+  #
+  # SignPath looks at the whole run. It refuses one with a job on a runner that
+  # isn't GitHub's, and it takes the branch from the run, which is `main` here. So
+  # the signing policy has to allow `main`.
   sign-windows:
-    needs: [build-binaries]
-    name: sign-windows-${{ matrix.target }}
+    name: Sign for Windows (${{ matrix.target }})
+    needs: [build, completions]
+    if: inputs.commit != ''
+    # The confirmation that let `sign-macos` run also counts here, for a day.
+    environment: release
     runs-on: windows-latest
     # The production signing policy may wait on a manual approval in SignPath.
     timeout-minutes: 90
@@ -336,27 +372,9 @@ jobs:
             echo "publish-signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::SignPath policy is ${SIGNPATH_SIGNING_POLICY}, not release-signing; the signed output is discarded and unsigned Windows binaries are published."
           fi
-      # Only tagged runs may publish Windows binaries; a manual run from a branch is not a release.
-      - name: Require a release tag
-        if: github.ref_type != 'tag'
-        shell: bash
-        run: |
-          echo "::error::Windows binaries are signed only from a release tag, but this run is on ${GITHUB_REF}. Dispatch the workflow from the tag."
-          exit 1
-      # A manual run publishes to v<inputs.version>, so it must be built from that tag.
-      - name: Require the version input to match the tag
-        if: github.ref_type == 'tag' && inputs.version != ''
-        shell: bash
-        env:
-          INPUTS_VERSION: ${{ inputs.version }}
-        run: |
-          if [ "v${INPUTS_VERSION}" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Version input v${INPUTS_VERSION} does not match the tag ${GITHUB_REF_NAME} this run was dispatched from."
-            exit 1
-          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unsigned-binary-${{ matrix.target }}
+          name: unsigned-${{ matrix.target }}
           path: unsigned
       # upload-artifact wraps the zip in an outer zip, so the SignPath artifact
       # configuration must use a zip-file root containing the nested
@@ -369,9 +387,12 @@ jobs:
           name: signpath-unsigned-${{ matrix.target }}
           path: unsigned/fnox-*.zip
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
+      # A refused test request must not stop a release that doesn't use its result.
       - name: Sign with SignPath
         if: steps.signpath.outputs.enabled == 'true'
+        continue-on-error: ${{ steps.signpath.outputs.publish-signed != 'true' }}
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -405,130 +426,83 @@ jobs:
           cp unsigned/fnox-*.zip signed/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binary-${{ matrix.target }}
+          name: files-${{ matrix.target }}
           path: signed/fnox-*.zip
           if-no-files-found: error
+          overwrite: true
           retention-days: 35
 
-  create-release:
-    needs: [build-binaries, sign-windows]
+  # The draft gets exactly these files.
+  files:
+    name: List the files
+    needs: [build, completions, sign-macos, sign-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      files: ${{ steps.sums.outputs.files }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: files-*
+          path: dist
+          merge-multiple: true
+      # 12 archives, 2 Touch ID helpers, 4 completions and the spec.
+      - name: List the files with their checksums
+        id: sums
+        working-directory: dist
+        run: |
+          set -o pipefail
+          ls -la
+          test "$(find . -type f | wc -l)" = 19
+          {
+            echo 'files<<END'
+            sha256sum -- *
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # The packslip is this release's signed inventory: every archive's
+  # digest, the executable inside it, the shared objects it needs from
+  # the host, and the workflow identity that signed for all of it. It
+  # lets an installer check a download against jdx/fnox's identity
+  # rather than against a key this project would have to hold. See
+  # https://packslip.dev.
+  packslip:
+    name: Draft and packslip
+    needs: files
+    # The confirmation that let the files be signed also counts here, for a day.
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: write
-      # The packslip is signed with this job's OIDC identity and its
-      # artifacts are attested; neither is possible without these.
       id-token: write
       attestations: write
+    outputs:
+      files: ${{ steps.stage.outputs.files }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.FNOX_GH_TOKEN }}
-          persist-credentials: false
-      - name: Extract release notes from CHANGELOG.md
-        run: |
-          awk '/^## \[/{if(found) exit; found=1} found{print}' CHANGELOG.md > release-notes.md
-      - name: Download all artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: artifacts
-      - name: Prepare release assets
-        run: |
-          mkdir -p release-assets
-          find artifacts/binary-* -type f \( -name "*.tar.gz" -o -name "*.tar.xz" -o -name "*.zip" \) -exec mv {} release-assets/ \;
-          ls -la release-assets/
-      - name: Create release with all assets
-        run: |
-          if [[ -n "${INPUTS_VERSION}" ]]; then
-            TAG_NAME="v${INPUTS_VERSION}"
-          else
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-          gh release create "$TAG_NAME" \
-            --title "$TAG_NAME" \
-            --notes-file release-notes.md \
-            --draft \
-            release-assets/*
+      # release-stage downloads the files to this folder.
+      - name: Describe the Touch ID helpers for the packslip
         env:
-          INPUTS_VERSION: ${{ inputs.version }}
-      # The spec supports documentation generation without running the binary.
-      # Native completion scripts call the installed binary on each completion.
-      - name: Install completion syntax checkers
-        timeout-minutes: 5
+          FILES: ${{ runner.temp }}/communique-files
         run: |
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y zsh fish
-          # Hosted runners include PowerShell; Namespace images have its signed apt repository.
-          if ! command -v pwsh >/dev/null 2>&1; then
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y powershell
-          fi
-      - name: Publish the CLI specification and completions
-        env:
-          INPUTS_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ -n "${INPUTS_VERSION}" ]]; then
-            TAG_NAME="v${INPUTS_VERSION}"
-          else
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-          mkdir -p bin
-          tar -xzf release-assets/fnox-x86_64-unknown-linux-gnu.tar.gz -C bin
-          bin/fnox usage > fnox.usage.kdl
-          for shell in bash zsh fish powershell; do
-            bin/fnox completion "$shell" > fnox.$shell
-            test -s fnox.$shell
-            grep -Fq '__complete_word__' fnox.$shell
-            candidates=$(bin/fnox __complete_word__ --shell "$shell" --line 'fnox ge')
-            grep -Fq -- 'get' <<< "$candidates"
-          done
-          bash -n fnox.bash
-          zsh -n fnox.zsh
-          fish --no-execute fnox.fish
-          cat > completion-syntax-check.ps1 <<'POWERSHELL'
-          $ErrorActionPreference = 'Stop'
-          foreach ($script in Get-ChildItem -LiteralPath "." -Filter '*.powershell') {
-            $parseErrors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$parseErrors)
-            if ($parseErrors.Count) { $parseErrors | Write-Error; exit 1 }
-          }
-          POWERSHELL
-          pwsh -NoProfile -NonInteractive -File completion-syntax-check.ps1
-          gh release upload "$TAG_NAME" fnox.usage.kdl fnox.bash fnox.zsh fnox.fish fnox.powershell --clobber
-      # The packslip is this release's signed inventory: every archive's
-      # digest, the executable inside it, the shared objects it needs from
-      # the host, and the workflow identity that signed for all of it. It
-      # lets an installer check a download against jdx/fnox's identity
-      # rather than against a key this project would have to hold. See
-      # https://packslip.dev.
-      - name: Describe the Touch ID helper for Packslip
-        shell: bash
-        run: |
-          shopt -s nullglob
-          touch_id_assets=(release-assets/fnox-touch-id-*.zip)
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            if [ ! -f "release-assets/fnox-touch-id-${target}.zip" ]; then
-              echo "::error::release-assets/fnox-touch-id-${target}.zip is missing; touch_id needs the Fnox.app helper"
-              exit 1
-            fi
-          done
-          {
-            for asset in "${touch_id_assets[@]}"; do
-              printf '[[artifact]]\npath = "%s"\nbin = ["Fnox.app/Contents/MacOS/fnox"]\n\n' "$asset"
-            done
-          } > release-assets/packslip.toml
-      - uses: jdx/packslip@0143771ed20a611e46ce3df90b8a60655a75af0b # v1.12.2
-        env:
-          # Override the workflow's PAT; Packslip only needs this job's token.
-          GITHUB_TOKEN: ${{ github.token }}
+            printf '[[artifact]]\npath = "%s"\nbin = ["Fnox.app/Contents/MacOS/fnox"]\n\n' \
+              "$FILES/fnox-touch-id-$target.zip"
+          done | tee "$RUNNER_TEMP/packslip.toml"
+      # Everything is attached before the release goes public. After that, GitHub
+      # doesn't let anybody change its files.
+      - uses: jdx/communique/release-stage@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        id: stage
         with:
-          tag: ${{ inputs.version != '' && format('v{0}', inputs.version) || github.ref_name }}
-          artifacts: release-assets/fnox-*.tar.gz release-assets/fnox-*.tar.xz release-assets/fnox-*.zip release-assets/fnox-touch-id-*.zip
+          branch: ${{ inputs.branch }}
+          commit: ${{ inputs.commit }}
+          artifacts: files-*
+          files: ${{ needs.files.outputs.files }}
+          signer: .github/workflows/release.yml@refs/heads/main
           bin: fnox
-          manifest: release-assets/packslip.toml
+          manifest: ${{ runner.temp }}/packslip.toml
           # Lite archives share a platform with the full ones. Installers pick
           # the full build unless asked for the `lite` variant.
           variants: >-
@@ -543,94 +517,3 @@ jobs:
             completion/zsh=asset:fnox.zsh
             completion/fish=asset:fnox.fish
             completion/powershell=asset:fnox.powershell
-          token: ${{ github.token }}
-
-  enhance-release:
-    needs: [create-release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: write
-      id-token: write # signs in to Claude
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        with:
-          min_version: 2026.12.0
-          experimental: true
-          cache: false
-      - run: mise trust --all
-      - name: Enhance release notes with communique
-        run: |
-          if [[ -n "${INPUTS_VERSION}" ]]; then
-            TAG_NAME="v${INPUTS_VERSION}"
-          else
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-          # communique writes the review report before it updates the release,
-          # so add the report to the summary even when that update fails.
-          append_coverage() {
-            if [[ -f "$RUNNER_TEMP/communique-coverage.md" ]]; then
-              cat "$RUNNER_TEMP/communique-coverage.md" >> "$GITHUB_STEP_SUMMARY" ||
-                echo "::warning::could not add the communique coverage report to the job summary"
-            fi
-          }
-          trap append_coverage EXIT
-          communique generate "$TAG_NAME" --github-release --review-report "$RUNNER_TEMP/communique-coverage.md"
-        env:
-          # The rule only accepts this workflow on v tags and main.
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          INPUTS_VERSION: ${{ inputs.version }}
-      - name: Append jdx.dev sponsor blurb
-        env:
-          GH_TOKEN: ${{ secrets.FNOX_GH_TOKEN }}
-          INPUTS_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ -n "${INPUTS_VERSION}" ]]; then
-            TAG_NAME="v${INPUTS_VERSION}"
-          else
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-          set -o pipefail
-          # Strip any pre-existing "Sponsor fnox" section from the body so the
-          # canonical block we append below isn't duplicated. Matches headings
-          # like "## Sponsor fnox" or "## 💚 Sponsor fnox" and drops everything
-          # through the next top-level heading.
-          gh release view "$TAG_NAME" --json body --jq .body \
-            | awk '
-                /^## .*Sponsor fnox[[:space:]]*$/ { skip=1; next }
-                skip && /^## / { skip=0; print; next }
-                !skip { print }
-              ' > /tmp/release-notes.md
-          cat >> /tmp/release-notes.md <<'EOF'
-
-          ## 💚 Sponsor fnox
-
-          fnox is built and maintained by [@jdx](https://github.com/jdx), an open source developer at [**entire.io**](https://entire.io/), the title sponsor of his open source work.
-
-          If fnox handles secrets or config for you or your team, please consider becoming an [individual or company sponsor](https://jdx.dev/sponsors.html). Your support funds ongoing development and helps keep fnox secure, free, and independent.
-          EOF
-          gh release edit "$TAG_NAME" --notes-file /tmp/release-notes.md
-
-  publish-release:
-    needs: [enhance-release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: write
-    steps:
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.FNOX_GH_TOKEN }}
-          INPUTS_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ -n "${INPUTS_VERSION}" ]]; then
-            TAG_NAME="v${INPUTS_VERSION}"
-          else
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-          gh release edit "$TAG_NAME" --repo "${{ github.repository }}" --draft=false
