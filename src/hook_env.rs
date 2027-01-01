@@ -43,6 +43,17 @@ pub struct HookEnvSession {
     /// Retry incomplete loads even when config and environment are unchanged.
     #[serde(default)]
     pub needs_retry: bool,
+    /// Whether the directory alone can change what is loaded, because the
+    /// global config ignores the config of some projects.
+    #[serde(default)]
+    pub depends_on_dir: bool,
+    /// Whether the project's config was ignored, so that no value is from it.
+    #[serde(default)]
+    pub ignored_project: bool,
+    /// Loaded secrets whose value the user's environment already had, such as
+    /// those without a value in the config.
+    #[serde(default)]
+    pub from_user: Vec<String>,
 }
 
 /// Global previous session state, loaded from __FNOX_SESSION env var
@@ -119,7 +130,18 @@ impl HookEnvSession {
             temp_files,
             hook_temp_dir,
             needs_retry: false,
+            depends_on_dir: false,
+            ignored_project: false,
+            from_user: Vec::new(),
         })
+    }
+
+    /// The variables that fnox put into the shell or changed there, without
+    /// those that the user had set to the same value
+    pub fn set_by_fnox(&self) -> impl Iterator<Item = &String> {
+        self.secret_hashes
+            .keys()
+            .filter(|name| !self.from_user.contains(name))
     }
 
     /// Serialize session to base64-encoded msgpack
@@ -199,6 +221,12 @@ fn startup_exit_allowed(
 pub fn should_exit_early() -> bool {
     if PREV_SESSION.needs_retry {
         tracing::debug!("previous secret load was incomplete, must run hook-env");
+        return false;
+    }
+
+    // The same config files can count in one directory and not in the next
+    if PREV_SESSION.depends_on_dir && std::env::current_dir().ok() != PREV_SESSION.dir {
+        tracing::debug!("directory changed, must run hook-env");
         return false;
     }
 

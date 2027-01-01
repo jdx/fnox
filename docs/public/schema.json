@@ -2955,7 +2955,7 @@
       "type": "object",
       "properties": {
         "ignore_project_config": {
-          "description": "Let `fnox proxy` use only the global config and its imports for this\nproject: its rules, secrets, providers, leases and profiles. The\nproject's own config files then can't change where a credential goes or\nwhich one it is.",
+          "description": "Let `fnox proxy` and shell integration use only the global config and\nits imports for this project: its rules, secrets, providers, leases and\nprofiles. The project's own config files then can't change where a\ncredential goes or which one it is, or set variables in your shell.",
           "type": "boolean"
         },
         "rules": {

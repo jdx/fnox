@@ -149,8 +149,9 @@ impl GetCommand {
         );
         credentials.shift_remove(self.key());
         let names = credentials.keys().cloned();
+        let context = crate::daemon::ResolveContext::from_cli(cli);
         let load = provider_credentials::load(
-            cli,
+            &context,
             &config,
             &profile,
             &credentials,

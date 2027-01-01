@@ -1030,10 +1030,10 @@ pub struct ProxyConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyProjectConfig {
-    /// Let `fnox proxy` use only the global config and its imports for this
-    /// project: its rules, secrets, providers, leases and profiles. The
-    /// project's own config files then can't change where a credential goes or
-    /// which one it is.
+    /// Let `fnox proxy` and shell integration use only the global config and
+    /// its imports for this project: its rules, secrets, providers, leases and
+    /// profiles. The project's own config files then can't change where a
+    /// credential goes or which one it is, or set variables in your shell.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignore_project_config: bool,
 

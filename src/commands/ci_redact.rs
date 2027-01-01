@@ -84,7 +84,7 @@ impl CiRedactCommand {
         // is read again below, which reports its failure.
         let credentials = provider_credentials::secrets(&config, &profile, &profile_secrets);
         provider_credentials::load(
-            cli,
+            &crate::daemon::ResolveContext::from_cli(cli),
             &config,
             &profile,
             &credentials,
