@@ -386,12 +386,14 @@ pub(super) struct JsonFields<'a> {
 }
 
 impl ProxyPolicy {
-    /// `None` if no rule needs to see the body
+    /// `None` if no rule needs to see the body. If a header names another path,
+    /// the server could use the route of any of these rules.
     pub(super) fn json_fields(
         &self,
         domain: &str,
         method: &str,
         path: &str,
+        headers: &[(String, String)],
     ) -> Option<JsonFields<'_>> {
         let rules = || {
             self.rules
@@ -399,7 +401,7 @@ impl ProxyPolicy {
                 .filter(|rule| domain_matches(&rule.domain, domain))
         };
         let fields: Vec<_> = rules()
-            .filter(|rule| rule.route_matches(method, path))
+            .filter(|rule| rule.route_matches(method, path) || names_another_path(headers))
             .filter_map(|rule| Some((rule, rule.json.as_ref()?)))
             .collect();
         (!fields.is_empty()).then(|| JsonFields {
@@ -445,10 +447,14 @@ impl JsonFields<'_> {
             let at = field
                 .check(&json, text, &rule.placeholder)
                 .map_err(|why| refusal(rule.source.name(), &why))?;
-            places.push(JsonPlace {
+            let place = JsonPlace {
                 placeholder: rule.placeholder.clone(),
                 at,
-            });
+            };
+            // Two rules can name the same field
+            if !places.contains(&place) {
+                places.push(place);
+            }
         }
         for (placeholder, name) in &self.placeholders {
             let allowed = places
@@ -476,6 +482,7 @@ fn refusal(name: &str, why: &str) -> String {
     format!("the JSON field for '{name}' can't be filled in: {why}")
 }
 
+#[derive(PartialEq, Eq)]
 struct JsonPlace {
     placeholder: String,
     /// The string with its quotes

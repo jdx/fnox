@@ -398,15 +398,18 @@ impl ProxyPolicy {
     ) -> Vec<&Source> {
         let path = url.path();
         let query = QuerySegments::parse(url.query());
+        // `authorize` refuses such a request
+        if self
+            .repeated_placeholder(domain, headers, path, &query, body)
+            .is_some()
+        {
+            return Vec::new();
+        }
         self.rules
             .iter()
             .filter(|rule| {
                 domain_matches(&rule.domain, domain)
                     && rule.route_matches(method, path)
-                    // `authorize` refuses a placeholder that appears more than once
-                    && Occurrences::count(&rule.placeholder, headers, path, &query).total
-                        + body.occurrences(&rule.placeholder)
-                        == 1
                     && match &rule.target {
                         Target::Header(name) => headers.iter().any(|(header, value)| {
                             header.eq_ignore_ascii_case(name)
@@ -420,6 +423,24 @@ impl ProxyPolicy {
             })
             .map(|rule| &rule.source)
             .collect()
+    }
+
+    /// A rule for `domain` whose placeholder a request has more than once
+    fn repeated_placeholder(
+        &self,
+        domain: &str,
+        headers: &[(String, String)],
+        path: &str,
+        query: &QuerySegments,
+        body: &JsonBody,
+    ) -> Option<&PreparedRule> {
+        self.rules
+            .iter()
+            .filter(|rule| domain_matches(&rule.domain, domain))
+            .find(|rule| {
+                let in_head = Occurrences::count(&rule.placeholder, headers, path, query).total;
+                in_head + body.occurrences(&rule.placeholder) > 1
+            })
     }
 
     pub(super) fn has_domain(&self, domain: &str) -> bool {
@@ -692,6 +713,12 @@ impl ProxyPolicy {
         let query = QuerySegments::parse(url.query());
         let mut query_edits: Vec<Vec<Edit>> = query.raw.iter().map(|_| Vec::new()).collect();
         let mut body_values = Vec::new();
+        if let Some(rule) = self.repeated_placeholder(domain, headers, &path, &query, body) {
+            return Err(proxy_error(format!(
+                "placeholder for '{}' appeared more than once",
+                rule.source.name()
+            )));
+        }
         for rule in &domain_rules {
             if !checked.insert(rule.placeholder.as_str()) {
                 continue;
@@ -703,17 +730,9 @@ impl ProxyPolicy {
                 total: in_head,
             } = Occurrences::count(&rule.placeholder, headers, &path, &query);
             let in_body = body.occurrences(&rule.placeholder);
-            let occurrences = in_head + in_body;
-            if occurrences == 0 {
+            if in_head + in_body == 0 {
                 continue;
             }
-            if occurrences > 1 {
-                return Err(proxy_error(format!(
-                    "placeholder for '{}' appeared more than once",
-                    rule.source.name()
-                )));
-            }
-
             let outside = || {
                 let refused_for_encoding = encoded
                     && domain_rules.iter().any(|candidate| {

@@ -228,7 +228,7 @@ fnox refuses these requests before it uses a credential, and the server receives
 - The body has a key twice, or, on the way to a field that the rule names, another key that a server could take for the same one, such as `Is_Secret` or `isSecret` for `is_secret`.
 - The body isn't one JSON object sent as `application/json`: forms, compressed bodies, other JSON types such as `application/merge-patch+json`, and batches in an array.
 - The body is over 1 MiB, or `max_body_bytes` if that is smaller.
-- An `X-Original-URL` or `X-Rewrite-URL` header names another path.
+- An `X-Original-URL` or `X-Rewrite-URL` header names another path. Requests to other paths of the same domain can't have these headers either.
 
 Requests that no such rule matches are still passed on as they arrive. A checksum or signature of the body that the client sends along no longer fits after the replacement.
 

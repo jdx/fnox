@@ -1862,7 +1862,7 @@ fn leases(toml: &str) -> IndexMap<String, crate::lease_backends::LeaseBackendCon
 /// A lease backend in this process, so the tests spawn no commands: on some
 /// platforms a child spawned while another test opens a socket can inherit
 /// it. It mints `minted-<n>` with lease ID `lease-<n>`.
-struct FakeBackend {
+pub(super) struct FakeBackend {
     mints: std::sync::atomic::AtomicUsize,
     /// The expiry of the `n`th lease, from when it is minted
     expiry: fn(usize) -> Option<chrono::Duration>,
@@ -1871,7 +1871,7 @@ struct FakeBackend {
 }
 
 impl FakeBackend {
-    fn new(expiry: fn(usize) -> Option<chrono::Duration>) -> Arc<Self> {
+    pub(super) fn new(expiry: fn(usize) -> Option<chrono::Duration>) -> Arc<Self> {
         Self::with(expiry, false)
     }
 
@@ -1889,7 +1889,7 @@ impl FakeBackend {
         })
     }
 
-    fn mints(&self) -> usize {
+    pub(super) fn mints(&self) -> usize {
         self.mints.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -1943,11 +1943,15 @@ fn lease_plan_with(credential: &str, backend: Arc<FakeBackend>) -> ProxyPlan {
         rules: vec![lease_rule("forge", Some(credential))],
         ..ProxyConfig::default()
     };
+    lease_plan_for(&config, backend)
+}
+
+/// A plan for `config`, whose lease `forge` is minted by `backend`
+pub(super) fn lease_plan_for(config: &ProxyConfig, backend: Arc<FakeBackend>) -> ProxyPlan {
     // A stand-in config: the backend is replaced before anything is minted
     let stand_in = leases("[forge]\ntype = \"command\"\ncreate_command = \"false\"\n");
     let mut plan =
-        ProxyPlan::with_leases(&config, &IndexMap::new(), &stand_in, LeaseSetup::default())
-            .unwrap();
+        ProxyPlan::with_leases(config, &IndexMap::new(), &stand_in, LeaseSetup::default()).unwrap();
     let policy = Arc::get_mut(&mut plan.policy).expect("nothing else holds a new plan's policy");
     Arc::get_mut(&mut policy.leases)
         .expect("nothing else holds a new plan's leases")

@@ -3,6 +3,7 @@
 use super::graphql_tests::{Outcome, config, exchange_with};
 use super::plan::*;
 use super::policy::{StreamRedactor, redact_string};
+use super::tests::{FakeBackend, lease_plan_for};
 use super::*;
 use serde_json::{Value, json};
 
@@ -68,7 +69,10 @@ fn received(outcome: &Outcome, body: &str) {
 /// Checks a body against `rules` without a connection, and fills it in
 fn fill(rules: &str, value: &str, body: &str) -> std::result::Result<String, String> {
     let plan = plan_with(rules, value).map_err(|error| error.to_string())?;
-    let fields = plan.policy.json_fields("localhost", "PATCH", ENV).unwrap();
+    let fields = plan
+        .policy
+        .json_fields("localhost", "PATCH", ENV, &[])
+        .unwrap();
     let mut body = fields.check_body(body.as_bytes().to_vec())?;
     let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     plan.policy
@@ -689,7 +693,10 @@ fn backslashes_are_redacted_in_either_reading() {
 #[test]
 fn a_field_without_a_value_yet_is_found_and_refused() {
     let plan = ProxyPlan::new(&config(RULE), &IndexMap::new()).unwrap();
-    let fields = plan.policy.json_fields("localhost", "PATCH", ENV).unwrap();
+    let fields = plan
+        .policy
+        .json_fields("localhost", "PATCH", ENV, &[])
+        .unwrap();
     let mut body = fields.check_body(body()).unwrap();
     let mut url = reqwest::Url::parse(&format!("https://localhost{ENV}")).unwrap();
     let needed = |url: &reqwest::Url, headers: &[(String, String)]| {
@@ -707,4 +714,69 @@ fn a_field_without_a_value_yet_is_found_and_refused() {
         .authorize("localhost", "PATCH", &mut url, &mut [], &mut body);
     let error = result.unwrap_err().to_string();
     assert!(error.contains("secret 'TOKEN' is not set yet"), "{error}");
+}
+
+#[test]
+fn rules_for_the_same_field_all_apply() {
+    let wide = RULE
+        .replace("/builds/app/env", "/**")
+        .replace("is_secret", "kind");
+    let body = r#"{"DEPLOY":{"value":"placeholder","is_secret":true,"kind":true}}"#;
+    for rules in [format!("{RULE}{wide}"), format!("{wide}{RULE}")] {
+        let filled = fill(&rules, "real-token", body).unwrap();
+        assert_eq!(filled, body.replace("placeholder", "real-token"));
+        for field in ["is_secret", "kind"] {
+            let body = body.replace(&format!("\"{field}\":true"), &format!("\"{field}\":false"));
+            let error = fill(&rules, "real-token", &body).unwrap_err();
+            assert!(error.contains(field), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_header_cannot_lead_around_the_check() {
+    let rules = format!("{RULE}{HEADER}");
+    let body = br#"{"DEPLOY":{"is_secret":false}}"#;
+    for (method, name) in [("PATCH", "X-Original-URL"), ("POST", "x_rewrite_url")] {
+        let headers = format!("{JSON}authorization: other-one\r\n{name}: {ENV}\r\n");
+        let request = request_with(method, "/other", &headers, body);
+        let outcome = exchange(&rules, "real-token", &request).await;
+        outcome.refused(403, "a header names another path");
+    }
+}
+
+fn lease_plan(backend: &Arc<FakeBackend>) -> ProxyPlan {
+    let rule = RULE.replace(
+        "secret = \"TOKEN\"",
+        "lease = \"forge\"\ncredential = \"TOKEN\"",
+    );
+    lease_plan_for(&config(&format!("{rule}{HEADER}")), backend.clone())
+}
+
+#[tokio::test]
+async fn a_leased_credential_is_filled_in_and_redacted() {
+    let backend = FakeBackend::new(|_| None);
+    let request = request_with("PATCH", ENV, JSON, &body());
+    let outcome = exchange_with(lease_plan(&backend), &request, echo).await;
+    received(
+        &outcome,
+        r#"{"DEPLOY":{"value":"minted-1","is_secret":true}}"#,
+    );
+    assert!(
+        outcome.response.contains(r#""value":"placeholder""#),
+        "{}",
+        outcome.response
+    );
+    assert!(!outcome.response.contains("minted"));
+    assert_eq!(backend.mints(), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_minted_for_a_request_that_repeats_another_placeholder() {
+    let backend = FakeBackend::new(|_| None);
+    let headers = format!("{JSON}authorization: other-one\r\nx-a: other-one\r\n");
+    let request = request_with("PATCH", ENV, &headers, &body());
+    let outcome = exchange_with(lease_plan(&backend), &request, echo).await;
+    outcome.refused(403, "appeared more than once");
+    assert_eq!(backend.mints(), 0);
 }
