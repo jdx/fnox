@@ -114,12 +114,10 @@ impl CheckCommand {
                             &flags,
                         ));
                     }
-                    let Some((status, message)) = fnox_core::expiry::warning(
+                    let Some((status, message)) = fnox_core::renew::expiry_warning(
                         name,
-                        secret_config.expires,
-                        secret_config.renewal_url().as_deref(),
+                        secret_config,
                         &flags,
-                        secret_config.has_value() && secret_config.renew.is_none(),
                         today,
                         config.expires_warn_days(secret_config),
                     ) else {

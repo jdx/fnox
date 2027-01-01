@@ -9,6 +9,7 @@ use crate::push_targets::{PushEntry, PushTargetConfig};
 use chrono::{Months, NaiveDate};
 use demand::{Confirm, Input};
 use fnox_core::expiry::{Expires, command_flags, entry_flags};
+use fnox_core::renew::unsupported;
 use fnox_core::secret_resolver::with_read_dependencies;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashSet};
@@ -752,21 +753,6 @@ fn stored_elsewhere(
             file.display()
         )
     }))
-}
-
-/// Why `fnox renew` cannot replace this secret, if it can't
-fn unsupported(secret: &SecretConfig) -> Option<&'static str> {
-    if secret.is_read_only() {
-        Some("it is read-only, so renew it where it is managed")
-    } else if secret.json_path.is_some() || secret.line.is_some() {
-        Some("its value is one part of a stored item; change that part with `fnox edit`")
-    } else if secret.default.is_some() && !secret.needs_provider() {
-        Some("its value is a plain `default` in the config; change it there")
-    } else if secret.sync.is_some() {
-        Some("it is cached by `fnox sync`; store the new value with `fnox set`, then sync again")
-    } else {
-        None
-    }
 }
 
 fn undefined(key: &str) -> FnoxError {

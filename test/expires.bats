@@ -74,6 +74,34 @@ EOF
 	done
 }
 
+@test "expiry warnings explain unsupported renewal paths instead of suggesting renew" {
+	local fields expected command
+	local cases=(
+		'provider = "plain", value = "synthetic", sync = { provider = "plain", value = "cached" }|store the new value with `fnox set TOKEN`, then sync again'
+		'provider = "plain", value = "synthetic", read_only = true|it is read-only, so renew it where it is managed'
+		'provider = "plain", value = "synthetic", read_only = true, sync = { provider = "plain", value = "cached" }|it is read-only, so renew it where it is managed'
+		'provider = "plain", value = '\''{"key":"synthetic"}'\'', json_path = "key"|change that part with `fnox edit TOKEN`'
+		'provider = "plain", value = "synthetic", line = 1|change that part with `fnox edit TOKEN`'
+		'default = "synthetic"|change it there'
+	)
+	local entry
+	for entry in "${cases[@]}"; do
+		fields=${entry%|*}
+		expected=${entry##*|}
+		write_config '' \
+			"TOKEN = { $fields, expires = $(days_from_today -1), renew = { type = \"github\", name = \"Example token\" } }"
+		for command in check list; do
+			assert_fnox_success "$command"
+			assert_output --partial "$expected"
+			refute_output --partial 'renew it with `fnox renew TOKEN`'
+			if [[ $expected == *'fnox set TOKEN'* ]]; then
+				assert_output --partial 'create a new value at https://github.com/settings/personal-access-tokens/new?name=Example+token'
+				refute_output --partial -- '--open'
+			fi
+		done
+	done
+}
+
 @test "revocation reminders prefer an explicit URL to the service management page" {
 	write_config '' 'TOKEN = { provider = "plain", value = "synthetic-value", url = "https://example.com/manage", revoke_old = true, renew = { type = "github", name = "Example token" } }'
 	local command

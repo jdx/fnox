@@ -479,12 +479,10 @@ impl ListCommand {
             let entry = &profile_secrets[*key];
             let flags =
                 fnox_core::expiry::entry_flags(due.config_path, entry.source_profile.as_deref());
-            if let Some((_, message)) = fnox_core::expiry::warning(
+            if let Some((_, message)) = fnox_core::renew::expiry_warning(
                 key,
-                entry.expires,
-                entry.renewal_url().as_deref(),
+                entry,
                 &flags,
-                entry.has_value() && entry.renew.is_none(),
                 due.today,
                 due.config.expires_warn_days(entry),
             ) {

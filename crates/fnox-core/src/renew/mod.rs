@@ -1,5 +1,8 @@
 //! Token creation links and instructions. These settings never create tokens.
 
+use crate::config::SecretConfig;
+use crate::expiry::{self, ExpiryStatus};
+use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -254,6 +257,76 @@ fn cloudflare_url(account_id: Option<&str>, page: &str) -> Url {
     url
 }
 
+/// Why a secret must be updated outside `fnox renew`.
+#[derive(Debug, thiserror::Error)]
+pub enum RenewalRestriction {
+    #[error("it is read-only, so renew it where it is managed")]
+    ReadOnly,
+    #[error("its value is one part of a stored item; change that part with `fnox edit`")]
+    Extracted,
+    #[error("its value is a plain `default` in the config; change it there")]
+    PlainDefault,
+    #[error("it is cached by `fnox sync`; store the new value with `fnox set`, then sync again")]
+    Synced,
+}
+
+/// The shared capability check for renewal commands and expiry warnings.
+pub fn unsupported(secret: &SecretConfig) -> Option<RenewalRestriction> {
+    if secret.is_read_only() {
+        Some(RenewalRestriction::ReadOnly)
+    } else if secret.json_path.is_some() || secret.line.is_some() {
+        Some(RenewalRestriction::Extracted)
+    } else if secret.default.is_some() && !secret.needs_provider() {
+        Some(RenewalRestriction::PlainDefault)
+    } else if secret.sync.is_some() {
+        Some(RenewalRestriction::Synced)
+    } else {
+        None
+    }
+}
+
+/// Expiry guidance uses the same capability check as the renewal command.
+pub fn expiry_warning(
+    name: &str,
+    secret: &SecretConfig,
+    flags: &str,
+    today: NaiveDate,
+    warn_days: u32,
+) -> Option<(ExpiryStatus, String)> {
+    let url = secret.renewal_url();
+    let (status, message) = expiry::warning(
+        name,
+        secret.expires,
+        url.as_deref(),
+        flags,
+        secret.has_value() && secret.renew.is_none(),
+        today,
+        warn_days,
+    )?;
+    let hint = match unsupported(secret) {
+        Some(RenewalRestriction::Synced) => {
+            let create = url
+                .map(|url| format!("create a new value at {url} and "))
+                .unwrap_or_default();
+            format!("{create}store the new value with `fnox{flags} set {name}`, then sync again")
+        }
+        Some(RenewalRestriction::Extracted) => format!(
+            "its value is one part of a stored item; change that part with `fnox{flags} edit {name}`"
+        ),
+        Some(reason) => reason.to_string(),
+        None => return Some((status, message)),
+    };
+    Some((
+        status,
+        format!(
+            "Secret '{name}' {} ({}); {reason}",
+            status.describe(),
+            secret.expires?,
+            reason = hint,
+        ),
+    ))
+}
+
 pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Option<RenewConfig>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -268,7 +341,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SecretConfig;
 
     fn parse(settings: &str) -> SecretConfig {
         toml_edit::de::from_str(settings).unwrap()
