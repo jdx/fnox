@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.60.0](https://github.com/jdx/fnox/compare/v1.59.0...v1.60.0) - 2027-01-01
+
+### Security
+
+- Ignore the config of projects you don't trust ([#1546](https://github.com/jdx/fnox/pull/1546))
+- Protect git metadata and hidden paths in the macOS sandbox ([#1524](https://github.com/jdx/fnox/pull/1524))
+
+### Added
+
+- Set rules for single projects in the global config ([#1545](https://github.com/jdx/fnox/pull/1545))
+- Put a credential into one field of a JSON body ([#1544](https://github.com/jdx/fnox/pull/1544))
+- Add sandbox exceptions for single projects ([#1537](https://github.com/jdx/fnox/pull/1537))
+- Let the bwrap sandbox commit when .git is listed ([#1536](https://github.com/jdx/fnox/pull/1536))
+- Report secret resolution to a parent clx display ([#1533](https://github.com/jdx/fnox/pull/1533))
+- Limit GraphQL operations in credential proxy rules ([#1528](https://github.com/jdx/fnox/pull/1528))
+- Give each repository its own GitHub App token in proxy serve ([#1527](https://github.com/jdx/fnox/pull/1527))
+
+### Fixed
+
+- Restrict sandbox writes to submodule metadata and macOS shared resources ([#1551](https://github.com/jdx/fnox/pull/1551))
+- Reject query conflicts and method overrides on JSON routes ([#1550](https://github.com/jdx/fnox/pull/1550))
+- Keep a sandboxed command from planting code in Git, with .git read-only on macOS ([#1543](https://github.com/jdx/fnox/pull/1543))
+- Block Apple Events and settings changes in the macOS sandbox ([#1538](https://github.com/jdx/fnox/pull/1538))
+- Let a value have no expiry date ([#1529](https://github.com/jdx/fnox/pull/1529))
+
 ## [1.59.0](https://github.com/jdx/fnox/compare/v1.58.0..v1.59.0) - 2026-12-31
 
 ### 🚀 Features
