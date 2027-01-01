@@ -112,6 +112,23 @@ EOF
 	done
 }
 
+@test "synced R2 expiry warnings include the manual token settings" {
+	write_config '' \
+		"TOKEN = { provider = \"plain\", value = \"synthetic\", sync = { provider = \"plain\", value = \"cached\" }, expires = $(days_from_today -1), renew = { type = \"cloudflare-r2\", name = \"Example storage\", bucket = \"example-assets\", permission = \"object-read-write\", ttl_days = 90 } }"
+	local command
+	for command in check list; do
+		assert_fnox_success "$command"
+		assert_output --partial 'create a new value at https://dash.cloudflare.com/?to=%2F%3Aaccount%2Fr2%2Fapi-tokens%2Fcreate&type=account'
+		assert_output --partial 'store the new value with `fnox set TOKEN`, then sync again'
+		assert_output --partial 'Fill in the R2 account token form manually:'
+		assert_output --partial 'Name: Example storage'
+		assert_output --partial 'Permission: Object Read & Write'
+		assert_output --partial 'Apply to specific buckets only: example-assets'
+		assert_output --partial 'TTL: 90 days'
+		refute_output --partial 'renew it with `fnox renew TOKEN`'
+	done
+}
+
 @test "fnox check warns within the warning window and not before it" {
 	write_config '' \
 		"SOON = { provider = \"plain\", value = \"x\", expires = $(days_from_today 5) }
