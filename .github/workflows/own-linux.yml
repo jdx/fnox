@@ -93,3 +93,34 @@ jobs:
       - *mise
       - uses: $/.github/actions/no-default-features
         if: steps.permit.outputs.admitted == 'true'
+
+  ci-other-linux:
+    if: *trusted
+    runs-on: jdx-linux-v1
+    timeout-minutes: 20
+    env:
+      PKG_CONFIG_PATH: /opt/libudev-dev/usr/lib/x86_64-linux-gnu/pkgconfig
+      C_INCLUDE_PATH: /opt/libudev-dev/usr/include
+    steps:
+      - *permit
+      - *admitted
+      - *clean
+      - *checkout
+      - *rust
+      - *mise
+      # The headers' package links to a library in its own directory, which isn't there.
+      - name: Let the linker find libudev
+        if: steps.permit.outputs.admitted == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/udev"
+          ln -sf /usr/lib/x86_64-linux-gnu/libudev.so.1 "$RUNNER_TEMP/udev/libudev.so"
+          echo "LIBRARY_PATH=$RUNNER_TEMP/udev" >> "$GITHUB_ENV"
+      # Here it doesn't wait for the job `build`, so it builds fnox itself.
+      - if: steps.permit.outputs.admitted == 'true'
+        run: |
+          cargo build
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      # Without the age key. Only the redaction check needs it, and the macOS job in
+      # ci-impl.yml does that.
+      - uses: $/.github/actions/ci-other
+        if: steps.permit.outputs.admitted == 'true'

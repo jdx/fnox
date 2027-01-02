@@ -37,7 +37,7 @@ env:
   MBX_GC_MAX_SIZE: 20GiB
 
 jobs:
-  # own-linux.yml tries two Linux jobs on our own machines. This waits until each has
+  # own-linux.yml tries three Linux jobs on our own machines. This waits until each has
   # started there or can't any more, two minutes at most. What they don't take runs here.
   # Without the variable OWN_LINUX, all of it does, at once. A repeated run doesn't ask
   # them again.
@@ -56,7 +56,7 @@ jobs:
         continue-on-error: true # then everything runs here
         uses: jdx/workflows/own-runner/route@v1
         with:
-          jobs: msrv no-default-features
+          jobs: msrv no-default-features ci-other-linux
 
   build:
     name: build (${{ matrix.os }})
@@ -307,15 +307,13 @@ jobs:
         include:
           - os: macos-latest
             runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-macos
-          - os: ubuntu-latest
-            runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
     runs-on: ${{ inputs.runner-policy != 'maintainer' && matrix.os || matrix.runner }}
     # Hosted runs (including dependency updates on main) build cold on
     # GitHub-hosted runners until one of them succeeds on main and saves the
     # mbx cache. A cold run on macos-latest takes about 30 minutes, so with a
     # 20-minute limit it was cancelled every time and never saved the cache.
     timeout-minutes: ${{ inputs.runner-policy == 'maintainer' && 20 || 45 }}
-    steps:
+    steps: &other-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
@@ -373,31 +371,24 @@ jobs:
           fnox ci-redact
           # shellcheck disable=SC2016
           fnox run -- sh -c 'echo MY_UNIMPORTANT_SECRET: $MY_UNIMPORTANT_SECRET'
-      - name: Run tests
-        run: cargo test --workspace
-      - name: mise run render
-        run: mise run render
-      - name: assert render produces no diff
-        run: |
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::'mise run render' produced changes. Run it locally and commit."
-            git status
-            git diff HEAD
-            exit 1
-          fi
-      - name: Check formatting
-        uses: jdx/workflows/retry@v1
+      - uses: $/.github/actions/ci-other
         with:
           # hk's clippy step compiles from nothing on a cold hosted run.
-          timeout_minutes: ${{ inputs.runner-policy == 'maintainer' && 5 || 15 }}
-          max_attempts: 3
-          command: mise run lint
-        env:
-          # online checks (vulnerable, impostor and stale action refs) run in CI only
-          ARBITRE_ONLINE: 1
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+          lint-timeout-minutes: ${{ inputs.runner-policy == 'maintainer' && 5 || 15 }}
+
+  # Apart from macOS, because our own machines may take it.
+  ci-other-linux:
+    name: ci-other-linux
+    if: ${{ !cancelled() && !inputs.reuse && needs.build.result == 'success' && !contains(fromJSON(needs.route.outputs.own || '[]'), 'ci-other-linux') }}
+    needs: [build, route]
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
+    runs-on: ${{ inputs.runner-policy != 'maintainer' && matrix.os || matrix.runner }}
+    timeout-minutes: ${{ inputs.runner-policy == 'maintainer' && 20 || 45 }}
+    steps: *other-steps
 
   msrv:
     needs: route
@@ -490,6 +481,7 @@ jobs:
       - build
       - ci-bats
       - ci-other
+      - ci-other-linux
       - msrv
       - no-default-features
       - own-result
