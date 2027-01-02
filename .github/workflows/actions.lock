@@ -12,12 +12,12 @@ workflows:
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28'
         - 'jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed'
-        - 'jdx/workflows@70c416727cc1ecd495dfc01330b7c7a120ea0e03'
+        - 'jdx/workflows@v1'
         - 'namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9'
     '.github/workflows/ci.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28'
-        - 'jdx/workflows@8ddf8bd2cd3cf2beccc25e301c7613a3136ad477'
+        - 'jdx/workflows@v1'
     '.github/workflows/comment-release-fixes.yml': []
     '.github/workflows/deny-advisories.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -184,14 +184,9 @@ dependencies:
         repo_id: 1356006409
         uses:
             - 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8'
-    'jdx/workflows@70c416727cc1ecd495dfc01330b7c7a120ea0e03':
-        ref: 'v1.5.0'
-        commit: 'sha1-70c416727cc1ecd495dfc01330b7c7a120ea0e03'
-        owner_id: 216188
-        repo_id: 1396646262
-    'jdx/workflows@8ddf8bd2cd3cf2beccc25e301c7613a3136ad477':
-        ref: 'main'
-        commit: 'sha1-8ddf8bd2cd3cf2beccc25e301c7613a3136ad477'
+    'jdx/workflows@v1':
+        ref: 'v1'
+        commit: 'sha1-d915122ff3d01a653c5e3f791eca49f295acf762'
         owner_id: 216188
         repo_id: 1396646262
     'namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9':
