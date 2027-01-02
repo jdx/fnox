@@ -1,0 +1,27 @@
+# When ci.yml is done, cancels a run of own-linux.yml that no machine has picked up.
+# Runs as it is on main, and never checks out or runs anything of a pull request.
+name: own-linux cleanup
+
+# arbitre ignore=dangerous-triggers
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+concurrency:
+  group: own-linux-cleanup-${{ github.event.workflow_run.id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  cancel:
+    if: >-
+      vars.OWN_LINUX == 'true' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: write # cancels the run
+    steps:
+      - uses: jdx/workflows/own-runner/cleanup@v1

@@ -37,6 +37,27 @@ env:
   MBX_GC_MAX_SIZE: 20GiB
 
 jobs:
+  # own-linux.yml tries two Linux jobs on our own machines. This waits until each has
+  # started there or can't any more, two minutes at most. What they don't take runs here.
+  # Without the variable OWN_LINUX, all of it does, at once. A repeated run doesn't ask
+  # them again.
+  route:
+    if: >-
+      vars.OWN_LINUX == 'true' && github.run_attempt == 1 &&
+      inputs.runner-policy == 'maintainer' && inputs.ref == '' &&
+      github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      own: ${{ steps.route.outputs.own }}
+      run: ${{ steps.route.outputs.run }}
+    steps:
+      - id: route
+        continue-on-error: true # then everything runs here
+        uses: jdx/workflows/own-runner/route@v1
+        with:
+          jobs: msrv no-default-features
+
   build:
     name: build (${{ matrix.os }})
     strategy:
@@ -379,7 +400,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   msrv:
-    if: ${{ !inputs.reuse }}
+    needs: route
+    if: ${{ !cancelled() && !inputs.reuse && !contains(fromJSON(needs.route.outputs.own || '[]'), 'msrv') }}
     runs-on: ${{ inputs.runner-policy != 'maintainer' && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=cache' }}
     timeout-minutes: 20
     env:
@@ -414,7 +436,8 @@ jobs:
       - run: cargo msrv verify
 
   no-default-features:
-    if: ${{ !inputs.reuse }}
+    needs: route
+    if: ${{ !cancelled() && !inputs.reuse && !contains(fromJSON(needs.route.outputs.own || '[]'), 'no-default-features') }}
     runs-on: ${{ inputs.runner-policy != 'maintainer' && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux' }}
     timeout-minutes: 20
     steps:
@@ -446,18 +469,20 @@ jobs:
         with:
           backend: ${{ inputs.runner-policy == 'maintainer' && 'local' || 'github' }}
           cache-generation: ci-no-default-features-v3
-      - name: Run clippy without default features
-        run: cargo clippy -p fnox -p fnox-core --no-default-features --all-targets -- -D warnings
-      - name: Run tests without default features
-        run: cargo test -p fnox-core -p fnox --no-default-features
-      - name: Check the binary does not link libudev
-        run: |
-          dependencies=$(ldd target/debug/fnox)
-          printf '%s\n' "$dependencies"
-          if grep -q libudev <<< "$dependencies"; then
-            echo "fnox built without default features links libudev" >&2
-            exit 1
-          fi
+      - uses: $/.github/actions/no-default-features
+
+  # Waits for the jobs that our machines took. Needs the slowest jobs too, so that it
+  # mostly has nothing left to wait for.
+  own-result:
+    needs: [route, ci-bats, windows-check]
+    if: ${{ !cancelled() && (needs.route.outputs.own || '[]') != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: jdx/workflows/own-runner/result@v1
+        with:
+          jobs: ${{ needs.route.outputs.own }}
+          run: ${{ needs.route.outputs.run }}
 
   final:
     permissions: {}
@@ -467,6 +492,8 @@ jobs:
       - ci-other
       - msrv
       - no-default-features
+      - own-result
+      - route
       - windows-check
     runs-on: ubuntu-latest
     timeout-minutes: 1
@@ -477,11 +504,16 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           REUSE: ${{ inputs.reuse }}
+          OWN: ${{ needs.route.outputs.own || '[]' }}
         run: |
-          # The jobs that save caches never skip.
+          # The jobs that save caches never skip. A job that our machines took does, and
+          # `own-result` counts instead. Without `route`, everything runs here.
           jq -e '
-            map_values(.result) | with_entries(select(
+            (env.OWN | fromjson) as $own |
+            del(.route) | map_values(.result) | with_entries(select(
               .value != "success" and
+              (.value != "skipped" or (.key | IN($own[]) | not)) and
+              (.value != "skipped" or .key != "own-result" or $own != []) and
               (env.REUSE == "" or .value != "skipped" or
                (.key | IN("build", "windows-check")))
             )) | ., . == {}
