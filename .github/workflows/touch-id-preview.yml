@@ -39,7 +39,7 @@ jobs:
           node-version: "26"
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           install_args: aube
       - name: Install script test dependencies
         run: aube install --frozen-lockfile

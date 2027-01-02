@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           cache: false
       - name: Mount the cargo registry and the local mbx store on the Namespace cache volume
         if: inputs.trusted
@@ -117,7 +117,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -257,7 +257,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           cache: false
           fetch_from_github: false
       # Saves only on pushes to main; pull requests restore only, so they
@@ -293,7 +293,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           cache: false
       - name: Install system dependencies (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
@@ -398,7 +398,7 @@ jobs:
           if grep -qE '^[-+U]' <<< "$modules"; then exit 1; fi
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           cache: false
       - name: Mount the cargo registry and msrv target dir on the Namespace cache volume
         if: inputs.trusted
@@ -429,7 +429,7 @@ jobs:
       - *verify-rust-checkout
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: 2026.12.0
+          min_version: 2026.12.23
           cache: false
       - name: Mount the cargo registry and the local mbx store on the Namespace cache volume
         if: inputs.trusted
