@@ -1,0 +1,21 @@
+# Run by ci-impl.yml and own-linux.yml.
+name: No default features
+description: Test fnox without its default features. Needs the repository, mise and Rust
+runs:
+  using: composite
+  steps:
+    - name: Run clippy without default features
+      shell: bash
+      run: cargo clippy -p fnox -p fnox-core --no-default-features --all-targets -- -D warnings
+    - name: Run tests without default features
+      shell: bash
+      run: cargo test -p fnox-core -p fnox --no-default-features
+    - name: Check the binary does not link libudev
+      shell: bash
+      run: |
+        dependencies=$(ldd target/debug/fnox)
+        printf '%s\n' "$dependencies"
+        if grep -q libudev <<< "$dependencies"; then
+          echo "fnox built without default features links libudev" >&2
+          exit 1
+        fi

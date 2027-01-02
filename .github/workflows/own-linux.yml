@@ -1,0 +1,92 @@
+# Tries some Linux jobs of ci-impl.yml on our own machines. A job that they can't take
+# at once ends here without doing anything, and ci-impl.yml runs it on Namespace
+# instead (its jobs `route` and `own-result`). See
+# https://github.com/jdx/workflows#own-runner
+#
+# Only jdx's pull requests from this repository, and no job with a secret. `main` reuses
+# their results.
+name: own-linux
+# `route` finds the run by this name.
+run-name: own-runner ${{ github.event.pull_request.number }}
+
+on:
+  pull_request:
+    # Full CI runs without our machines if such a change needs it.
+    paths-ignore:
+      - "*.md"
+      - docs/**
+
+concurrency:
+  group: own-linux-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  msrv:
+    # The same as `route` in ci-impl.yml. The machine checks it again itself.
+    if: &trusted >-
+      vars.OWN_LINUX == 'true' &&
+      github.actor == 'jdx' && github.triggering_actor == 'jdx' &&
+      github.event.pull_request.user.login == 'jdx' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'release/')
+    runs-on: jdx-linux-rented-v1
+    timeout-minutes: 20
+    env:
+      MBX_DISABLE: "1"
+      CARGO_TARGET_DIR: target-msrv
+      # The image has libudev's headers apart, because `no-default-features` must build
+      # without them.
+      PKG_CONFIG_PATH: /opt/libudev-dev/usr/lib/x86_64-linux-gnu/pkgconfig
+      C_INCLUDE_PATH: /opt/libudev-dev/usr/include
+    steps:
+      # The machine refuses when it is busy, or when `route` has stopped waiting.
+      - &permit
+        id: permit
+        uses: jdx/workflows/own-runner/permit@v1
+      # `route` looks for this step, so it must not take long.
+      - &admitted
+        name: Admitted
+        if: steps.permit.outputs.admitted == 'true'
+        run: "true"
+      # The home directory stays between jobs. No build may find an earlier one's cache.
+      - &clean
+        if: steps.permit.outputs.admitted == 'true'
+        run: rm -rf ~/.cache/mbx ~/.config/mbx
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.permit.outputs.admitted == 'true'
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - &rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+        if: steps.permit.outputs.admitted == 'true'
+      - &mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        if: steps.permit.outputs.admitted == 'true'
+        with:
+          min_version: 2026.12.23
+          cache: false
+      - run: cargo msrv verify
+        if: steps.permit.outputs.admitted == 'true'
+
+  no-default-features:
+    if: *trusted
+    runs-on: jdx-linux-rented-v1
+    timeout-minutes: 20
+    steps:
+      - *permit
+      - *admitted
+      - *clean
+      - *checkout
+      - *rust
+      - *mise
+      - uses: $/.github/actions/no-default-features
+        if: steps.permit.outputs.admitted == 'true'
