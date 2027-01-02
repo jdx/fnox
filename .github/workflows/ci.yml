@@ -28,14 +28,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      runner_policy: ${{ (github.actor == 'jdx' && (github.event_name != 'pull_request' || (github.triggering_actor == 'jdx' && github.event.pull_request.user.login == 'jdx'))) && 'maintainer' || 'hosted' }}
       docs_only: ${{ steps.detect.outputs.docs_only }}
       verified_rust: ${{ steps.rust.outcome == 'success' && steps.rust.outputs.verified || '' }}
     steps:
+      - name: Reject external pull requests
+        if: >-
+          github.event_name == 'pull_request' && !(
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            (github.actor == 'jdx' || github.actor == 'mise-en-dev' || github.actor == github.event.pull_request.user.login) &&
+            (github.triggering_actor == 'jdx' || github.triggering_actor == 'mise-en-dev' || github.triggering_actor == github.event.pull_request.user.login) &&
+            ((github.event.pull_request.user.login == 'jdx' || github.event.pull_request.user.login == 'mise-en-dev') ||
+             (github.event.pull_request.user.id == 375777018 && startsWith(github.head_ref, 'mise/upgrade-')))
+          )
+        run: exit 1
       - name: Verify Rust checks
         id: rust
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'jdx' && github.run_attempt == '1'
         continue-on-error: true
-        uses: jdx/workflows/verify-msrv@8ddf8bd2cd3cf2beccc25e301c7613a3136ad477
+        uses: jdx/workflows/verify-msrv@v1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge base can be any distance back. File contents are not
@@ -79,26 +90,26 @@ jobs:
       - name: Build the docs and check links
         run: mise x aube node -- aube run docs:build
 
-  trusted:
+  maintainer:
     needs: changes
-    if: ${{ needs.changes.outputs.docs_only != 'true' && github.actor == 'jdx' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'jdx')) }}
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.runner_policy == 'maintainer'
     permissions:
       contents: read
     uses: $/.github/workflows/ci-impl.yml
     with:
-      trusted: true
+      runner-policy: maintainer
       verified_rust: ${{ needs.changes.outputs.verified_rust }}
     secrets:
       AGE_SECRET: ${{ secrets.AGE_SECRET }}
 
-  untrusted:
+  hosted:
     needs: changes
-    if: ${{ needs.changes.outputs.docs_only != 'true' && (github.actor != 'jdx' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login != 'jdx'))) }}
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.runner_policy == 'hosted'
     permissions:
       contents: read
     uses: $/.github/workflows/ci-impl.yml
     with:
-      trusted: false
+      runner-policy: hosted
 
   # The required check. It always runs: GitHub counts a skipped required check
   # as passed, so skipping it after a cancellation would open the gate.
@@ -106,7 +117,7 @@ jobs:
     name: final
     if: ${{ always() }}
     permissions: {}
-    needs: [changes, docs, trusted, untrusted]
+    needs: [changes, docs, maintainer, hosted]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
@@ -116,15 +127,15 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           DOCS_RESULT: ${{ needs.docs.result }}
-          TRUSTED_RESULT: ${{ needs.trusted.result }}
-          UNTRUSTED_RESULT: ${{ needs.untrusted.result }}
+          MAINTAINER_RESULT: ${{ needs.maintainer.result }}
+          HOSTED_RESULT: ${{ needs.hosted.result }}
         run: |
-          results="$CHANGES_RESULT/$DOCS_ONLY docs=$DOCS_RESULT trusted=$TRUSTED_RESULT untrusted=$UNTRUSTED_RESULT"
+          results="$CHANGES_RESULT/$DOCS_ONLY docs=$DOCS_RESULT maintainer=$MAINTAINER_RESULT hosted=$HOSTED_RESULT"
           echo "changes=$results"
           case "$results" in
-            "success/true docs=success trusted=skipped untrusted=skipped") ;;
-            "success/false docs=skipped trusted=success untrusted=skipped") ;;
-            "success/false docs=skipped trusted=skipped untrusted=success") ;;
+            "success/true docs=success maintainer=skipped hosted=skipped") ;;
+            "success/false docs=skipped maintainer=success hosted=skipped") ;;
+            "success/false docs=skipped maintainer=skipped hosted=success") ;;
             *) exit 1 ;;
           esac
       - name: Fail if the run was cancelled

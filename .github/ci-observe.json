@@ -1,30 +1,30 @@
 {
   "repository": "jdx/fnox",
   "workflows": {
-    "ci.yml": "19306e542245d3cab7e1447f5fa0f76feb6b0f2a",
-    "ci-impl.yml": "7b96dcfabbb6032a383807d687c5c15998dea1c1",
-    "actions.lock": "6d910b677c8215ccdd49a26a821570364011cdae"
+    "ci.yml": "0dbce369ed2ab53950c470ab1f99a78acc7e5279",
+    "ci-impl.yml": "7c728bbf7e174ca99427f5fb5cc4aaab9c67370e",
+    "actions.lock": "689cb1a6b83c7d1ecc631ad7a76fb5bc916ef4b7"
   },
   "required": [
     "final",
     "changes",
-    "trusted / build (macos-latest)",
-    "trusted / build (ubuntu-latest)",
-    "trusted / ci-bats (macos-latest, tranche 0)",
-    "trusted / ci-bats (macos-latest, tranche 1)",
-    "trusted / ci-bats (ubuntu-latest, tranche 0)",
-    "trusted / ci-bats (ubuntu-latest, tranche 1)",
-    "trusted / ci-other (macos-latest)",
-    "trusted / ci-other (ubuntu-latest)",
-    "trusted / final",
-    "trusted / msrv",
-    "trusted / no-default-features",
-    "trusted / windows-check"
+    "maintainer / build (macos-latest)",
+    "maintainer / build (ubuntu-latest)",
+    "maintainer / ci-bats (macos-latest, tranche 0)",
+    "maintainer / ci-bats (macos-latest, tranche 1)",
+    "maintainer / ci-bats (ubuntu-latest, tranche 0)",
+    "maintainer / ci-bats (ubuntu-latest, tranche 1)",
+    "maintainer / ci-other (macos-latest)",
+    "maintainer / ci-other (ubuntu-latest)",
+    "maintainer / final",
+    "maintainer / msrv",
+    "maintainer / no-default-features",
+    "maintainer / windows-check"
   ],
-  "skipped": ["untrusted", "docs"],
+  "skipped": ["hosted", "docs"],
   "fnox_rust": true,
   "observe": {
-    "trusted / no-default-features": "Run tests without default features",
-    "trusted / msrv": "Run cargo msrv verify"
+    "maintainer / no-default-features": "Run tests without default features",
+    "maintainer / msrv": "Run cargo msrv verify"
   }
 }

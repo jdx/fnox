@@ -3,9 +3,10 @@ name: ci implementation
 on:
   workflow_call:
     inputs:
-      trusted:
+      runner-policy:
+        description: Use maintainer runners and caches (maintainer) or GitHub-hosted CI (hosted)
         required: true
-        type: boolean
+        type: string
       verified_rust:
         description: Main SHA verified for both MSRV and no-default-features
         type: string
@@ -44,9 +45,9 @@ jobs:
             runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-macos
           - os: ubuntu-latest
             runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
-    runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
-    # Untrusted runs are often cold, on GitHub-hosted runners: their GitHub
-    # cache is saved only by pushes to main, which normally run trusted.
+    runs-on: ${{ inputs.runner-policy != 'maintainer' && matrix.os || matrix.runner }}
+    # Hosted runs are often cold, on GitHub-hosted runners: their GitHub
+    # cache is saved only by pushes to main, which normally run maintainer.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +60,7 @@ jobs:
           min_version: 2026.12.23
           cache: false
       - name: Mount the cargo registry and the local mbx store on the Namespace cache volume
-        if: inputs.trusted
+        if: inputs.runner-policy == 'maintainer'
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
           path: |
@@ -75,7 +76,7 @@ jobs:
       # After rustup, so the GitHub cache key sees the rustc the build uses.
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          backend: ${{ inputs.trusted && 'local' || 'github' }}
+          backend: ${{ inputs.runner-policy == 'maintainer' && 'local' || 'github' }}
           cache-generation: ci-build-v3
       - name: Build
         run: cargo build
@@ -105,10 +106,10 @@ jobs:
           - os: ubuntu-latest
             runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=cache
             tranche: 1
-    runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
+    runs-on: ${{ inputs.runner-policy != 'maintainer' && matrix.os || matrix.runner }}
     # GitHub-hosted macOS runs the bats tranches several times slower than
     # Namespace does, close to the per-attempt limit.
-    timeout-minutes: ${{ inputs.trusted && 20 || 45 }}
+    timeout-minutes: ${{ inputs.runner-policy == 'maintainer' && 20 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,14 +236,14 @@ jobs:
           # Wait for Vault to be ready
           sleep 2
       - name: Run bats tests - tranche ${{ matrix.tranche }}
-        uses: jdx/workflows/retry@70c416727cc1ecd495dfc01330b7c7a120ea0e03 # v1.5.0
+        uses: jdx/workflows/retry@v1
         env:
           TRANCHE: ${{ matrix.tranche }}
           TRANCHE_COUNT: 2
           KEEPASS_PASSWORD: fnox-test-password
           BATS_FILTER_TAGS: ${{ (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release/')) && '!expensive' || '' }}
         with:
-          timeout_minutes: ${{ inputs.trusted && 10 || 20 }}
+          timeout_minutes: ${{ inputs.runner-policy == 'maintainer' && 10 || 20 }}
           max_attempts: 3
           command: mise run test:bats
 
@@ -279,12 +280,12 @@ jobs:
             runner: namespace-profile-endev-macos-arm64;overrides.cache-tag=fnox-macos
           - os: ubuntu-latest
             runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
-    runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
+    runs-on: ${{ inputs.runner-policy != 'maintainer' && matrix.os || matrix.runner }}
     # Hosted runs (including dependency updates on main) build cold on
     # GitHub-hosted runners until one of them succeeds on main and saves the
     # mbx cache. A cold run on macos-latest takes about 30 minutes, so with a
     # 20-minute limit it was cancelled every time and never saved the cache.
-    timeout-minutes: ${{ inputs.trusted && 20 || 45 }}
+    timeout-minutes: ${{ inputs.runner-policy == 'maintainer' && 20 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -314,7 +315,7 @@ jobs:
       # Before the artifact download, so the GitHub cache restores into an
       # empty target dir (restore-source-times needs that).
       - name: Mount the cargo registry and the local mbx store on the Namespace cache volume
-        if: inputs.trusted
+        if: inputs.runner-policy == 'maintainer'
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
           path: |
@@ -324,7 +325,7 @@ jobs:
             ${{ runner.os == 'macOS' && '~/Library/Caches/mbx' || '~/.cache/mbx' }}
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          backend: ${{ inputs.trusted && 'local' || 'github' }}
+          backend: ${{ inputs.runner-policy == 'maintainer' && 'local' || 'github' }}
           cache-generation: ci-other-v3
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -356,10 +357,10 @@ jobs:
             exit 1
           fi
       - name: Check formatting
-        uses: jdx/workflows/retry@70c416727cc1ecd495dfc01330b7c7a120ea0e03 # v1.5.0
+        uses: jdx/workflows/retry@v1
         with:
-          # hk's clippy step compiles from nothing on a cold untrusted run.
-          timeout_minutes: ${{ inputs.trusted && 5 || 15 }}
+          # hk's clippy step compiles from nothing on a cold hosted run.
+          timeout_minutes: ${{ inputs.runner-policy == 'maintainer' && 5 || 15 }}
           max_attempts: 3
           command: mise run lint
         env:
@@ -370,8 +371,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   msrv:
-    if: &run-rust-checks ${{ !(inputs.trusted && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha) }}
-    runs-on: ${{ !inputs.trusted && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=cache' }}
+    if: &run-rust-checks ${{ !(inputs.runner-policy == 'maintainer' && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha) }}
+    runs-on: ${{ inputs.runner-policy != 'maintainer' && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=cache' }}
     timeout-minutes: 20
     env:
       # cargo-msrv drives its own toolchains; keep it on plain Cargo.
@@ -401,7 +402,7 @@ jobs:
           min_version: 2026.12.23
           cache: false
       - name: Mount the cargo registry and msrv target dir on the Namespace cache volume
-        if: inputs.trusted
+        if: inputs.runner-policy == 'maintainer'
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
           path: |
@@ -417,7 +418,7 @@ jobs:
 
   no-default-features:
     if: *run-rust-checks
-    runs-on: ${{ !inputs.trusted && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux' }}
+    runs-on: ${{ inputs.runner-policy != 'maintainer' && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux' }}
     timeout-minutes: 20
     steps:
       - name: Check out fnox
@@ -432,7 +433,7 @@ jobs:
           min_version: 2026.12.23
           cache: false
       - name: Mount the cargo registry and the local mbx store on the Namespace cache volume
-        if: inputs.trusted
+        if: inputs.runner-policy == 'maintainer'
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
           path: |
@@ -448,7 +449,7 @@ jobs:
       # the other jobs.
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          backend: ${{ inputs.trusted && 'local' || 'github' }}
+          backend: ${{ inputs.runner-policy == 'maintainer' && 'local' || 'github' }}
           cache-generation: ci-no-default-features-v3
       - name: Run clippy without default features
         run: cargo clippy -p fnox -p fnox-core --no-default-features --all-targets -- -D warnings
@@ -482,7 +483,7 @@ jobs:
           needs.ci-bats.result != 'success' ||
           needs.ci-other.result != 'success' ||
           !((needs.msrv.result == 'success' && needs.no-default-features.result == 'success') ||
-            (inputs.trusted && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha &&
+            (inputs.runner-policy == 'maintainer' && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha &&
              needs.msrv.result == 'skipped' && needs.no-default-features.result == 'skipped')) ||
           needs.windows-check.result != 'success'
         run: exit 1
