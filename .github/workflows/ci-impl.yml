@@ -280,7 +280,7 @@ jobs:
           - os: ubuntu-latest
             runner: namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux
     runs-on: ${{ !inputs.trusted && matrix.os || matrix.runner }}
-    # Untrusted runs (Renovate's pushes to main included) build cold on
+    # Hosted runs (including dependency updates on main) build cold on
     # GitHub-hosted runners until one of them succeeds on main and saves the
     # mbx cache. A cold run on macos-latest takes about 30 minutes, so with a
     # 20-minute limit it was cancelled every time and never saved the cache.

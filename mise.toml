@@ -1,4 +1,4 @@
-min_version = "2026.9.7"
+min_version = "2026.12.23"
 
 [env]
 _.path = ["target/debug", "test/bats/bin"]
@@ -121,3 +121,31 @@ dir = "{{config_root}}"
 env = { TOKIO_WORKER_THREADS = "1" }
 depends = ["perf:build"]
 run = "scripts/perf.sh --record"
+
+[upgrade_prs]
+extends = "git::https://github.com/jdx/workflows.git//upgrade-prs.toml"
+schedule = "wednesday"
+
+[upgrade_prs.groups.node]
+tools = ["node"]
+
+[upgrade_prs.groups.node-major]
+tools = ["node"]
+bump = true
+automerge = false
+
+[upgrade_prs.groups.perf-runner]
+docker = ["ghcr.io/jdx/perf-runner"]
+automerge = false
+
+[upgrade_prs.groups.cargo-jdx]
+exclude_packages = ["aws-config", "aws-sdk-kms", "aws-sdk-secretsmanager", "aws-sdk-ssm", "aws-sdk-sts"]
+
+[upgrade_prs.groups.cargo]
+exclude_packages = ["aws-config", "aws-sdk-kms", "aws-sdk-secretsmanager", "aws-sdk-ssm", "aws-sdk-sts"]
+
+[upgrade_prs.groups.flake]
+nix = ["*"]
+# Flake revisions have no release age. Review them manually.
+minimum_release_age = "0s"
+automerge = false
