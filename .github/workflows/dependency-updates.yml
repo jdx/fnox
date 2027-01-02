@@ -1,0 +1,49 @@
+name: dependency-updates
+
+# The upgrade action checks the PR branch and base before rebasing.
+# It runs mise upgrade --pr on main, never on the PR checkout.
+# arbitre ignore=dangerous-triggers
+on:
+  schedule:
+    - cron: "57 11 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+  issue_comment:
+    types: [edited]
+
+permissions: {}
+
+jobs:
+  update:
+    if: >-
+      github.repository == 'jdx/fnox' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'issue_comment' || (
+        github.event.issue.pull_request &&
+        github.event.comment.user.id == github.event.issue.user.id &&
+        github.event.sender.type != 'Bot' &&
+        github.event.changes.body &&
+        contains(github.event.comment.body, '- [x] <!-- mise rebase -->') &&
+        !contains(github.event.changes.body.from, '- [x] <!-- mise rebase -->')))
+    concurrency:
+      group: dependency-updates
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e # v0.1.1
+        id: octroi
+        with:
+          url: ${{ vars.OCTROI_URL }}
+          rule: dependency-updates
+      - uses: jdx/mise-action/upgrade@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
+        with:
+          token: ${{ steps.octroi.outputs.token }}
+          groups: ${{ github.event_name == 'workflow_dispatch' && '*' || '' }}
+          min_version: 2026.12.23
