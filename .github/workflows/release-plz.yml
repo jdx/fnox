@@ -65,7 +65,6 @@ jobs:
       contents: read
     uses: $/.github/workflows/ci-impl.yml
     with:
-      # Not about trust: this keeps the jobs on GitHub-hosted runners. See above.
       runner-policy: hosted
       ref: ${{ needs.plan.outputs.commit }}
     secrets:

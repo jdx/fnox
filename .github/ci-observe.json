@@ -1,9 +1,9 @@
 {
   "repository": "jdx/fnox",
   "workflows": {
-    "ci.yml": "0dbce369ed2ab53950c470ab1f99a78acc7e5279",
-    "ci-impl.yml": "7c728bbf7e174ca99427f5fb5cc4aaab9c67370e",
-    "actions.lock": "689cb1a6b83c7d1ecc631ad7a76fb5bc916ef4b7"
+    "ci.yml": "1f7511cdc76e4baeb4df5c703214f38acec2b96a",
+    "ci-impl.yml": "05a396dfb2cd842afa6519f89d75eaf4d8854350",
+    "actions.lock": "57028fd1dfd7e1b9df54c52b15dfc91db448aa12"
   },
   "required": [
     "final",
