@@ -5,6 +5,9 @@
 #
 # Only jdx's pull requests from this repository, and no job with a secret. `main` reuses
 # their results.
+#
+# Runs only while the repository variable OWN_LINUX is `true`. Delete the variable to turn
+# it off; every job then runs on Namespace.
 name: own-linux
 # `route` finds the run by this name.
 run-name: own-runner ${{ github.event.pull_request.number }}
