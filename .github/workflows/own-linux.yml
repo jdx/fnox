@@ -61,7 +61,10 @@ jobs:
       # The home directory stays between jobs. No build may find an earlier one's cache.
       - &clean
         if: steps.permit.outputs.admitted == 'true'
-        run: rm -rf ~/.cache/mbx ~/.config/mbx
+        # mbx makes some of its directories read-only.
+        run: |
+          chmod -R u+rwX ~/.cache/mbx 2>/dev/null || true
+          rm -rf ~/.cache/mbx ~/.config/mbx
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.permit.outputs.admitted == 'true'
