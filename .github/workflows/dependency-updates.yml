@@ -37,12 +37,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - uses: jdx/octroi@v0.1.1
+      - uses: jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e # v0.1.1
         id: octroi
         with:
           url: ${{ vars.OCTROI_URL }}
           rule: dependency-updates
-      - uses: jdx/mise-action/upgrade@v5.9.0
+      - uses: jdx/mise-action/upgrade@07c5325d915d50684e8c22864376431935456163 # OIDC protection, mise-action PR 825
         with:
           token: ${{ steps.octroi.outputs.token }}
           groups: ${{ github.event_name == 'workflow_dispatch' && '*' || '' }}

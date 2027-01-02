@@ -24,8 +24,8 @@ workflows:
         - 'jdx/facteur@b3fba6c0438d6b73908147e62312d0504a9e4249'
         - 'jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28'
     '.github/workflows/dependency-updates.yml':
-        - 'jdx/mise-action@v5.9.0'
-        - 'jdx/octroi@v0.1.1'
+        - 'jdx/mise-action@07c5325d915d50684e8c22864376431935456163'
+        - 'jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e'
     '.github/workflows/docs.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d'
@@ -154,25 +154,25 @@ dependencies:
         commit: 'sha1-b3fba6c0438d6b73908147e62312d0504a9e4249'
         owner_id: 216188
         repo_id: 1518666504
-    'jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28':
-        ref: 'v5.7.0'
-        commit: 'sha1-c722c743dbd892aaee8cd40b27c07c71f159aa28'
-        owner_id: 216188
-        repo_id: 738284564
-    'jdx/mise-action@v5.9.0':
-        ref: 'v5.9.0'
-        commit: 'sha1-186c1e6956aee58542de6e7351b962c1cfdb5f59'
+    'jdx/mise-action@07c5325d915d50684e8c22864376431935456163':
+        ref: 'fix/upgrade-oidc'
+        commit: 'sha1-07c5325d915d50684e8c22864376431935456163'
         owner_id: 216188
         repo_id: 738284564
         uses:
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
             - 'actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e'
+    'jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28':
+        ref: 'v5.7.0'
+        commit: 'sha1-c722c743dbd892aaee8cd40b27c07c71f159aa28'
+        owner_id: 216188
+        repo_id: 738284564
     'jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed':
         ref: 'v1.10.2'
         commit: 'sha1-fa2438baea736deb5fc7c78eb80d1d1625f34bed'
         owner_id: 216188
         repo_id: 1345301886
-    'jdx/octroi@v0.1.1':
+    'jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e':
         ref: 'v0.1.1'
         commit: 'sha1-ff3c001d449283c2187fe657694486b99e0c840e'
         owner_id: 216188
