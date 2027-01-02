@@ -22,14 +22,14 @@ jobs:
   changes:
     permissions:
       contents: read
-      # Read the PR, its CI run and the preceding main run before checkout.
+      # To find the pull request run that tested the same tree.
       actions: read
       pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
-      verified_rust: ${{ steps.rust.outcome == 'success' && steps.rust.outputs.verified || '' }}
+      reuse: ${{ steps.reuse.outputs.run }}
     steps:
       - &admission
         name: Reject external pull requests
@@ -42,11 +42,15 @@ jobs:
              (github.event.pull_request.user.id == 375777018 && startsWith(github.head_ref, 'mise/upgrade-')))
           )
         run: exit 1
-      - name: Verify Rust checks
-        id: rust
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'jdx' && github.run_attempt == '1'
+      # A squash merge usually puts the tree on main that its pull request tested.
+      # Without evidence for that, everything runs.
+      - name: Find the pull request run that tested this tree
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'jdx'
         continue-on-error: true
-        uses: jdx/workflows/verify-msrv@v1
+        uses: jdx/workflows/reuse-pr-ci@v1
+        with:
+          jobs: maintainer / final
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge base can be any distance back. File contents are not
@@ -103,7 +107,7 @@ jobs:
     uses: $/.github/workflows/ci-impl.yml
     with:
       runner-policy: maintainer
-      verified_rust: ${{ needs.changes.outputs.verified_rust }}
+      reuse: ${{ needs.changes.outputs.reuse }}
     secrets:
       AGE_SECRET: ${{ secrets.AGE_SECRET }}
 

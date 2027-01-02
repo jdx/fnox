@@ -7,8 +7,10 @@ on:
         description: Use maintainer runners and caches (maintainer) or GitHub-hosted CI (hosted)
         required: true
         type: string
-      verified_rust:
-        description: Main SHA verified for both MSRV and no-default-features
+      reuse:
+        description: >-
+          Pull request run that already tested this tree. Only the jobs that save
+          caches run then. Empty runs everything
         type: string
         default: ""
       ref:
@@ -87,6 +89,7 @@ jobs:
 
   ci-bats:
     name: ci-bats (${{ matrix.os }}, tranche ${{ matrix.tranche }})
+    if: ${{ !inputs.reuse }}
     needs: build
     permissions:
       contents: read
@@ -263,14 +266,19 @@ jobs:
           fetch_from_github: false
       # Saves only on pushes to main; pull requests restore only, so they
       # cannot poison the cache.
-      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+      - id: mbx
+        uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           cache-generation: ci-v3
+      # An exact hit has all dependencies. Only the incremental state of our own
+      # crates gets older, until the next push that runs everything.
       - name: Check Windows build
+        if: ${{ !inputs.reuse || steps.mbx.outputs.cache-hit != 'true' }}
         run: cargo check --workspace
 
   ci-other:
     name: ci-other (${{ matrix.os }})
+    if: ${{ !inputs.reuse }}
     needs: build
     strategy:
       fail-fast: false
@@ -371,7 +379,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   msrv:
-    if: &run-rust-checks ${{ !(inputs.runner-policy == 'maintainer' && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha) }}
+    if: ${{ !inputs.reuse }}
     runs-on: ${{ inputs.runner-policy != 'maintainer' && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=cache' }}
     timeout-minutes: 20
     env:
@@ -381,22 +389,11 @@ jobs:
       # Namespace cache volume is shared with the build and ci-other jobs.
       CARGO_TARGET_DIR: target-msrv
     steps:
-      - name: Check out fnox
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           submodules: recursive
           persist-credentials: false
-      - &verify-rust-checkout
-        name: Verify platform checkout ${{ github.sha }}
-        if: inputs.ref == ''
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          changes=$(git status --porcelain --untracked-files=all --ignore-submodules=none)
-          test -z "$changes"
-          modules=$(git submodule status --recursive)
-          if grep -qE '^[-+U]' <<< "$modules"; then exit 1; fi
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           min_version: 2026.12.23
@@ -417,17 +414,15 @@ jobs:
       - run: cargo msrv verify
 
   no-default-features:
-    if: *run-rust-checks
+    if: ${{ !inputs.reuse }}
     runs-on: ${{ inputs.runner-policy != 'maintainer' && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux' }}
     timeout-minutes: 20
     steps:
-      - name: Check out fnox
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           submodules: recursive
           persist-credentials: false
-      - *verify-rust-checkout
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           min_version: 2026.12.23
@@ -467,6 +462,7 @@ jobs:
   final:
     permissions: {}
     needs:
+      - build
       - ci-bats
       - ci-other
       - msrv
@@ -478,12 +474,18 @@ jobs:
     if: ${{ always() }}
     steps:
       - name: Check job results
-        if: |
-          cancelled() ||
-          needs.ci-bats.result != 'success' ||
-          needs.ci-other.result != 'success' ||
-          !((needs.msrv.result == 'success' && needs.no-default-features.result == 'success') ||
-            (inputs.runner-policy == 'maintainer' && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha &&
-             needs.msrv.result == 'skipped' && needs.no-default-features.result == 'skipped')) ||
-          needs.windows-check.result != 'success'
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          REUSE: ${{ inputs.reuse }}
+        run: |
+          # The jobs that save caches never skip.
+          jq -e '
+            map_values(.result) | with_entries(select(
+              .value != "success" and
+              (env.REUSE == "" or .value != "skipped" or
+               (.key | IN("build", "windows-check")))
+            )) | ., . == {}
+          ' <<< "$NEEDS"
+      - name: Fail if the run was cancelled
+        if: cancelled()
         run: exit 1
