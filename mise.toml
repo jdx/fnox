@@ -134,11 +134,22 @@ tools = ["node"]
 bump = true
 automerge = false
 
+# The perf runner image, and the TAK_RUNNER name that ends in its digest. It
+# waits for review, since a new runner can move the benchmark numbers.
 [upgrade_prs.groups.perf-runner]
-docker = ["ghcr.io/jdx/perf-runner"]
-automerge = false
-# The update token cannot read when this image came out, so mise would skip it.
+perf-runner = ["*"]
 minimum_release_age = "0s"
+automerge = false
+
+[upgrade_prs.groups.docker]
+exclude_packages = ["ghcr.io/jdx/perf-runner"]
+
+[deps.perf-runner.upgrade]
+files = [
+  ".github/workflows/perf-pr.yml",
+  ".github/workflows/perf.yml",
+]
+run = 'bash "$MISE_DEPS_ROOT/scripts/perf-runner-update.sh" .github/workflows/perf-pr.yml .github/workflows/perf.yml'
 
 [upgrade_prs.groups.cargo-jdx]
 exclude_packages = ["aws-config", "aws-sdk-kms", "aws-sdk-secretsmanager", "aws-sdk-ssm", "aws-sdk-sts"]
