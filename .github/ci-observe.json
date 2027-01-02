@@ -1,9 +1,9 @@
 {
   "repository": "jdx/fnox",
   "workflows": {
-    "ci.yml": "e15789375c5065ccf2660b51dc35c2171178b213",
-    "ci-impl.yml": "1612a38cba79c2cf9358956e4b3574b85decfd06",
-    "actions.lock": "028bd4a8c82ffc12cfa4bbd47742accae9a10d31"
+    "ci.yml": "19306e542245d3cab7e1447f5fa0f76feb6b0f2a",
+    "ci-impl.yml": "7b96dcfabbb6032a383807d687c5c15998dea1c1",
+    "actions.lock": "6d910b677c8215ccdd49a26a821570364011cdae"
   },
   "required": [
     "final",
@@ -22,7 +22,9 @@
     "trusted / windows-check"
   ],
   "skipped": ["untrusted", "docs"],
+  "fnox_rust": true,
   "observe": {
+    "trusted / no-default-features": "Run tests without default features",
     "trusted / msrv": "Run cargo msrv verify"
   }
 }
