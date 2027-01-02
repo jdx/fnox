@@ -1,6 +1,6 @@
 self-hosted-runner:
   labels:
-    - jdx-linux-rented-v1
+    - jdx-linux-v1
     - jdx-perf-v1
     - bamboo-perf
 

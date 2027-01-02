@@ -36,7 +36,7 @@ jobs:
       github.event.pull_request.user.login == 'jdx' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !startsWith(github.head_ref, 'release/')
-    runs-on: jdx-linux-rented-v1
+    runs-on: jdx-linux-v1
     timeout-minutes: 20
     env:
       MBX_DISABLE: "1"
@@ -79,7 +79,7 @@ jobs:
 
   no-default-features:
     if: *trusted
-    runs-on: jdx-linux-rented-v1
+    runs-on: jdx-linux-v1
     timeout-minutes: 20
     steps:
       - *permit
