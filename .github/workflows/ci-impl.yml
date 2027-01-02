@@ -6,6 +6,10 @@ on:
       trusted:
         required: true
         type: boolean
+      verified_rust:
+        description: Main SHA verified for both MSRV and no-default-features
+        type: string
+        default: ""
       ref:
         description: Commit to test, instead of the one that the run is for
         type: string
@@ -366,6 +370,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   msrv:
+    if: &run-rust-checks ${{ !(inputs.trusted && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha) }}
     runs-on: ${{ !inputs.trusted && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=cache' }}
     timeout-minutes: 20
     env:
@@ -375,11 +380,22 @@ jobs:
       # Namespace cache volume is shared with the build and ci-other jobs.
       CARGO_TARGET_DIR: target-msrv
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out fnox
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           submodules: recursive
           persist-credentials: false
+      - &verify-rust-checkout
+        name: Verify platform checkout ${{ github.sha }}
+        if: inputs.ref == ''
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          changes=$(git status --porcelain --untracked-files=all --ignore-submodules=none)
+          test -z "$changes"
+          modules=$(git submodule status --recursive)
+          if grep -qE '^[-+U]' <<< "$modules"; then exit 1; fi
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           min_version: 2026.12.0
@@ -400,14 +416,17 @@ jobs:
       - run: cargo msrv verify
 
   no-default-features:
+    if: *run-rust-checks
     runs-on: ${{ !inputs.trusted && 'ubuntu-latest' || 'namespace-profile-endev-linux-amd64;overrides.cache-tag=fnox-linux' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out fnox
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           submodules: recursive
           persist-credentials: false
+      - *verify-rust-checkout
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           min_version: 2026.12.0
@@ -462,7 +481,8 @@ jobs:
           cancelled() ||
           needs.ci-bats.result != 'success' ||
           needs.ci-other.result != 'success' ||
-          needs.msrv.result != 'success' ||
-          needs.no-default-features.result != 'success' ||
+          !((needs.msrv.result == 'success' && needs.no-default-features.result == 'success') ||
+            (inputs.trusted && inputs.ref == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.verified_rust == github.sha &&
+             needs.msrv.result == 'skipped' && needs.no-default-features.result == 'skipped')) ||
           needs.windows-check.result != 'success'
         run: exit 1

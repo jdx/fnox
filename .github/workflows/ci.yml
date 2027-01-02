@@ -22,11 +22,20 @@ jobs:
   changes:
     permissions:
       contents: read
+      # Read the PR, its CI run and the preceding main run before checkout.
+      actions: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
+      verified_rust: ${{ steps.rust.outcome == 'success' && steps.rust.outputs.verified || '' }}
     steps:
+      - name: Verify Rust checks
+        id: rust
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'jdx' && github.run_attempt == '1'
+        continue-on-error: true
+        uses: jdx/workflows/verify-msrv@8ddf8bd2cd3cf2beccc25e301c7613a3136ad477
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge base can be any distance back. File contents are not
@@ -78,6 +87,7 @@ jobs:
     uses: $/.github/workflows/ci-impl.yml
     with:
       trusted: true
+      verified_rust: ${{ needs.changes.outputs.verified_rust }}
     secrets:
       AGE_SECRET: ${{ secrets.AGE_SECRET }}
 
